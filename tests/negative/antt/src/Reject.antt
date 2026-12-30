@@ -1,0 +1,11 @@
+-- A false statement. If AnTT accepts this, a passing check means nothing.
+
+from std.Nat use ℕ, ◌+◌
+from std.Path use refl, ◌≡◌
+
+double : ℕ → ℕ
+double n = n + n
+
+wrong : double 21 ≡ 43
+unfolding double
+wrong = refl

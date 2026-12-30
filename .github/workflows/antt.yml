@@ -8,10 +8,12 @@ on:
   push:
     paths:
       - "proofs/**"
+      - "tests/negative/antt/**"
       - ".github/workflows/antt.yml"
   pull_request:
     paths:
       - "proofs/**"
+      - "tests/negative/antt/**"
       - ".github/workflows/antt.yml"
   workflow_dispatch:
 
@@ -58,7 +60,7 @@ jobs:
             echo "| AVX2 | $(grep -qw avx2 /proc/cpuinfo && echo yes || echo no) |"
             echo "| Memory | $(awk '/MemTotal/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo) |"
             echo "| Rust toolchain file | \`$(grep channel rattle/antt/rust-toolchain.toml | tr -d '\n')\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Restore AnTT binaries
         id: antt-cache
@@ -78,9 +80,30 @@ jobs:
 
       - name: Check proofs
         working-directory: uar/proofs
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
         run: |
           set -o pipefail
+          mkdir -p "$ANTT_CACHE_DIR"
           ../../rattle/antt/target/release/antt check src 2>&1 | tee "$RUNNER_TEMP/antt-check.log"
+
+      # The fast kernel is trusted; the slow kernel is the one upstream
+      # verified. Re-check one definition's closure with it.
+      - name: Re-check with the slow kernel
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
+        run: |
+          rattle/antt/target/release/antt-core --show uar.Smoke.smoke "$ANTT_CACHE_DIR" | tail -n 20
+
+      # Exit status 1 means "refused". 0 would mean a false statement was
+      # accepted; 2 or 3 would mean the test itself is broken.
+      - name: Negative test (a false statement must be refused)
+        working-directory: uar/tests/negative/antt
+        run: |
+          status=0
+          ../../../../rattle/antt/target/release/antt check src || status=$?
+          echo "antt check exit status: $status"
+          test "$status" -eq 1
 
       - name: Summarize check
         if: always()
