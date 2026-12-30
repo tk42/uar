@@ -1,0 +1,14 @@
+-- Smoke test for the toolchain: one definition and one proof by
+-- computation. It establishes nothing about UAR. Remove it once the
+-- abstract model is in place.
+
+from std.Nat use ℕ, ◌+◌
+from std.Path use refl, ◌≡◌
+
+double : ℕ → ℕ
+double n = n + n
+
+-- Definitions are opaque to the normalizer unless unfolded.
+smoke : double 21 ≡ 42
+unfolding double
+smoke = refl

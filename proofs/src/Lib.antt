@@ -1,0 +1,3 @@
+-- UAR proofs. Root module: every other module must be named here.
+
+mod Smoke
