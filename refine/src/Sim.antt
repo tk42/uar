@@ -1,0 +1,284 @@
+-- How a state of the kernel stands for a state of the model.
+--
+-- `Frame` numbers a specification of the model: each worker and each
+-- supervisor gets its place. `Sim c σ` says that the state `c` of the kernel
+-- stands for the state `σ` of the model: the numbers of `σ` are those of `c`
+-- in unary, and the worker `w` of `σ` is read at the place `ix w` of `c`.
+-- The modules beside this one show, procedure by procedure, that the kernel
+-- and the model go from states that stand so to states that stand so.
+from Prim.Native.Nat use zero, ℕ, ◌<◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Bridge use from_ℕ
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, set
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+use std.List as L
+from std.Logic use ite
+use std.Nat as M
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use never
+from uar.Uar.Io use
+    Kind, Node, a_sup, a_worker, decided, exited, of_down, of_init, of_msg, restarted,
+    runtime_stopped, step_began, step_ended, sup_exited, sup_restarted, to_addr, to_pid
+from uar.Uar.Queue use add_if, bump, count, drop_if, enqueue, remove
+from uar.Uar.Step use Acc, DestOf, LifeOf, Mailbox, Ob, WS, wake_stage
+from uar.Uar.Types use
+    SState, Slot, Spec, Stage, State, created, initializing, live, no_gen, pos, ready, running
+from uar.Uar.Update use upd, upd-other, upd-same
+from uar_refine.Kernel use
+    CAcc, CDest, CKind, CLife, CNode, CObs, CSlot, CState, CSup, CWorker, Config, c_a_sup,
+    c_a_worker, c_addr, c_dead, c_decided, c_enqueue, c_exited, c_has, c_live, c_none, c_of_down,
+    c_of_init, c_of_msg, c_pid, c_remove, c_restarted, c_runtime_stopped, c_sdead, c_step_began,
+    c_step_ended, c_sup_exited, c_sup_restarted, c_wake, countdown
+from uar_refine.Numbers use unary
+
+-- ── Two choices by the same answer ──────────────────────────────────────────
+
+pub cond-sim {ℓ κ} : {A : Type ℓ} {B : Type κ} (R : A → B → Type 0) (b b' : Bool) {x y : A} {x' y' : B}
+    → b' ≡ b
+    → R x x'
+    → R y y'
+    → R (cond b x y) (cond b' x' y')
+cond-sim R true true e p q = p
+cond-sim R true false e p q = never e
+cond-sim R false true e p q = absurd (true≢false e)
+cond-sim R false false e p q = q
+
+pub ite-sim {ℓ κ μ} : {Q : Type μ} {A : Type ℓ} {B : Type κ} (R : A → B → Type 0) (b : Bool) (dd : Dec Q)
+    {x y : A} {x' y' : B}
+    → (Q → b ≡ true)
+    → (¬ Q → b ≡ false)
+    → R x x'
+    → R y y'
+    → R (cond b x y) (ite dd x' y')
+ite-sim R true (yes h) s t p q = p
+ite-sim R false (yes h) s t p q = never (s h)
+ite-sim R true (no h) s t p q = absurd (true≢false (t h))
+ite-sim R false (no h) s t p q = q
+
+-- ── How a specification of the model is numbered ────────────────────────────
+
+-- the places of a list
+unfoldable pub places : {W : Type 0} → (W → ℕ) → List W → List ℕ
+places f [] = []
+places f (w ∷ q) = f w ∷ places f q
+
+-- the times of a history, as the model has them
+unfoldable pub times_up : List ℕ → List M.ℕ
+times_up [] = []
+times_up (t ∷ r) = unary t ∷ times_up r
+
+-- `ix` gives each worker its place, `sx` each supervisor its place, `rx` each
+-- runtime identifier its number. The workers are numbered in the order of
+-- their declaration, from 0: read from the last, their places count down
+-- from `count`. `Slots` is how the list of slots of a watcher stands for its
+-- slots in the model; no procedure proved so far touches the slots.
+pub record Frame (S : Spec) : Type 1 where
+  pub cfg : Config
+  pub ix : S.Worker → ℕ
+  pub sx : S.Sup → ℕ
+  pub rx : S.Rid → ℕ
+  pub count : ℕ
+  pub Slots : S.Worker → List (CSlot S.Code) → (S.Worker → Slot S.Code) → Type 0
+  pub apart : (v w : S.Worker) → ix v ≡ ix w → v ≡ w
+  pub sup_apart : (s t : S.Sup) → sx s ≡ sx t → s ≡ t
+  pub rid_apart : (a b : S.Rid) → rx a ≡ rx b → a ≡ b
+  pub order : places ix (reverse S.workers) ≡ countdown count
+  pub same_rid : rx S.rid ≡ cfg.rid
+  pub same_cap : (w : S.Worker) → S.cap w ≡ unary (get_or cfg.caps (ix w) zero)
+  pub same_seq_max : S.seq_max ≡ unary cfg.seq_max
+  pub same_time_max : S.time_max ≡ unary cfg.time_max
+
+-- a supervisor
+abbrev pub SSim : CSup → SState → Type 0
+SSim cs ss = (ss.up ≡ cs.up) × (ss.history ≡ times_up cs.history)
+
+mod _ (S : Spec) where
+  abbrev pub KS : Type 0
+  KS = CState S.Msg S.Out S.St S.Code
+
+  abbrev pub KW : Type 0
+  KW = CWorker S.Msg S.St S.Code
+
+  abbrev pub KA : Type 0
+  KA = CAcc S.Msg S.Out S.St S.Code
+
+  -- a mailbox of the kernel, as the model has it
+  unfoldable pub mb_up : List (ℕ × S.Msg) → Mailbox S
+  mb_up [] = []
+  mb_up (e ∷ r) = (unary e.0, e.1) ∷ mb_up r
+
+  pub length-up : (mb : List (ℕ × S.Msg)) → L.length (mb_up mb) ≡ unary (length mb)
+  unfolding mb_up
+  length-up [] = refl
+  length-up (e ∷ r) = ap M.suc (length-up r)
+
+  pub up-snoc : (mb : List (ℕ × S.Msg)) (e : ℕ × S.Msg)
+      → mb_up (mb ++ [ e ]) ≡ mb_up mb ++ [ (unary e.0, e.1) ]
+  unfolding mb_up
+  up-snoc [] e = refl
+  up-snoc (x ∷ r) e = ap (λ (t : Mailbox S). (unary x.0, x.1) ∷ t) (up-snoc r e)
+
+mod _ (S : Spec) (F : Frame S) where
+  unfoldable pub opt_ix : Option S.Worker → Option ℕ
+  opt_ix none = none
+  opt_ix (some w) = some (F.ix w)
+
+  unfoldable pub dest_down : DestOf S → CDest
+  dest_down (to_addr r w) = c_addr (F.rx r) (F.ix w)
+  dest_down (to_pid r w g) = c_pid (F.rx r) (F.ix w) (from_ℕ g)
+
+  -- ── Observations ──────────────────────────────────────────────────────────
+
+  unfoldable pub kind_down : Kind S.Worker S.Code → CKind S.Code
+  kind_down of_init = c_of_init
+  kind_down (of_msg s) = c_of_msg (from_ℕ s)
+  kind_down (of_down s x g r) = c_of_down (from_ℕ s) (F.ix x) (from_ℕ g) r
+
+  unfoldable pub node_down : Node S.Worker S.Sup → CNode
+  node_down (a_worker w) = c_a_worker (F.ix w)
+  node_down (a_sup s) = c_a_sup (F.sx s)
+
+  unfoldable pub obs_down : Ob S → CObs S.Code
+  obs_down (step_began w g k) = c_step_began (F.ix w) (from_ℕ g) (kind_down k)
+  obs_down (step_ended w g o) = c_step_ended (F.ix w) (from_ℕ g) o
+  obs_down (exited w g r) = c_exited (F.ix w) (from_ℕ g) r
+  obs_down (decided s n d) = c_decided (F.sx s) (node_down n) d
+  obs_down (sup_exited s) = c_sup_exited (F.sx s)
+  obs_down (restarted w g) = c_restarted (F.ix w) (from_ℕ g)
+  obs_down (sup_restarted s) = c_sup_restarted (F.sx s)
+  obs_down (runtime_stopped r) = c_runtime_stopped r
+
+  unfoldable pub logs : List (Ob S) → List (CObs S.Code)
+  logs [] = []
+  logs (o ∷ l) = obs_down o ∷ logs l
+
+  pub logs-snoc : (l : List (Ob S)) (o : Ob S) → logs (l ++ [ o ]) ≡ logs l ++ [ obs_down o ]
+  unfolding logs
+  logs-snoc [] o = refl
+  logs-snoc (x ∷ l) o = ap (λ (t : List (CObs S.Code)). obs_down x ∷ t) (logs-snoc l o)
+
+  -- ── A worker ──────────────────────────────────────────────────────────────
+
+  -- the life of the worker `w`
+  unfoldable pub LSim : S.Worker → CLife S.Msg S.St S.Code → LifeOf S → Type 0
+  LSim w c_none no_gen = Unit {0}
+  LSim w c_none (live stg' mb' sl') = ⊥
+  LSim w (c_live stg mb sl) no_gen = ⊥
+  LSim w (c_live stg mb sl) (live stg' mb' sl') =
+      (stg' ≡ stg) × ((mb' ≡ mb_up S mb) × F.Slots w sl sl')
+
+  abbrev pub WSim : S.Worker → KW S → WS S → Type 0
+  WSim w cw ws = (ws.gen ≡ unary cw.gen) × LSim w cw.life ws.life
+
+  -- ── The queue ─────────────────────────────────────────────────────────────
+
+  pub eq-yes : (w x : S.Worker) → w ≡ x → eqb (F.ix w) (F.ix x) ≡ true
+  eq-yes w x p = (eqb-eq-true_iff (F.ix w) (F.ix x)).1 (ap (λ (z : S.Worker). F.ix z) p)
+
+  pub eq-no : (w x : S.Worker) → ¬ (w ≡ x) → eqb (F.ix w) (F.ix x) ≡ false
+  eq-no w x np = (eqb-eq-false_iff (F.ix w) (F.ix x)).1 (λ same. np (F.apart w x same))
+
+  places-snoc : (q : List S.Worker) (w : S.Worker)
+      → places F.ix (q ++ [ w ]) ≡ places F.ix q ++ [ F.ix w ]
+  unfolding places
+  places-snoc [] w = refl
+  places-snoc (x ∷ q) w = ap (λ (t : List ℕ). F.ix x ∷ t) (places-snoc q w)
+
+  has-step : (w x : S.Worker) (dd : Dec (w ≡ x)) (k : M.ℕ) (b : Bool)
+      → b ≡ pos k
+      → cond (eqb (F.ix w) (F.ix x)) true b ≡ pos (bump dd k)
+  unfolding bump pos
+  has-step w x (yes p) k b e =
+      subst (λ (t : Bool). cond t true b ≡ true) (sym (eq-yes w x p)) refl
+  has-step w x (no np) k b e =
+      subst (λ (t : Bool). cond t true b ≡ pos k) (sym (eq-no w x np)) e
+
+  has-sim : (w : S.Worker) (q : List S.Worker)
+      → c_has (F.ix w) (places F.ix q) ≡ pos (count S.dec_worker w q)
+  unfolding c_has places count pos
+  has-sim w [] = refl
+  has-sim w (x ∷ q) =
+      has-step w x (S.dec_worker w x) (count S.dec_worker w q) (c_has (F.ix w) (places F.ix q))
+        (has-sim w q)
+
+  add-sim : (k : M.ℕ) (w : S.Worker) (q : List S.Worker)
+      → places F.ix (add_if k w q) ≡ cond (pos k) (places F.ix q) (places F.ix q ++ [ F.ix w ])
+  unfolding add_if pos
+  add-sim M.zero w q = places-snoc q w
+  add-sim (M.suc k) w q = refl
+
+  pub enqueue-sim : (w : S.Worker) (q : List S.Worker)
+      → places F.ix (enqueue S.dec_worker w q) ≡ c_enqueue (F.ix w) (places F.ix q)
+  unfolding enqueue c_enqueue
+  enqueue-sim w q =
+      add-sim (count S.dec_worker w q) w q
+      ∙ ap (λ (t : Bool). cond t (places F.ix q) (places F.ix q ++ [ F.ix w ])) (sym (has-sim w q))
+
+  pub wake-sim : (stg : Stage S.St) (w : S.Worker) (q : List S.Worker)
+      → places F.ix (wake_stage S stg w q) ≡ c_wake stg (F.ix w) (places F.ix q)
+  unfolding wake_stage c_wake
+  wake-sim created w q = refl
+  wake-sim initializing w q = refl
+  wake-sim (ready st) w q = enqueue-sim w q
+  wake-sim running w q = refl
+
+  drop-step : (w x : S.Worker) (dd : Dec (w ≡ x)) (rq : List S.Worker) (cq : List ℕ)
+      → places F.ix rq ≡ cq
+      → places F.ix (drop_if dd x rq) ≡ cond (eqb (F.ix w) (F.ix x)) cq (F.ix x ∷ cq)
+  unfolding drop_if places
+  drop-step w x (yes p) rq cq e =
+      subst (λ (t : Bool). places F.ix rq ≡ cond t cq (F.ix x ∷ cq)) (sym (eq-yes w x p)) e
+  drop-step w x (no np) rq cq e =
+      subst (λ (t : Bool). F.ix x ∷ places F.ix rq ≡ cond t cq (F.ix x ∷ cq)) (sym (eq-no w x np))
+        (ap (λ (t : List ℕ). F.ix x ∷ t) e)
+
+  pub remove-sim : (w : S.Worker) (q : List S.Worker)
+      → places F.ix (remove S.dec_worker w q) ≡ c_remove (F.ix w) (places F.ix q)
+  unfolding remove c_remove places
+  remove-sim w [] = refl
+  remove-sim w (x ∷ q) =
+      drop-step w x (S.dec_worker w x) (remove S.dec_worker w q) (c_remove (F.ix w) (places F.ix q))
+        (remove-sim w q)
+
+-- ── The states ──────────────────────────────────────────────────────────────
+
+pub record Sim (S : Spec) (F : Frame S) (c : CState S.Msg S.Out S.St S.Code) (σ : State S) : Type 0 where
+  pub phase : σ.phase ≡ c.phase
+  pub now : σ.now ≡ unary c.now
+  pub seq : σ.seq ≡ unary c.seq
+  pub worker : (w : S.Worker) → WSim S F w (get_or c.workers (F.ix w) c_dead) (σ.worker w)
+  pub inside : (w : S.Worker) → F.ix w < length c.workers
+  pub size : length c.workers ≡ F.count
+  pub sup : (t : S.Sup) → SSim (get_or c.sups (F.sx t) c_sdead) (σ.sup t)
+  pub sup_inside : (t : S.Sup) → F.sx t < length c.sups
+  pub queue : places F.ix σ.queue ≡ c.queue
+  pub running : opt_ix S F σ.running ≡ c.running
+  pub outbox : σ.outbox ≡ c.outbox
+
+mod _ (S : Spec) (F : Frame S) where
+  -- The states stand for each other, and the observations are the same.
+  abbrev pub ASim : KA S → Acc S → Type 0
+  ASim ca a = Sim S F ca.st a.st × (ca.log ≡ logs S F a.log)
+
+  -- One worker is written on both sides: every worker still stands.
+  pub written : (c : KS S) (σ : State S) (h : Sim S F c σ) (w : S.Worker) (cw : KW S) (ws : WS S)
+      → WSim S F w cw ws
+      → (v : S.Worker) (dd : Dec (w ≡ v))
+      → WSim S F v (get_or (set c.workers (F.ix w) cw) (F.ix v) c_dead)
+          (upd S.dec_worker σ.worker w ws v)
+  written c σ h w cw ws hw v (yes p) =
+      subst
+        (λ (x : S.Worker). WSim S F x (get_or (set c.workers (F.ix w) cw) (F.ix x) c_dead)
+            (upd S.dec_worker σ.worker w ws x))
+        p
+        (subst (λ (t : KW S). WSim S F w t (upd S.dec_worker σ.worker w ws w))
+          (sym (get_or-set_same c.workers (F.ix w) cw c_dead (h.inside w)))
+          (subst (λ (t : WS S). WSim S F w cw t) (sym (upd-same S.dec_worker σ.worker w ws)) hw))
+  written c σ h w cw ws hw v (no np) =
+      subst (λ (t : KW S). WSim S F v t (upd S.dec_worker σ.worker w ws v))
+        (sym (get_or-set-ne c.workers (F.ix w) (F.ix v) cw c_dead (λ same. np (F.apart w v same))))
+        (subst (λ (t : WS S). WSim S F v (get_or c.workers (F.ix v) c_dead) t)
+          (sym (upd-other S.dec_worker σ.worker w ws v np))
+          (h.worker v))

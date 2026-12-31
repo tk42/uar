@@ -4,6 +4,8 @@
 -- Root module: every other module must be named here.
 
 pub mod Deliver
+pub mod Halt
 pub mod Kernel
 pub mod Numbers
 pub mod Sample
+pub mod Sim

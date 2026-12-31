@@ -19,12 +19,12 @@ unary zero = M.zero
 unary (suc n) = M.suc (unary n)
 
 -- `unary` is the library's `to_ℕ`, which does not unfold outside its module.
-back : (n : ℕ) → from_ℕ (unary n) ≡ n
-back zero = refl
-back (suc n) = ap suc (back n)
+pub from-unary : (n : ℕ) → from_ℕ (unary n) ≡ n
+from-unary zero = refl
+from-unary (suc n) = ap suc (from-unary n)
 
 pub unary-is : (n : ℕ) → unary n ≡ to_ℕ n
-unary-is n = sym (to_ℕ-from_ℕ (unary n)) ∙ ap to_ℕ (back n)
+unary-is n = sym (to_ℕ-from_ℕ (unary n)) ∙ ap to_ℕ (from-unary n)
 
 -- and back
 pub unary-from : (n : M.ℕ) → unary (from_ℕ n) ≡ n
