@@ -27,6 +27,7 @@ on the Rattle implementation.
     src/Uar/Local.antt     invariants that speak of one worker at a time
     src/Uar/Mailbox.antt   proof of I-4 and of the bound of I-3
     src/Uar/Subtree.antt   proof of I-9
+    src/Uar/Down.antt      proof of I-8
     src/Uar/Example.antt   a small tree, and runs of the model on it
     src/Uar/Nested.antt    a tree of two levels, and runs of the model on it
 

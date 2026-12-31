@@ -1,0 +1,1386 @@
+-- I-8 (docs/semantics.md, section 7).
+--
+-- A pending Down is held by a live generation, names a worker that its
+-- holder watches, and carries the generation and the reason of the last exit
+-- of that worker. `Told` says this of a state. It holds of the initial state,
+-- and every transition keeps it.
+--
+-- Inside a transition it does not hold all the time: between the exit of a
+-- generation and the notification of its watchers, their slots are out of
+-- date. So `Told` takes the pairs (watcher, target) of which it speaks. An
+-- exit takes the pairs of its target out; the notification of a watcher puts
+-- one pair back; at the end of the transition all are back.
+--
+-- Two more facts are needed. A new generation starts only for a worker that
+-- has none: otherwise the Down of the generation before would name the wrong
+-- one. And a runtime that has stopped has no live generation.
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], length, reverse, tail, ◌++◌, ◌∷◌
+from std.Logic use dite, inl, inr, ⊎_elim, ◌⊎◌
+from std.Nat use pred, suc, suc-ne-zero, zero, ℕ, ◌+◌, ◌-◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use
+    choose_holds, clash, cond_cases, cond_holds, either, ite_holds, never, pos-suc
+from uar.Uar.Io use
+    HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, dest_rid,
+    dest_worker, drain_in, fail, init_err, init_ok, inject_in, next, of_host, of_step, outcome,
+    shutdown_in, step_ended, stop_self, tick_begin_in, tick_end_in, to_addr
+from uar.Uar.Queue use bump-no, bump-yes, count, remove
+from uar.Uar.Running use end_generation-dead, halt-dead
+from uar.Uar.Step use
+    Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Out, Pick, Result, ResultOf, Send,
+    Slots, WS, adv_result, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot,
+    below, climb, ctx_emit, ctx_send, decide, decision, deliver, deliver_life, deliver_live,
+    deliver_phase, do_advance, do_drain, do_inject, do_restart, do_shutdown, end_active,
+    end_each, end_generation, end_if_live, end_phase, end_stopping, fresh, gen_ok, halt,
+    halt_if_stopping, host, idle, in_step_of, kill_subtree, least_slot, live_below, lower,
+    next_event, notify, notify_all, notify_each, notify_life, notify_one, notify_slot, nothing,
+    on_state, put_life, put_slot, put_worker, raise, run, say, settle, settle_life, shut_result,
+    start_below, start_node, start_subtree, start_worker, step, take_msg, take_slot, terminate,
+    tick_begin, tick_end, tick_end_at, tick_end_of, unless_stopped, with_slot
+from uar.Uar.Subtree use
+    Mild, doomed, end_each-mild, ended, kill_subtree-dead, noted, notify-mild, notify_one-mild,
+    told, with_slot-live
+from uar.Uar.Tree use WellFormed, has, has-cases, has-here, has-nil, has-there
+from uar.Uar.Types use
+    Phase, Reason, Slot, Spec, Stage, State, StopReason, WState, active, counter_exhausted,
+    created, empty, eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped,
+    live, ltb, no_gen, normal, pending, pos, ready, restart_limit, root_restart_limit, running,
+    shutdown, stopped, stopping
+from uar.Uar.Update use upd, upd_cases
+
+-- ── What the invariant speaks of ────────────────────────────────────────────
+
+mod _ (S : Spec) where
+  unfoldable pub is_set : Slot S.Code → Bool
+  is_set empty = false
+  is_set (pending s g r) = true
+
+  -- The generation and the reason that a pending slot carries.
+  unfoldable pub slot_gen : Slot S.Code → ℕ → ℕ
+  slot_gen empty d = d
+  slot_gen (pending s g r) d = g
+
+  unfoldable pub slot_reason : Slot S.Code → Reason S.Code → Reason S.Code
+  slot_reason empty d = d
+  slot_reason (pending s g r) d = r
+
+  -- The slots of a generation; all empty if there is none.
+  unfoldable pub slots_of : LifeOf S → Slots S
+  slots_of no_gen = λ x. empty
+  slots_of (live stg mb sl) = sl
+
+  -- The last exit of the worker was that of generation `g`, with reason `r`:
+  -- lastReason = Some(r), and lastTerminated = g. A worker with a live
+  -- generation is one generation further.
+  abbrev pub Last : WS S → ℕ → Reason S.Code → Type 0
+  Last ws g r = (ws.last_reason ≡ some r) × (ws.gen ≡ cond (is_live ws.life) (suc g) g)
+
+  -- Every pair (watcher, target).
+  abbrev pub All : S.Worker → S.Worker → Type 0
+  All v x = Unit {0}
+
+-- I-8 for the pairs (watcher, target) in `R`. A pending slot is watched,
+-- whatever its pair.
+pub record Told (S : Spec) (R : S.Worker → S.Worker → Type 0) (σ : State S) : Type 0 where
+  pub halted : is_stopped σ.phase ≡ true → (v : S.Worker) → is_live (σ.worker v).life ≡ false
+  pub watched : (v x : S.Worker) (s g : ℕ) (r : Reason S.Code)
+      → slots_of S (σ.worker v).life x ≡ pending s g r
+      → has S.dec_worker x (S.watches v) ≡ true
+  pub current : (v x : S.Worker) (s g : ℕ) (r : Reason S.Code)
+      → slots_of S (σ.worker v).life x ≡ pending s g r
+      → R v x
+      → Last S (σ.worker x) g r
+
+-- Two states of a worker that agree in what `Last` asks.
+pub record Alike (S : Spec) (ws ws' : WState S.Worker S.Msg S.St S.Code) : Type 0 where
+  pub same_gen : ws'.gen ≡ ws.gen
+  pub same_reason : ws'.last_reason ≡ ws.last_reason
+  pub same_live : is_live ws'.life ≡ is_live ws.life
+
+and-right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and-right true b h = h
+and-right false b h = never h
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- ── Slots ─────────────────────────────────────────────────────────────────
+
+  not-set {ℓ} : {A : Type ℓ} (s g : ℕ) (r : Reason S.Code) → empty ≡ pending s g r → A
+  unfolding is_set
+  not-set s g r e = never (ap (λ (n : Slot S.Code). is_set S n) e)
+
+  dead-slots : (l : LifeOf S) (x : S.Worker) → is_live l ≡ false → slots_of S l x ≡ empty
+  unfolding slots_of is_live
+  dead-slots no_gen x h = refl
+  dead-slots (live stg mb sl) x h = clash refl h
+
+  -- A pending slot is held by a live generation.
+  pub set-live : (l : LifeOf S) (x : S.Worker) (s g : ℕ) (r : Reason S.Code)
+      → slots_of S l x ≡ pending s g r
+      → is_live l ≡ true
+  set-live l x s g r q =
+      either (is_live l) (λ e. e) (λ e. not-set s g r (sym (dead-slots l x e) ∙ q))
+
+  same-slots : (ws : WS S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      → ws.life ≡ live stg mb sl
+      → (x : S.Worker) → sl x ≡ slots_of S ws.life x
+  unfolding slots_of
+  same-slots ws stg mb sl e x = sym (ap (λ (k : LifeOf S). slots_of S k x) e)
+
+  with_slot-slots : (l : LifeOf S) (x : S.Worker) (n : Slot S.Code)
+      → is_live l ≡ true
+      → slots_of S (with_slot S l x n) ≡ upd S.dec_worker (slots_of S l) x n
+  unfolding with_slot slots_of is_live
+  with_slot-slots no_gen x n h = never h
+  with_slot-slots (live stg mb sl) x n h = refl
+
+  -- ── The last exit ─────────────────────────────────────────────────────────
+
+  alike-refl : (ws : WS S) → Alike S ws ws
+  alike-refl ws = record { same_gen = refl; same_reason = refl; same_live = refl }
+
+  -- A live generation gives way to another state of the same generation.
+  alike-live : (ws : WS S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (l' : LifeOf S)
+      → ws.life ≡ live stg mb sl
+      → is_live l' ≡ true
+      → Alike S ws (record ws { life = l' })
+  unfolding is_live
+  alike-live ws stg mb sl l' e hl = record {
+    same_gen = refl;
+    same_reason = refl;
+    same_live = hl ∙ sym (ap (λ (k : LifeOf S). is_live k) e)
+  }
+
+  last-alike : (ws ws' : WS S) (g : ℕ) (r : Reason S.Code)
+      → Alike S ws ws'
+      → Last S ws g r
+      → Last S ws' g r
+  last-alike ws ws' g r al h =
+      ( al.same_reason ∙ h.0,
+        al.same_gen ∙ h.1 ∙ ap (λ (b : Bool). cond b (suc g) g) (sym al.same_live) )
+
+  -- A worker with no live generation: its number and its last reason.
+  dead-last : (ws : WS S) (r : Reason S.Code)
+      → is_live ws.life ≡ false
+      → ws.last_reason ≡ some r
+      → Last S ws ws.gen r
+  dead-last ws r hd hr = (hr, sym (ap (λ (b : Bool). cond b (suc ws.gen) ws.gen) hd))
+
+  mild-last : (σ τ : State S) (x : S.Worker) (g : ℕ) (r : Reason S.Code)
+      → Mild S σ τ
+      → is_live (σ.worker x).life ≡ false
+      → Last S (σ.worker x) g r
+      → Last S (τ.worker x) g r
+  mild-last σ τ x g r m hd h =
+      ( (m.gone x hd).1 ∙ h.0,
+        (m.gone x hd).0 ∙ h.1 ∙ ap (λ (b : Bool). cond b (suc g) g) (hd ∙ sym (m.still x hd)) )
+
+  pend-last : (ws : WS S) (s g : ℕ) (r : Reason S.Code) (s' g' : ℕ) (r' : Reason S.Code)
+      → pending s g r ≡ pending s' g' r'
+      → Last S ws g r
+      → Last S ws g' r'
+  unfolding slot_gen slot_reason
+  pend-last ws s g r s' g' r' e h =
+      subst (λ (k : ℕ). Last S ws k r') (ap (λ (z : Slot S.Code). slot_gen S z g) e)
+        (subst (λ (k : Reason S.Code). Last S ws g k) (ap (λ (z : Slot S.Code). slot_reason S z r) e)
+          h)
+
+  -- ── Changes that the invariant does not see ───────────────────────────────
+
+  -- Fewer pairs are asked of.
+  told-weaken : (R R' : S.Worker → S.Worker → Type 0) (σ : State S)
+      → ((v x : S.Worker) → R' v x → R v x)
+      → Told S R σ
+      → Told S R' σ
+  told-weaken R R' σ f td = record {
+    halted = td.halted;
+    watched = td.watched;
+    current = λ v x s g r q h. td.current v x s g r q (f v x h)
+  }
+
+  -- No generation is live: there is no slot.
+  told-dead : (R : S.Worker → S.Worker → Type 0) (σ : State S)
+      → ((v : S.Worker) → is_live (σ.worker v).life ≡ false)
+      → Told S R σ
+  told-dead R σ dd = record {
+    halted = λ sp. dd;
+    watched = λ v x s g r q. not-set s g r (sym (dead-slots (σ.worker v).life x (dd v)) ∙ q);
+    current = λ v x s g r q h. not-set s g r (sym (dead-slots (σ.worker v).life x (dd v)) ∙ q)
+  }
+
+  not-stopped : (R : S.Worker → S.Worker → Type 0) (σ : State S) (w : S.Worker)
+      → Told S R σ
+      → is_live (σ.worker w).life ≡ true
+      → is_stopped σ.phase ≡ false
+  not-stopped R σ w td hl = either (is_stopped σ.phase) (λ e. clash hl (td.halted e w)) (λ e. e)
+
+  -- Every worker keeps its number, its last reason and whether it is live;
+  -- every slot is as it was, or empty.
+  told-step : (R : S.Worker → S.Worker → Type 0) (σ τ : State S)
+      → is_stopped τ.phase ≡ is_stopped σ.phase
+      → ((u : S.Worker) → Alike S (σ.worker u) (τ.worker u))
+      → ((v x : S.Worker)
+          → (slots_of S (τ.worker v).life x ≡ slots_of S (σ.worker v).life x)
+            ⊎ (slots_of S (τ.worker v).life x ≡ empty))
+      → Told S R σ
+      → Told S R τ
+  told-step R σ τ ep al sl td = record {
+    halted = λ sp v. (al v).same_live ∙ td.halted (sym ep ∙ sp) v;
+    watched = λ v x s g r q.
+      ⊎_elim
+        (λ (e : slots_of S (τ.worker v).life x ≡ slots_of S (σ.worker v).life x).
+          td.watched v x s g r (sym e ∙ q))
+        (λ (e : slots_of S (τ.worker v).life x ≡ empty). not-set s g r (sym e ∙ q))
+        (sl v x);
+    current = λ v x s g r q h.
+      last-alike (σ.worker x) (τ.worker x) g r (al x)
+        (⊎_elim
+          (λ (e : slots_of S (τ.worker v).life x ≡ slots_of S (σ.worker v).life x).
+            td.current v x s g r (sym e ∙ q) h)
+          (λ (e : slots_of S (τ.worker v).life x ≡ empty). not-set s g r (sym e ∙ q))
+          (sl v x))
+  }
+
+  told-same : (R : S.Worker → S.Worker → Type 0) (σ τ : State S)
+      → τ.worker ≡ σ.worker
+      → is_stopped τ.phase ≡ is_stopped σ.phase
+      → Told S R σ
+      → Told S R τ
+  told-same R σ τ ew ep td =
+      told-step R σ τ ep
+        (λ u.
+          subst (λ (f : S.Worker → WS S). Alike S (σ.worker u) (f u)) (sym ew)
+            (alike-refl (σ.worker u)))
+        (λ v x.
+          inl (ap (λ (f : S.Worker → WS S). slots_of S (f v).life x) ew))
+        td
+
+  -- One worker changes.
+  told-point : (R : S.Worker → S.Worker → Type 0) (σ τ : State S) (w : S.Worker) (ws : WS S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → is_stopped τ.phase ≡ is_stopped σ.phase
+      → Alike S (σ.worker w) ws
+      → ((x : S.Worker)
+          → (slots_of S ws.life x ≡ slots_of S (σ.worker w).life x)
+            ⊎ (slots_of S ws.life x ≡ empty))
+      → Told S R σ
+      → Told S R τ
+  told-point R σ τ w ws ew ep al sl td =
+      told-step R σ τ ep
+        (λ u.
+          subst (λ (f : S.Worker → WS S). Alike S (σ.worker u) (f u)) (sym ew)
+            (upd_cases S.dec_worker (λ (y : WS S). Alike S (σ.worker u) y) σ.worker w ws u
+              (λ e. subst (λ (k : S.Worker). Alike S (σ.worker k) ws) e al)
+              (λ ne. alike-refl (σ.worker u))))
+        (λ v x.
+          subst
+            (λ (f : S.Worker → WS S).
+              (slots_of S (f v).life x ≡ slots_of S (σ.worker v).life x)
+              ⊎ (slots_of S (f v).life x ≡ empty))
+            (sym ew)
+            (upd_cases S.dec_worker
+              (λ (y : WS S).
+                (slots_of S y.life x ≡ slots_of S (σ.worker v).life x)
+                ⊎ (slots_of S y.life x ≡ empty))
+              σ.worker w ws v
+              (λ e.
+                subst
+                  (λ (k : S.Worker).
+                    (slots_of S ws.life x ≡ slots_of S (σ.worker k).life x)
+                    ⊎ (slots_of S ws.life x ≡ empty))
+                  e (sl x))
+              (λ ne. inl refl)))
+        td
+
+  -- ── Section 4.3: endGeneration ────────────────────────────────────────────
+
+  -- The pairs of the worker that ends are taken out.
+  end_generation-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (r : Reason S.Code)
+      (a : Acc S)
+      → Told S R a.st
+      → Told S (λ v y. R v y × ¬ (w ≡ y)) (end_generation S w r a).st
+  unfolding end_generation say on_state put_worker slots_of
+  end_generation-told R w r a td = record {
+    halted = λ sp v. end_generation-dead S wf w r a v (λ ne. td.halted sp v);
+    watched = λ v y s g r'.
+      upd_cases S.dec_worker
+        (λ (ws : WS S).
+          slots_of S ws.life y ≡ pending s g r' → has S.dec_worker y (S.watches v) ≡ true)
+        a.st.worker w (record (a.st.worker w) { life = no_gen; last_reason = some r }) v
+        (λ e q. not-set s g r' q)
+        (λ ne q. td.watched v y s g r' q);
+    current = λ v y s g r' q h.
+      upd_cases S.dec_worker (λ (ws : WS S). Last S ws g r') a.st.worker w
+        (record (a.st.worker w) { life = no_gen; last_reason = some r }) y
+        (λ e. absurd (h.1 e))
+        (λ ne.
+          td.current v y s g r'
+            (upd_cases S.dec_worker
+              (λ (ws : WS S).
+                slots_of S ws.life y ≡ pending s g r'
+                → slots_of S (a.st.worker v).life y ≡ pending s g r')
+              a.st.worker w (record (a.st.worker w) { life = no_gen; last_reason = some r }) v
+              (λ e q'. not-set s g r' q')
+              (λ ne' q'. q')
+              q)
+            h.0)
+  }
+
+  end_if_live-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (r : Reason S.Code)
+      (a : Acc S)
+      → Told S R a.st
+      → Told S (λ v y. R v y × ¬ (w ≡ y)) (end_if_live S w r a).st
+  unfolding end_if_live
+  end_if_live-told R w r a td =
+      cond_holds (λ (b : Acc S). Told S (λ v y. R v y × ¬ (w ≡ y)) b.st)
+        (is_live (a.st.worker w).life)
+        (end_generation-told R w r a td)
+        (told-weaken R (λ v y. R v y × ¬ (w ≡ y)) a.st (λ v y h. h.0) td)
+
+  has-tail-false : (y x : S.Worker) (xs : List S.Worker)
+      → has S.dec_worker y (x ∷ xs) ≡ false
+      → has S.dec_worker y xs ≡ false
+  has-tail-false y x xs h =
+      either (has S.dec_worker y xs) (λ e. clash (has-there S.dec_worker y x xs e) h) (λ e. e)
+
+  has-skip : (y x : S.Worker) (xs : List S.Worker)
+      → ¬ (y ≡ x)
+      → has S.dec_worker y xs ≡ false
+      → has S.dec_worker y (x ∷ xs) ≡ false
+  unfolding count
+  has-skip y x xs ne h =
+      ap pos (bump-no (S.dec_worker y x) ne (count S.dec_worker y xs)) ∙ h
+
+  -- The pairs of the workers of the list are taken out.
+  end_each-told : (R : S.Worker → S.Worker → Type 0) (xs : List S.Worker) (r : Reason S.Code)
+      (a : Acc S)
+      → Told S R a.st
+      → Told S (λ v y. R v y × (has S.dec_worker y xs ≡ false)) (end_each S xs r a).st
+  unfolding end_each
+  end_each-told R [] r a td =
+      told-weaken R (λ v y. R v y × (has S.dec_worker y [] ≡ false)) a.st (λ v y h. h.0) td
+  end_each-told R (x ∷ xs) r a td =
+      told-weaken
+        (λ v y. (R v y × ¬ (x ≡ y)) × (has S.dec_worker y xs ≡ false))
+        (λ v y. R v y × (has S.dec_worker y (x ∷ xs) ≡ false))
+        (end_each S xs r (end_if_live S x r a)).st
+        (λ v y h.
+          ( (h.0, λ e. clash (has-here S.dec_worker y x xs (sym e)) h.1),
+            has-tail-false y x xs h.1 ))
+        (end_each-told (λ v y. R v y × ¬ (x ≡ y)) xs r (end_if_live S x r a)
+          (end_if_live-told R x r a td))
+
+  -- A live generation that ends leaves its reason.
+  end_if_live-self : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → is_live (a.st.worker w).life ≡ true
+      → (is_live ((end_if_live S w r a).st.worker w).life ≡ false)
+        × (((end_if_live S w r a).st.worker w).last_reason ≡ some r)
+  unfolding end_if_live end_generation say on_state put_worker
+  end_if_live-self w r a hl =
+      cond_cases
+        (λ (b : Acc S).
+          (is_live (b.st.worker w).life ≡ false) × ((b.st.worker w).last_reason ≡ some r))
+        (is_live (a.st.worker w).life)
+        (λ e.
+          ( end_generation-dead S wf w r a w (λ ne. absurd (ne refl)),
+            upd_cases S.dec_worker (λ (ws : WS S). ws.last_reason ≡ some r) a.st.worker w
+              (record (a.st.worker w) { life = no_gen; last_reason = some r }) w
+              (λ p. refl)
+              (λ ne. absurd (ne refl)) ))
+        (λ e. clash hl e)
+
+  end_if_live-other : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (x : S.Worker)
+      → ¬ (w ≡ x)
+      → (end_if_live S w r a).st.worker x ≡ a.st.worker x
+  unfolding end_if_live end_generation say on_state put_worker
+  end_if_live-other w r a x ne =
+      cond_holds (λ (b : Acc S). b.st.worker x ≡ a.st.worker x) (is_live (a.st.worker w).life)
+        (upd_cases S.dec_worker (λ (ws : WS S). ws ≡ a.st.worker x) a.st.worker w
+          (record (a.st.worker w) { life = no_gen; last_reason = some r }) x
+          (λ e. absurd (ne e))
+          (λ ne'. refl))
+        refl
+
+  -- A live worker of the list has no generation after end_each, and its last
+  -- reason is the one given.
+  ended-gone : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S) (x : S.Worker)
+      → has S.dec_worker x xs ≡ true
+      → is_live (a.st.worker x).life ≡ true
+      → (is_live ((end_each S xs r a).st.worker x).life ≡ false)
+        × (((end_each S xs r a).st.worker x).last_reason ≡ some r)
+  unfolding end_each
+  ended-gone [] r a x h hl = has-nil S.dec_worker x h
+  ended-gone (y ∷ xs) r a x h hl =
+      dite (S.dec_worker x y)
+        (λ p.
+          subst
+            (λ (k : S.Worker).
+              (is_live ((end_each S xs r (end_if_live S y r a)).st.worker k).life ≡ false)
+              × (((end_each S xs r (end_if_live S y r a)).st.worker k).last_reason ≡ some r))
+            (sym p)
+            ( (end_each-mild S wf xs r (end_if_live S y r a)).still y
+                (end_if_live-self y r a
+                  (subst (λ (k : S.Worker). is_live (a.st.worker k).life ≡ true) p hl)).0,
+              ((end_each-mild S wf xs r (end_if_live S y r a)).gone y
+                (end_if_live-self y r a
+                  (subst (λ (k : S.Worker). is_live (a.st.worker k).life ≡ true) p hl)).0).1
+              ∙ (end_if_live-self y r a
+                  (subst (λ (k : S.Worker). is_live (a.st.worker k).life ≡ true) p hl)).1 ))
+        (λ np.
+          ended-gone xs r (end_if_live S y r a) x
+            (⊎_elim
+              (λ (p : x ≡ y). absurd (np p))
+              (λ (h' : has S.dec_worker x xs ≡ true). h')
+              (has-cases S.dec_worker x y xs h))
+            (ap (λ (ws : WS S). is_live ws.life)
+              (end_if_live-other y r a x (λ e. np (sym e)))
+            ∙ hl))
+
+  -- ── Section 4.7: halt ─────────────────────────────────────────────────────
+
+  halt-told : (R : S.Worker → S.Worker → Type 0) (r : StopReason) (a : Acc S)
+      → Told S R (halt S r a).st
+  unfolding halt say on_state
+  halt-told R r a = told-dead R (halt S r a).st (halt-dead S wf a)
+
+  -- ── Section 4.4: notify ───────────────────────────────────────────────────
+
+  -- The workers after the slot of `v` for `x` is written.
+  abbrev wrote : State S → S.Worker → S.Worker → Slot S.Code → S.Worker → WS S
+  wrote σ v x n =
+      upd S.dec_worker σ.worker v (record (σ.worker v) { life = with_slot S (σ.worker v).life x n })
+
+  write-alike : (σ : State S) (v x : S.Worker) (n : Slot S.Code) (u : S.Worker)
+      → Alike S (σ.worker u) (wrote σ v x n u)
+  write-alike σ v x n u =
+      upd_cases S.dec_worker (λ (ws : WS S). Alike S (σ.worker u) ws) σ.worker v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x n }) u
+        (λ e.
+          subst
+            (λ (k : S.Worker).
+              Alike S (σ.worker k)
+                (record (σ.worker v) { life = with_slot S (σ.worker v).life x n }))
+            e
+            (record {
+              same_gen = refl;
+              same_reason = refl;
+              same_live = with_slot-live S wf (σ.worker v).life x n
+            }))
+        (λ ne. alike-refl (σ.worker u))
+
+  -- A slot after the write: the one written, or the one that was there.
+  write-cases : (σ : State S) (v x : S.Worker) (n : Slot S.Code) (P : Slot S.Code → Type 0)
+      (v' y : S.Worker)
+      → is_live (σ.worker v).life ≡ true
+      → (v ≡ v' → x ≡ y → P n)
+      → (¬ ((v ≡ v') × (x ≡ y)) → P (slots_of S (σ.worker v').life y))
+      → P (slots_of S (wrote σ v x n v').life y)
+  write-cases σ v x n P v' y hl hn ho =
+      upd_cases S.dec_worker (λ (ws : WS S). P (slots_of S ws.life y)) σ.worker v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x n }) v'
+        (λ p.
+          subst (λ (f : Slots S). P (f y)) (sym (with_slot-slots (σ.worker v).life x n hl))
+            (upd_cases S.dec_worker P (slots_of S (σ.worker v).life) x n y
+              (λ p2. hn p p2)
+              (λ np2.
+                subst (λ (k : S.Worker). P (slots_of S (σ.worker k).life y)) (sym p)
+                  (ho (λ pr. np2 pr.1)))))
+        (λ np. ho (λ pr. np pr.0))
+
+  -- The slot of the live watcher `v` for `x` is written with the last exit
+  -- of `x`: the pair is put back.
+  told-write : (R : S.Worker → S.Worker → Type 0) (σ τ : State S) (v x : S.Worker)
+      (s0 g0 : ℕ) (r0 : Reason S.Code)
+      → τ.worker ≡ wrote σ v x (pending s0 g0 r0)
+      → is_stopped τ.phase ≡ is_stopped σ.phase
+      → is_live (σ.worker v).life ≡ true
+      → has S.dec_worker x (S.watches v) ≡ true
+      → Last S (σ.worker x) g0 r0
+      → Told S R σ
+      → Told S (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) τ
+  told-write R σ τ v x s0 g0 r0 ew ep hl hw la td = record {
+    halted = λ sp u.
+      subst (λ (f : S.Worker → WS S). is_live (f u).life ≡ false) (sym ew)
+        ((write-alike σ v x (pending s0 g0 r0) u).same_live ∙ td.halted (sym ep ∙ sp) u);
+    watched = λ v' y s g r.
+      subst
+        (λ (f : S.Worker → WS S).
+          slots_of S (f v').life y ≡ pending s g r → has S.dec_worker y (S.watches v') ≡ true)
+        (sym ew)
+        (write-cases σ v x (pending s0 g0 r0)
+          (λ (z : Slot S.Code). z ≡ pending s g r → has S.dec_worker y (S.watches v') ≡ true)
+          v' y hl
+          (λ p p2 q.
+            subst (λ (k : S.Worker). has S.dec_worker y (S.watches k) ≡ true) p
+              (subst (λ (k : S.Worker). has S.dec_worker k (S.watches v) ≡ true) p2 hw))
+          (λ np q. td.watched v' y s g r q));
+    current = λ v' y s g r.
+      subst
+        (λ (f : S.Worker → WS S).
+          slots_of S (f v').life y ≡ pending s g r
+          → (((v ≡ v') × (x ≡ y)) ⊎ R v' y)
+          → Last S (f y) g r)
+        (sym ew)
+        (write-cases σ v x (pending s0 g0 r0)
+          (λ (z : Slot S.Code).
+            z ≡ pending s g r
+            → (((v ≡ v') × (x ≡ y)) ⊎ R v' y)
+            → Last S (wrote σ v x (pending s0 g0 r0) y) g r)
+          v' y hl
+          (λ p p2 q h.
+            last-alike (σ.worker y) (wrote σ v x (pending s0 g0 r0) y) g r
+              (write-alike σ v x (pending s0 g0 r0) y)
+              (subst (λ (k : S.Worker). Last S (σ.worker k) g r) p2
+                (pend-last (σ.worker x) s0 g0 r0 s g r q la)))
+          (λ np q h.
+            last-alike (σ.worker y) (wrote σ v x (pending s0 g0 r0) y) g r
+              (write-alike σ v x (pending s0 g0 r0) y)
+              (⊎_elim
+                (λ (pr : (v ≡ v') × (x ≡ y)). absurd (np pr))
+                (λ (rq : R v' y). td.current v' y s g r q rq)
+                h)))
+  }
+
+  -- Nothing is written, and the slot of `v` for `x` is right as it is.
+  told-add : (R : S.Worker → S.Worker → Type 0) (σ : State S) (v x : S.Worker)
+      → ((s g : ℕ) (r : Reason S.Code)
+          → slots_of S (σ.worker v).life x ≡ pending s g r
+          → Last S (σ.worker x) g r)
+      → Told S R σ
+      → Told S (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) σ
+  told-add R σ v x ok td = record {
+    halted = td.halted;
+    watched = td.watched;
+    current = λ v' y s g r q h.
+      ⊎_elim
+        (λ (pr : (v ≡ v') × (x ≡ y)).
+          subst (λ (k : S.Worker). Last S (σ.worker k) g r) pr.1
+            (ok s g r
+              (subst (λ (k : S.Worker). slots_of S (σ.worker k).life x ≡ pending s g r)
+                (sym pr.0)
+                (subst (λ (k : S.Worker). slots_of S (σ.worker v').life k ≡ pending s g r)
+                  (sym pr.1) q))))
+        (λ (rq : R v' y). td.current v' y s g r q rq)
+        h
+  }
+
+  notify_slot-told : (R : S.Worker → S.Worker → Type 0) (v x : S.Worker) (g : ℕ)
+      (r : Reason S.Code) (stg : Stage S.St) (n : Slot S.Code) (a : Acc S)
+      → is_live (a.st.worker v).life ≡ true
+      → has S.dec_worker x (S.watches v) ≡ true
+      → Last S (a.st.worker x) g r
+      → Told S R a.st
+      → Told S (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) (notify_slot S v x g r stg n a).st
+  unfolding notify_slot on_state put_slot put_life put_worker
+  notify_slot-told R v x g r stg empty a hl hw la td =
+      cond_holds (λ (b : Acc S). Told S (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) b.st)
+        (eqb a.st.seq S.seq_max)
+        (halt-told (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) counter_exhausted a)
+        (told-write R a.st _ v x a.st.seq g r refl refl hl hw la td)
+  notify_slot-told R v x g r stg (pending s g0 r0) a hl hw la td =
+      told-write R a.st (notify_slot S v x g r stg (pending s g0 r0) a).st v x s g r refl refl hl
+        hw la td
+
+  notify_life-told : (R : S.Worker → S.Worker → Type 0) (v x : S.Worker) (g : ℕ)
+      (r : Reason S.Code) (l : LifeOf S) (a : Acc S)
+      → (a.st.worker v).life ≡ l
+      → has S.dec_worker x (S.watches v) ≡ true
+      → Last S (a.st.worker x) g r
+      → Told S R a.st
+      → Told S (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) (notify_life S v x g r l a).st
+  unfolding notify_life slots_of is_live
+  notify_life-told R v x g r no_gen a e hw la td =
+      told-add R a.st v x
+        (λ s' g' r' q. not-set s' g' r' (sym (ap (λ (k : LifeOf S). slots_of S k x) e) ∙ q))
+        td
+  notify_life-told R v x g r (live stg mb sl) a e hw la td =
+      notify_slot-told R v x g r stg (sl x) a (ap (λ (k : LifeOf S). is_live k) e) hw la td
+
+  -- One watcher: its pair for `x` is put back.
+  notify_one-told : (R : S.Worker → S.Worker → Type 0) (v x : S.Worker) (g : ℕ)
+      (r : Reason S.Code) (a : Acc S)
+      → Last S (a.st.worker x) g r
+      → Told S R a.st
+      → Told S (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) (notify_one S v x g r a).st
+  unfolding notify_one
+  notify_one-told R v x g r a la td =
+      cond_cases (λ (b : Acc S). Told S (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) b.st)
+        (is_stopped a.st.phase)
+        (λ sp. told-dead (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) a.st (td.halted sp))
+        (λ ns.
+          cond_cases (λ (b : Acc S). Told S (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) b.st)
+            (pos (count S.dec_worker x (S.watches v)))
+            (λ hw. notify_life-told R v x g r (a.st.worker v).life a refl hw la td)
+            (λ nw.
+              told-add R a.st v x (λ s' g' r' q. clash (td.watched v x s' g' r' q) nw) td))
+
+  -- The watchers of the list: their pairs for `x` are put back.
+  notify_each-told : (R : S.Worker → S.Worker → Type 0) (vs : List S.Worker) (x : S.Worker)
+      (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → is_live (a.st.worker x).life ≡ false
+      → Last S (a.st.worker x) g r
+      → Told S R a.st
+      → Told S (λ v' y. ((has S.dec_worker v' vs ≡ true) × (x ≡ y)) ⊎ R v' y)
+          (notify_each S vs x g r a).st
+  unfolding notify_each
+  notify_each-told R [] x g r a hd la td =
+      told-weaken R (λ v' y. ((has S.dec_worker v' [] ≡ true) × (x ≡ y)) ⊎ R v' y) a.st
+        (λ v' y h.
+          ⊎_elim
+            (λ (pr : (has S.dec_worker v' [] ≡ true) × (x ≡ y)). has-nil S.dec_worker v' pr.0)
+            (λ (rq : R v' y). rq)
+            h)
+        td
+  notify_each-told R (v ∷ vs) x g r a hd la td =
+      told-weaken
+        (λ v' y. ((has S.dec_worker v' vs ≡ true) × (x ≡ y)) ⊎ (((v ≡ v') × (x ≡ y)) ⊎ R v' y))
+        (λ v' y. ((has S.dec_worker v' (v ∷ vs) ≡ true) × (x ≡ y)) ⊎ R v' y)
+        (notify_each S vs x g r (notify_one S v x g r a)).st
+        (λ v' y h.
+          ⊎_elim
+            (λ (pr : (has S.dec_worker v' (v ∷ vs) ≡ true) × (x ≡ y)).
+              ⊎_elim
+                (λ (p : v' ≡ v). inr (inl (sym p, pr.1)))
+                (λ (ht : has S.dec_worker v' vs ≡ true). inl (ht, pr.1))
+                (has-cases S.dec_worker v' v vs pr.0))
+            (λ (rq : R v' y). inr (inr rq))
+            h)
+        (notify_each-told (λ v' y. ((v ≡ v') × (x ≡ y)) ⊎ R v' y) vs x g r
+          (notify_one S v x g r a)
+          ((notify_one-mild S wf v x g r a).still x hd)
+          (mild-last a.st (notify_one S v x g r a).st x g r (notify_one-mild S wf v x g r a) hd la)
+          (notify_one-told R v x g r a la td))
+
+  -- Every worker is declared, so every pair of `x` is put back.
+  notify-told : (R : S.Worker → S.Worker → Type 0) (x : S.Worker) (g : ℕ) (r : Reason S.Code)
+      (a : Acc S)
+      → is_live (a.st.worker x).life ≡ false
+      → Last S (a.st.worker x) g r
+      → Told S R a.st
+      → Told S (λ v y. (x ≡ y) ⊎ R v y) (notify S x g r a).st
+  unfolding notify pos
+  notify-told R x g r a hd la td =
+      told-weaken
+        (λ v y. ((has S.dec_worker v S.workers ≡ true) × (x ≡ y)) ⊎ R v y)
+        (λ v y. (x ≡ y) ⊎ R v y)
+        (notify S x g r a).st
+        (λ v y h.
+          ⊎_elim
+            (λ (p : x ≡ y). inl (ap pos (wf.every_worker v), p))
+            (λ (rq : R v y). inr rq)
+            h)
+        (notify_each-told R S.workers x g r a hd la td)
+
+  -- The workers of the list have ended with Shutdown, and their pairs are
+  -- out: all are put back.
+  notify_all-told : (R : S.Worker → S.Worker → Type 0) (xs : List S.Worker) (a : Acc S)
+      → ((x : S.Worker)
+          → has S.dec_worker x xs ≡ true
+          → (is_live (a.st.worker x).life ≡ false) × ((a.st.worker x).last_reason ≡ some shutdown))
+      → Told S (λ v y. R v y × (has S.dec_worker y xs ≡ false)) a.st
+      → Told S R (notify_all S xs a).st
+  unfolding notify_all count pos
+  notify_all-told R [] a gn td =
+      told-weaken (λ v y. R v y × (has S.dec_worker y [] ≡ false)) R a.st (λ v y h. (h, refl)) td
+  notify_all-told R (x ∷ xs) a gn td =
+      notify_all-told R xs (notify S x (a.st.worker x).gen shutdown a)
+        (λ y hy.
+          ( (notify-mild S wf x (a.st.worker x).gen shutdown a).still y
+              (gn y (has-there S.dec_worker y x xs hy)).0,
+            ((notify-mild S wf x (a.st.worker x).gen shutdown a).gone y
+              (gn y (has-there S.dec_worker y x xs hy)).0).1
+            ∙ (gn y (has-there S.dec_worker y x xs hy)).1 ))
+        (told-weaken
+          (λ v y. (x ≡ y) ⊎ (R v y × (has S.dec_worker y (x ∷ xs) ≡ false)))
+          (λ v y. R v y × (has S.dec_worker y xs ≡ false))
+          (notify S x (a.st.worker x).gen shutdown a).st
+          (λ v y h.
+            dite (S.dec_worker x y)
+              (λ p. inl p)
+              (λ np. inr (h.0, has-skip y x xs (λ e. np (sym e)) h.1)))
+          (notify-told (λ v y. R v y × (has S.dec_worker y (x ∷ xs) ≡ false)) x
+            (a.st.worker x).gen shutdown a
+            (gn x (has-here S.dec_worker x x xs refl)).0
+            (dead-last (a.st.worker x) shutdown
+              (gn x (has-here S.dec_worker x x xs refl)).0
+              (gn x (has-here S.dec_worker x x xs refl)).1)
+            td))
+
+  -- ── Section 4.5: startWorker and startSubtree ─────────────────────────────
+
+  -- The first state of a new generation.
+  abbrev reborn : WS S → WS S
+  reborn ws = record {
+      gen = suc ws.gen;
+      life = live created [] (λ y. empty);
+      last_reason = ws.last_reason
+    }
+
+  -- The exit before the new generation is the last exit still.
+  reborn-last : (ws : WS S) (g : ℕ) (r : Reason S.Code)
+      → is_live ws.life ≡ false
+      → Last S ws g r
+      → Last S (reborn ws) g r
+  unfolding is_live
+  reborn-last ws g r hd h = (h.0, ap suc (h.1 ∙ ap (λ (b : Bool). cond b (suc g) g) hd))
+
+  -- A new generation starts for a worker that has none.
+  revived : (R : S.Worker → S.Worker → Type 0) (σ τ : State S) (x : S.Worker)
+      → τ.worker ≡ upd S.dec_worker σ.worker x (reborn (σ.worker x))
+      → is_stopped τ.phase ≡ is_stopped σ.phase
+      → is_stopped σ.phase ≡ false
+      → is_live (σ.worker x).life ≡ false
+      → Told S R σ
+      → Told S R τ
+  unfolding slots_of
+  revived R σ τ x ew ep ns hd td = record {
+    halted = λ sp v. clash sp (ep ∙ ns);
+    watched = λ v y s g r.
+      subst
+        (λ (f : S.Worker → WS S).
+          slots_of S (f v).life y ≡ pending s g r → has S.dec_worker y (S.watches v) ≡ true)
+        (sym ew)
+        (upd_cases S.dec_worker
+          (λ (ws : WS S).
+            slots_of S ws.life y ≡ pending s g r → has S.dec_worker y (S.watches v) ≡ true)
+          σ.worker x (reborn (σ.worker x)) v
+          (λ e q. not-set s g r q)
+          (λ ne q. td.watched v y s g r q));
+    current = λ v y s g r.
+      subst
+        (λ (f : S.Worker → WS S).
+          slots_of S (f v).life y ≡ pending s g r → R v y → Last S (f y) g r)
+        (sym ew)
+        (upd_cases S.dec_worker
+          (λ (ws : WS S).
+            slots_of S ws.life y ≡ pending s g r
+            → R v y
+            → Last S (upd S.dec_worker σ.worker x (reborn (σ.worker x)) y) g r)
+          σ.worker x (reborn (σ.worker x)) v
+          (λ e q h. not-set s g r q)
+          (λ ne q h.
+            upd_cases S.dec_worker (λ (ws : WS S). Last S ws g r) σ.worker x
+              (reborn (σ.worker x)) y
+              (λ e2.
+                reborn-last (σ.worker x) g r hd
+                  (subst (λ (k : S.Worker). Last S (σ.worker k) g r) (sym e2)
+                    (td.current v y s g r q h)))
+              (λ ne2. td.current v y s g r q h)))
+  }
+
+  start_worker-told : (R : S.Worker → S.Worker → Type 0) (x : S.Worker) (a : Acc S)
+      → Told S R a.st
+      → (is_stopped a.st.phase ≡ false → is_live (a.st.worker x).life ≡ false)
+      → Told S R (start_worker S x a).st
+  unfolding start_worker say on_state put_worker
+  start_worker-told R x a td dead =
+      cond_cases (λ (b : Acc S). Told S R b.st) (is_stopped a.st.phase)
+        (λ sp. td)
+        (λ ns.
+          cond_holds (λ (b : Acc S). Told S R b.st) (eqb (a.st.worker x).gen S.gen_max)
+            (halt-told R counter_exhausted a)
+            (revived R a.st _ x refl refl ns (dead ns) td))
+
+  -- If the runtime has not stopped after startWorker, it had not stopped
+  -- before, and the other workers are as they were.
+  start_worker-others : (x : S.Worker) (a : Acc S)
+      → is_stopped (start_worker S x a).st.phase ≡ false
+      → (is_stopped a.st.phase ≡ false)
+        × ((y : S.Worker) → ¬ (x ≡ y) → (start_worker S x a).st.worker y ≡ a.st.worker y)
+  unfolding start_worker halt say on_state put_worker is_stopped
+  start_worker-others x a =
+      cond_cases
+        (λ (b : Acc S).
+          is_stopped b.st.phase ≡ false
+          → (is_stopped a.st.phase ≡ false)
+            × ((y : S.Worker) → ¬ (x ≡ y) → b.st.worker y ≡ a.st.worker y))
+        (is_stopped a.st.phase)
+        (λ sp ns. (ns, λ y ne. refl))
+        (λ nsa.
+          cond_holds
+            (λ (b : Acc S).
+              is_stopped b.st.phase ≡ false
+              → (is_stopped a.st.phase ≡ false)
+                × ((y : S.Worker) → ¬ (x ≡ y) → b.st.worker y ≡ a.st.worker y))
+            (eqb (a.st.worker x).gen S.gen_max)
+            (λ ns. clash refl ns)
+            (λ ns.
+              ( nsa,
+                λ y ne.
+                  upd_cases S.dec_worker (λ (ws : WS S). ws ≡ a.st.worker y) a.st.worker x
+                    (reborn (a.st.worker x)) y
+                    (λ e. absurd (ne e))
+                    (λ ne'. refl) )))
+
+  -- No worker stands in the list twice.
+  abbrev Once : List S.Worker → Type 0
+  Once xs = (y : S.Worker) (n : ℕ) → count S.dec_worker y xs ≡ suc n → n ≡ zero
+
+  once-tail : (x : S.Worker) (xs : List S.Worker) → Once (x ∷ xs) → Once xs
+  unfolding count
+  once-tail x xs once y n h =
+      dite (S.dec_worker y x)
+        (λ p.
+          absurd
+            (suc-ne-zero n
+              (once y (suc n)
+                (bump-yes (S.dec_worker y x) p (count S.dec_worker y xs) ∙ ap suc h))))
+        (λ np. once y n (bump-no (S.dec_worker y x) np (count S.dec_worker y xs) ∙ h))
+
+  once-head : (x : S.Worker) (xs : List S.Worker) → Once (x ∷ xs) → has S.dec_worker x xs ≡ false
+  unfolding count
+  once-head x xs once =
+      either (has S.dec_worker x xs)
+        (λ e.
+          absurd
+            (suc-ne-zero (pos-suc (count S.dec_worker x xs) e).0
+              (once x (suc (pos-suc (count S.dec_worker x xs) e).0)
+                (bump-yes (S.dec_worker x x) refl (count S.dec_worker x xs)
+                ∙ ap suc (pos-suc (count S.dec_worker x xs) e).1))))
+        (λ e. e)
+
+  workers-once : Once S.workers
+  workers-once y n h = ap pred (sym h ∙ wf.every_worker y)
+
+  -- The workers of subtree(s) start one by one; each has no generation when
+  -- its turn comes, because it stands in the list once.
+  start_below-told : (R : S.Worker → S.Worker → Type 0) (s : S.Sup) (xs : List S.Worker)
+      (a : Acc S)
+      → Once xs
+      → Told S R a.st
+      → (is_stopped a.st.phase ≡ false
+          → (y : S.Worker)
+          → has S.dec_worker y xs ≡ true
+          → below S s y ≡ true
+          → is_live (a.st.worker y).life ≡ false)
+      → Told S R (start_below S s xs a).st
+  unfolding start_below
+  start_below-told R s [] a once td dead = td
+  start_below-told R s (x ∷ xs) a once td dead =
+      start_below-told R s xs (cond (below S s x) (start_worker S x a) a)
+        (once-tail x xs once)
+        (cond_cases (λ (b : Acc S). Told S R b.st) (below S s x)
+          (λ e. start_worker-told R x a td (λ ns. dead ns x (has-here S.dec_worker x x xs refl) e))
+          (λ e. td))
+        (cond_holds
+          (λ (b : Acc S).
+            is_stopped b.st.phase ≡ false
+            → (y : S.Worker)
+            → has S.dec_worker y xs ≡ true
+            → below S s y ≡ true
+            → is_live (b.st.worker y).life ≡ false)
+          (below S s x)
+          (λ ns y hy hb.
+            ap (λ (ws : WS S). is_live ws.life)
+              ((start_worker-others x a ns).1 y
+                (λ e.
+                  clash hy
+                    (subst (λ (k : S.Worker). has S.dec_worker k xs ≡ false) e
+                      (once-head x xs once))))
+            ∙ dead (start_worker-others x a ns).0 y (has-there S.dec_worker y x xs hy) hb)
+          (λ ns y hy hb. dead ns y (has-there S.dec_worker y x xs hy) hb))
+
+  start_subtree-told : (R : S.Worker → S.Worker → Type 0) (s : S.Sup) (a : Acc S)
+      → Told S R a.st
+      → ((y : S.Worker) → below S s y ≡ true → is_live (a.st.worker y).life ≡ false)
+      → Told S R (start_subtree S s a).st
+  unfolding start_subtree unless_stopped say on_state raise
+  start_subtree-told R s a td dead =
+      cond_holds (λ (b : Acc S). Told S R b.st)
+        (is_stopped (start_below S s S.workers (on_state S (raise S s) a)).st.phase)
+        (start_below-told R s S.workers (on_state S (raise S s) a) workers-once
+          (told-same R a.st (raise S s a.st) refl refl td)
+          (λ ns y hy hb. dead y hb))
+        (start_below-told R s S.workers (on_state S (raise S s) a) workers-once
+          (told-same R a.st (raise S s a.st) refl refl td)
+          (λ ns y hy hb. dead y hb))
+
+  -- ── Section 4.6: decide and escalate ──────────────────────────────────────
+
+  -- The node that may be restarted has no live generation.
+  unfoldable pub Idle : NodeOf S → State S → Type 0
+  Idle (a_worker w) σ = is_live (σ.worker w).life ≡ false
+  Idle (a_sup t) σ = (y : S.Worker) → below S t y ≡ true → is_live (σ.worker y).life ≡ false
+
+  do_restart-told : (R : S.Worker → S.Worker → Type 0) (s : S.Sup) (nd : NodeOf S) (a : Acc S)
+      → Told S R a.st
+      → Idle nd a.st
+      → Told S R (do_restart S s nd a).st
+  unfolding do_restart start_node on_state Idle
+  do_restart-told R s (a_worker w) a td idle =
+      start_worker-told R w (on_state S (noted S wf s) a)
+        (told-same R a.st (noted S wf s a.st) refl refl td)
+        (λ ns. idle)
+  do_restart-told R s (a_sup t) a td idle =
+      start_subtree-told R t (on_state S (noted S wf s) a)
+        (told-same R a.st (noted S wf s a.st) refl refl td)
+        idle
+
+  live_below-live : (s : S.Sup) (σ : State S) (xs : List S.Worker) (x : S.Worker)
+      → has S.dec_worker x (live_below S s σ xs) ≡ true
+      → is_live (σ.worker x).life ≡ true
+  unfolding live_below
+  live_below-live s σ [] x h = has-nil S.dec_worker x h
+  live_below-live s σ (y ∷ xs) x h =
+      cond_cases
+        (λ (l : List S.Worker). has S.dec_worker x l ≡ true → is_live (σ.worker x).life ≡ true)
+        (below S s y && is_live (σ.worker y).life)
+        (λ e h'.
+          ⊎_elim
+            (λ (p : x ≡ y).
+              subst (λ (k : S.Worker). is_live (σ.worker k).life ≡ true) (sym p)
+                (and-right (below S s y) (is_live (σ.worker y).life) e))
+            (λ (h'' : has S.dec_worker x (live_below S s σ xs) ≡ true).
+              live_below-live s σ xs x h'')
+            (has-cases S.dec_worker x y (live_below S s σ xs) h'))
+        (λ e h'. live_below-live s σ xs x h')
+        h
+
+  -- After the first half of escalate, every pair is back.
+  silenced : (R : S.Worker → S.Worker → Type 0) (s : S.Sup) (a : Acc S)
+      → Told S R a.st
+      → Told S R (told S wf s a).st
+  silenced R s a td =
+      notify_all-told R (doomed S wf s a) (ended S wf s a)
+        (λ x hx.
+          ended-gone (doomed S wf s a) shutdown a x hx
+            (live_below-live s a.st (reverse S.workers) x hx))
+        (end_each-told R (doomed S wf s a) shutdown a td)
+
+  kill_subtree-told : (R : S.Worker → S.Worker → Type 0) (s : S.Sup) (a : Acc S)
+      → Told S R a.st
+      → Told S R (kill_subtree S s a).st
+  unfolding kill_subtree unless_stopped say on_state lower
+  kill_subtree-told R s a td =
+      cond_holds (λ (b : Acc S). Told S R b.st) (is_stopped (told S wf s a).st.phase)
+        (silenced R s a td)
+        (told-same R (told S wf s a).st (lower S s (told S wf s a).st) refl refl
+          (silenced R s a td))
+
+  climb-told : (R : S.Worker → S.Worker → Type 0) (s : S.Sup) (ps : List S.Sup) (a : Acc S)
+      → Told S R a.st
+      → Told S R (climb S s ps a).st
+  unfolding climb unless_stopped say Idle
+  climb-told R s [] a td =
+      cond_holds (λ (b : Acc S). Told S R b.st) (is_stopped (kill_subtree S s a).st.phase)
+        (kill_subtree-told R s a td)
+        (halt-told R root_restart_limit (kill_subtree S s a))
+  climb-told R s (p ∷ ps) a td =
+      cond_holds (λ (b : Acc S). Told S R b.st) (is_stopped (kill_subtree S s a).st.phase)
+        (kill_subtree-told R s a td)
+        (choose_holds (λ (b : Acc S). Told S R b.st)
+          (decision S p (a_sup s) restart_limit (kill_subtree S s a).st)
+          (kill_subtree-told R s a td)
+          (do_restart-told R p (a_sup s) _ (kill_subtree-told R s a td)
+            (λ y hb. kill_subtree-dead S wf s a y hb))
+          (climb-told R p ps _ (kill_subtree-told R s a td)))
+
+  decide-told : (R : S.Worker → S.Worker → Type 0) (s : S.Sup) (nd : NodeOf S)
+      (r : Reason S.Code) (a : Acc S)
+      → Told S R a.st
+      → Idle nd a.st
+      → Told S R (decide S s nd r a).st
+  unfolding decide say
+  decide-told R s nd r a td idle =
+      choose_holds (λ (b : Acc S). Told S R b.st) (decision S s nd r a.st)
+        td
+        (do_restart-told R s nd _ td idle)
+        (climb-told R s (S.ancestors s) _ td)
+
+  -- ── Section 4.7: terminate ────────────────────────────────────────────────
+
+  -- The worker that has ended: its number, and the reason given.
+  ended-last : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Last S ((end_generation S w r a).st.worker w) (a.st.worker w).gen r
+  unfolding end_generation say on_state put_worker is_live
+  ended-last w r a =
+      upd_cases S.dec_worker (λ (ws : WS S). Last S ws (a.st.worker w).gen r) a.st.worker w
+        (record (a.st.worker w) { life = no_gen; last_reason = some r }) w
+        (λ e. (refl, refl))
+        (λ ne. absurd (ne refl))
+
+  -- The exit takes the pairs of `w` out, and notify puts them back.
+  parted-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Told S R a.st
+      → Told S R (notify S w (a.st.worker w).gen r (end_generation S w r a)).st
+  parted-told R w r a td =
+      told-weaken (λ v y. (w ≡ y) ⊎ (R v y × ¬ (w ≡ y))) R
+        (notify S w (a.st.worker w).gen r (end_generation S w r a)).st
+        (λ v y h. dite (S.dec_worker w y) (λ p. inl p) (λ np. inr (h, np)))
+        (notify-told (λ v y. R v y × ¬ (w ≡ y)) w (a.st.worker w).gen r (end_generation S w r a)
+          (end_generation-dead S wf w r a w (λ ne. absurd (ne refl)))
+          (ended-last w r a)
+          (end_generation-told R w r a td))
+
+  terminate-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (r : Reason S.Code)
+      (a : Acc S)
+      → Told S R a.st
+      → Told S R (terminate S w r a).st
+  unfolding terminate unless_stopped Idle
+  terminate-told R w r a td =
+      cond_holds (λ (b : Acc S). Told S R b.st)
+        (is_stopped (notify S w (a.st.worker w).gen r (end_generation S w r a)).st.phase)
+        (parted-told R w r a td)
+        (decide-told R (S.parent w) (a_worker w) r
+          (notify S w (a.st.worker w).gen r (end_generation S w r a))
+          (parted-told R w r a td)
+          ((notify-mild S wf w (a.st.worker w).gen r (end_generation S w r a)).still w
+            (end_generation-dead S wf w r a w (λ ne. absurd (ne refl)))))
+
+  -- ── Section 4.2: deliver ──────────────────────────────────────────────────
+
+  deliver_live-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (m : S.Msg) (σ : State S)
+      (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      → (σ.worker w).life ≡ live stg mb sl
+      → Told S R σ
+      → Told S R (deliver_live S w m σ stg mb sl).0
+  unfolding deliver_live put_life put_worker is_stopped is_live slots_of
+  deliver_live-told R w m σ stg mb sl e td =
+      cond_holds (λ (p : State S × Send S). Told S R p.0) (ltb (length mb) (S.cap w))
+        (cond_holds (λ (p : State S × Send S). Told S R p.0) (eqb σ.seq S.seq_max)
+          (told-same R σ (record σ { phase = stopping counter_exhausted }) refl
+            (sym (not-stopped R σ w td (ap (λ (k : LifeOf S). is_live k) e)))
+            td)
+          (told-point R σ _ w (record (σ.worker w) { life = live stg (mb ++ [ (σ.seq, m) ]) sl })
+            refl refl
+            (alike-live (σ.worker w) stg mb sl (live stg (mb ++ [ (σ.seq, m) ]) sl) e refl)
+            (λ x. inl (same-slots (σ.worker w) stg mb sl e x))
+            td))
+        td
+
+  deliver_life-told : (R : S.Worker → S.Worker → Type 0) (d : DestOf S) (w : S.Worker)
+      (m : S.Msg) (σ : State S) (l : LifeOf S)
+      → (σ.worker w).life ≡ l
+      → Told S R σ
+      → Told S R (deliver_life S d w m σ l).0
+  unfolding deliver_life
+  deliver_life-told R d w m σ no_gen e td = td
+  deliver_life-told R d w m σ (live stg mb sl) e td =
+      cond_holds (λ (p : State S × Send S). Told S R p.0) (gen_ok S d (σ.worker w).gen)
+        (deliver_live-told R w m σ stg mb sl e td) td
+
+  deliver_phase-told : (R : S.Worker → S.Worker → Type 0) (d : DestOf S) (m : S.Msg)
+      (σ : State S) (ph : Phase)
+      → Told S R σ
+      → Told S R (deliver_phase S d m σ ph).0
+  unfolding deliver_phase
+  deliver_phase-told R d m σ active td =
+      deliver_life-told R d (dest_worker d) m σ (σ.worker (dest_worker d)).life refl td
+  deliver_phase-told R d m σ (stopping r) td = td
+  deliver_phase-told R d m σ (stopped r) td = td
+
+  deliver-told : (R : S.Worker → S.Worker → Type 0) (d : DestOf S) (m : S.Msg) (σ : State S)
+      → Told S R σ
+      → Told S R (deliver S d m σ).0
+  unfolding deliver
+  deliver-told R d m σ td =
+      ite_holds (λ (p : State S × Send S). Told S R p.0) (S.dec_rid (dest_rid d) S.rid)
+        (deliver_phase-told R d m σ σ.phase td) td
+
+  -- ── Section 5.1: TickBegin ────────────────────────────────────────────────
+
+  -- The generation that begins a step keeps its slots, or gives one up.
+  begun-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (σ : State S)
+      (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (l' : LifeOf S)
+      → (σ.worker w).life ≡ live stg mb sl
+      → is_live l' ≡ true
+      → ((x : S.Worker) → (slots_of S l' x ≡ sl x) ⊎ (slots_of S l' x ≡ empty))
+      → Told S R σ
+      → Told S R
+          (record (put_life S w l' σ) { running = some w; queue = remove S.dec_worker w σ.queue })
+  unfolding put_life put_worker
+  begun-told R w σ stg mb sl l' e hl sl' td =
+      told-point R σ
+        (record (put_life S w l' σ) { running = some w; queue = remove S.dec_worker w σ.queue })
+        w (record (σ.worker w) { life = l' }) refl refl
+        (alike-live (σ.worker w) stg mb sl l' e hl)
+        (λ x.
+          ⊎_elim
+            (λ (q : slots_of S l' x ≡ sl x). inl (q ∙ same-slots (σ.worker w) stg mb sl e x))
+            (λ (q : slots_of S l' x ≡ empty). inr q)
+            (sl' x))
+        td
+
+  begin_slot-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (st : S.St)
+      (mb : Mailbox S) (sl : Slots S) (σ : State S) (x : S.Worker) (n : Slot S.Code)
+      → (σ.worker w).life ≡ live (ready st) mb sl
+      → Told S R σ
+      → Told S R (begin_slot S w st mb sl σ x n).state
+  unfolding begin_slot idle slots_of is_live
+  begin_slot-told R w st mb sl σ x empty e td = td
+  begin_slot-told R w st mb sl σ x (pending s g r) e td =
+      begun-told R w σ (ready st) mb sl (live running mb (upd S.dec_worker sl x empty)) e refl
+        (λ y.
+          upd_cases S.dec_worker (λ (z : Slot S.Code). (z ≡ sl y) ⊎ (z ≡ empty)) sl x empty y
+            (λ p. inr refl)
+            (λ np. inl refl))
+        td
+
+  begin_ready-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (st : S.St)
+      (mb : Mailbox S) (sl : Slots S) (σ : State S) (n : Next S.Worker S.Msg)
+      → (σ.worker w).life ≡ live (ready st) mb sl
+      → Told S R σ
+      → Told S R (begin_ready S w st mb sl σ n).state
+  unfolding begin_ready idle slots_of is_live
+  begin_ready-told R w st mb sl σ nothing e td = td
+  begin_ready-told R w st mb sl σ (take_msg s m) e td =
+      begun-told R w σ (ready st) mb sl (live running (tail mb) sl) e refl (λ y. inl refl) td
+  begin_ready-told R w st mb sl σ (take_slot x) e td =
+      begin_slot-told R w st mb sl σ x (sl x) e td
+
+  begin_life-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (σ : State S)
+      (l : LifeOf S)
+      → (σ.worker w).life ≡ l
+      → Told S R σ
+      → Told S R (begin_life S w σ l).state
+  unfolding begin_life idle slots_of is_live
+  begin_life-told R w σ no_gen e td = td
+  begin_life-told R w σ (live created mb sl) e td =
+      begun-told R w σ created mb sl (live initializing mb sl) e refl (λ y. inl refl) td
+  begin_life-told R w σ (live initializing mb sl) e td = td
+  begin_life-told R w σ (live (ready st) mb sl) e td =
+      begin_ready-told R w st mb sl σ (next_event S mb (least_slot S (S.watches w) sl)) e td
+  begin_life-told R w σ (live running mb sl) e td = td
+
+  begin_pick-told : (R : S.Worker → S.Worker → Type 0) (σ : State S) (o : Option S.Worker)
+      → Told S R σ
+      → Told S R (begin_pick S σ o).state
+  unfolding begin_pick idle
+  begin_pick-told R σ none td = td
+  begin_pick-told R σ (some w) td = begin_life-told R w σ (σ.worker w).life refl td
+
+  tick_begin-told : (R : S.Worker → S.Worker → Type 0) (pick : Pick S) (σ : State S)
+      → Told S R σ
+      → Told S R (tick_begin S pick σ).state
+  unfolding tick_begin idle
+  tick_begin-told R pick σ td =
+      cond_holds (λ (x : Result S (Out S)). Told S R x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Told S R x.state) (is_stopped σ.phase)
+          td (begin_pick-told R σ (pick σ.queue) td))
+        td
+
+  -- ── Section 5.2: CtxSend and CtxEmit ──────────────────────────────────────
+
+  ctx_send-told : (R : S.Worker → S.Worker → Type 0) (d : DestOf S) (m : S.Msg) (σ : State S)
+      → Told S R σ
+      → Told S R (ctx_send S d m σ).state
+  unfolding ctx_send idle
+  ctx_send-told R d m σ td =
+      cond_holds (λ (x : Result S (Out S)). Told S R x.state) (in_step_of S σ σ.running)
+        (deliver-told R d m σ td) td
+
+  ctx_emit-told : (R : S.Worker → S.Worker → Type 0) (o : S.Out) (σ : State S)
+      → Told S R σ
+      → Told S R (ctx_emit S o σ).state
+  unfolding ctx_emit idle
+  ctx_emit-told R o σ td =
+      cond_holds (λ (x : Result S (Out S)). Told S R x.state) (in_step_of S σ σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Told S R x.state) (ltb (length σ.outbox) S.k_out)
+          (told-same R σ (record σ { outbox = σ.outbox ++ [ o ]; emitted = σ.emitted ++ [ o ] })
+            refl refl td)
+          td)
+        td
+
+  -- ── Section 5.3: TickEnd ──────────────────────────────────────────────────
+
+  settle_life-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (st : S.St) (act : Bool)
+      (l : LifeOf S) (σ : State S)
+      → (σ.worker w).life ≡ l
+      → Told S R σ
+      → Told S R (settle_life S w st act l σ)
+  unfolding settle_life put_life put_worker slots_of is_live
+  settle_life-told R w st act no_gen σ e td = td
+  settle_life-told R w st act (live stg mb sl) σ e td =
+      told-point R σ (settle_life S w st act (live stg mb sl) σ) w
+        (record (σ.worker w) { life = live (ready st) mb sl }) refl refl
+        (alike-live (σ.worker w) stg mb sl (live (ready st) mb sl) e refl)
+        (λ x. inl (same-slots (σ.worker w) stg mb sl e x))
+        td
+
+  settle-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (st : S.St) (act : Bool)
+      (a : Acc S)
+      → Told S R a.st
+      → Told S R (settle S w st act a).st
+  unfolding settle on_state
+  settle-told R w st act a td = settle_life-told R w st act (a.st.worker w).life a.st refl td
+
+  end_active-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (r : ResultOf S)
+      (a : Acc S)
+      → Told S R a.st
+      → Told S R (end_active S w r a).st
+  unfolding end_active
+  end_active-told R w (init_ok st) a td = settle-told R w st true a td
+  end_active-told R w (init_err c) a td = terminate-told R w (failed c) a td
+  end_active-told R w (next st) a td = settle-told R w st true a td
+  end_active-told R w stop_self a td = terminate-told R w normal a td
+  end_active-told R w (fail c) a td = terminate-told R w (failed c) a td
+
+  end_stopping-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (sr : StopReason)
+      (r : ResultOf S) (a : Acc S)
+      → Told S R a.st
+      → Told S R (end_stopping S w sr r a).st
+  unfolding end_stopping
+  end_stopping-told R w sr (init_ok st) a td = td
+  end_stopping-told R w sr (init_err c) a td = td
+  end_stopping-told R w sr (next st) a td = halt-told R sr (settle S w st false a)
+  end_stopping-told R w sr stop_self a td = halt-told R sr (end_generation S w normal a)
+  end_stopping-told R w sr (fail c) a td = halt-told R sr (end_generation S w (failed c) a)
+
+  end_phase-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (r : ResultOf S)
+      (ph : Phase) (a : Acc S)
+      → Told S R a.st
+      → Told S R (end_phase S w r ph a).st
+  unfolding end_phase
+  end_phase-told R w r active a td = end_active-told R w r a td
+  end_phase-told R w r (stopping sr) a td = end_stopping-told R w sr r a td
+  end_phase-told R w r (stopped sr) a td = td
+
+  tick_end_at-told : (R : S.Worker → S.Worker → Type 0) (w : S.Worker) (r : ResultOf S)
+      (σ : State S)
+      → Told S R σ
+      → Told S R (tick_end_at S w r σ).state
+  unfolding tick_end_at idle
+  tick_end_at-told R w r σ td =
+      cond_holds (λ (x : Result S (Out S)). Told S R x.state)
+        (allowed_life S σ.phase (σ.worker w).life r)
+        (end_phase-told R w r σ.phase
+          (record {
+            st = record σ { running = none };
+            log = [ step_ended w (σ.worker w).gen (outcome r) ]
+          })
+          (told-same R σ (record σ { running = none }) refl refl td))
+        td
+
+  tick_end_of-told : (R : S.Worker → S.Worker → Type 0) (r : ResultOf S) (σ : State S)
+      (o : Option S.Worker)
+      → Told S R σ
+      → Told S R (tick_end_of S r σ o).state
+  unfolding tick_end_of idle
+  tick_end_of-told R r σ none td = td
+  tick_end_of-told R r σ (some w) td = tick_end_at-told R w r σ td
+
+  tick_end-told : (R : S.Worker → S.Worker → Type 0) (r : ResultOf S) (σ : State S)
+      → Told S R σ
+      → Told S R (tick_end S r σ).state
+  unfolding tick_end
+  tick_end-told R r σ td = tick_end_of-told R r σ σ.running td
+
+  -- ── Sections 5.4 to 5.7: the host's inputs ────────────────────────────────
+
+  do_advance-told : (R : S.Worker → S.Worker → Type 0) (dt : ℕ) (σ : State S)
+      → Told S R σ
+      → Told S R (do_advance S dt σ).state
+  unfolding do_advance adv_result fresh idle
+  do_advance-told R dt σ td =
+      cond_holds (λ (x : Result S (HostOutOf S)). Told S R x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Told S R x.state) (is_stopped σ.phase)
+          td
+          (cond_holds (λ (x : Result S (HostOutOf S)). Told S R x.state)
+            (ltb (S.time_max - σ.now) dt)
+            (halt-told R counter_exhausted (fresh S σ))
+            (told-same R σ (record σ { now = σ.now + dt }) refl refl td)))
+        td
+
+  halt_if_stopping-told : (R : S.Worker → S.Worker → Type 0) (ph : Phase) (a : Acc S)
+      → Told S R a.st
+      → Told S R (halt_if_stopping S ph a).st
+  unfolding halt_if_stopping
+  halt_if_stopping-told R active a td = td
+  halt_if_stopping-told R (stopping sr) a td = halt-told R sr a
+  halt_if_stopping-told R (stopped sr) a td = td
+
+  do_inject-told : (R : S.Worker → S.Worker → Type 0) (r : S.Rid) (w : S.Worker) (m : S.Msg)
+      (σ : State S)
+      → Told S R σ
+      → Told S R (do_inject S r w m σ).state
+  unfolding do_inject fresh idle
+  do_inject-told R r w m σ td =
+      cond_holds (λ (x : Result S (HostOutOf S)). Told S R x.state) (is_none σ.running)
+        (halt_if_stopping-told R (deliver S (to_addr r w) m σ).0.phase
+          (fresh S (deliver S (to_addr r w) m σ).0)
+          (deliver-told R (to_addr r w) m σ td))
+        td
+
+  do_drain-told : (R : S.Worker → S.Worker → Type 0) (σ : State S)
+      → Told S R σ
+      → Told S R (do_drain S σ).state
+  unfolding do_drain idle
+  do_drain-told R σ td =
+      cond_holds (λ (x : Result S (HostOutOf S)). Told S R x.state) (is_none σ.running)
+        (told-same R σ (record σ { drained = σ.drained ++ σ.outbox; outbox = [] }) refl refl td)
+        td
+
+  do_shutdown-told : (R : S.Worker → S.Worker → Type 0) (σ : State S)
+      → Told S R σ
+      → Told S R (do_shutdown S σ).state
+  unfolding do_shutdown shut_result fresh idle
+  do_shutdown-told R σ td =
+      cond_holds (λ (x : Result S (HostOutOf S)). Told S R x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Told S R x.state) (is_stopped σ.phase)
+          td (halt-told R host_shutdown (fresh S σ)))
+        td
+
+  -- ── Every transition keeps the invariant ──────────────────────────────────
+
+  step-told : (R : S.Worker → S.Worker → Type 0) (pick : Pick S) (inp : StepInput S)
+      (σ : State S)
+      → Told S R σ
+      → Told S R (step S pick inp σ).state
+  unfolding step
+  step-told R pick tick_begin_in σ td = tick_begin-told R pick σ td
+  step-told R pick (ctx_send_in d m e) σ td = ctx_send-told R d m σ td
+  step-told R pick (ctx_emit_in o) σ td = ctx_emit-told R o σ td
+  step-told R pick (tick_end_in r) σ td = tick_end-told R r σ td
+
+  host-told : (R : S.Worker → S.Worker → Type 0) (inp : HostInput S) (σ : State S)
+      → Told S R σ
+      → Told S R (host S inp σ).state
+  unfolding host
+  host-told R (advance_in dt) σ td = do_advance-told R dt σ td
+  host-told R (inject_in r w m e) σ td = do_inject-told R r w m σ td
+  host-told R drain_in σ td = do_drain-told R σ td
+  host-told R shutdown_in σ td = do_shutdown-told R σ td
+
+  pub apply-told : (R : S.Worker → S.Worker → Type 0) (pick : Pick S) (inp : Input S) (a : Acc S)
+      → Told S R a.st
+      → Told S R (apply S pick inp a).st
+  unfolding apply
+  apply-told R pick (of_step inp) a td = step-told R pick inp a.st td
+  apply-told R pick (of_host inp) a td = host-told R inp a.st td
+
+  run-told : (R : S.Worker → S.Worker → Type 0) (pick : Pick S) (ins : List (Input S))
+      (a : Acc S)
+      → Told S R a.st
+      → Told S R (run S pick ins a).st
+  unfolding run
+  run-told R pick [] a td = td
+  run-told R pick (inp ∷ ins) a td =
+      run-told R pick ins (apply S pick inp a) (apply-told R pick inp a td)
+
+  -- No slot is pending at the start.
+  pub init-told : (R : S.Worker → S.Worker → Type 0) → Told S R (init S)
+  unfolding init slots_of is_stopped
+  init-told R = record {
+    halted = λ sp v. never sp;
+    watched = λ v x s g r q. not-set s g r q;
+    current = λ v x s g r q h. not-set s g r q
+  }
+
+  -- I-8 holds, for every pair, in every state that the initial state
+  -- reaches, by any inputs and under any scheduler.
+  pub reachable-told : (pick : Pick S) (ins : List (Input S))
+      → Told S (All S) (run S pick ins (fresh S (init S))).st
+  unfolding fresh
+  reachable-told pick ins = run-told (All S) pick ins (fresh S (init S)) (init-told (All S))
+
+  -- I-8 as docs/semantics.md states it: a pending slot of `v` for `x` is held
+  -- by a live generation of `v`, and carries the last exit of `x`.
+  pub pending-current : (pick : Pick S) (ins : List (Input S)) (v x : S.Worker) (s g : ℕ)
+      (r : Reason S.Code)
+      → slots_of S ((run S pick ins (fresh S (init S))).st.worker v).life x ≡ pending s g r
+      → (is_live ((run S pick ins (fresh S (init S))).st.worker v).life ≡ true)
+        × Last S ((run S pick ins (fresh S (init S))).st.worker x) g r
+  pending-current pick ins v x s g r q =
+      ( set-live ((run S pick ins (fresh S (init S))).st.worker v).life x s g r q,
+        (reachable-told pick ins).current v x s g r q tt )

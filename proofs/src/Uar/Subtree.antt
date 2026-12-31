@@ -61,12 +61,16 @@ pub record Tidy (S : Spec) (σ : State S) : Type 0 where
 -- What the procedures that end generations and notify watchers do to the
 -- supervisors and to the workers. If the runtime has not stopped after one,
 -- it had not stopped before and its supervisors are as they were. A worker
--- that had no live generation has none. `Tidy` is kept.
+-- that had no live generation has none, and keeps its generation number and
+-- its last exit reason. `Tidy` is kept.
 pub record Mild (S : Spec) (σ τ : State S) : Type 0 where
   pub stay : is_stopped τ.phase ≡ false → (is_stopped σ.phase ≡ false) × (τ.sup ≡ σ.sup)
   pub still : (v : S.Worker)
       → is_live (σ.worker v).life ≡ false
       → is_live (τ.worker v).life ≡ false
+  pub gone : (v : S.Worker)
+      → is_live (σ.worker v).life ≡ false
+      → ((τ.worker v).gen ≡ (σ.worker v).gen) × ((τ.worker v).last_reason ≡ (σ.worker v).last_reason)
   pub tidy : Tidy S σ → Tidy S τ
 
 -- ── Small facts ─────────────────────────────────────────────────────────────
@@ -174,13 +178,21 @@ mod _ (S : Spec) (wf : WellFormed S) where
 
   -- ── Mild changes ──────────────────────────────────────────────────────────
 
-  mild-refl : (σ : State S) → Mild S σ σ
-  mild-refl σ = record { stay = λ ns. (ns, refl); still = λ v h. h; tidy = λ td. td }
+  pub mild-refl : (σ : State S) → Mild S σ σ
+  mild-refl σ = record {
+    stay = λ ns. (ns, refl);
+    still = λ v h. h;
+    gone = λ v h. (refl, refl);
+    tidy = λ td. td
+  }
 
-  mild-trans : (σ τ υ : State S) → Mild S σ τ → Mild S τ υ → Mild S σ υ
+  pub mild-trans : (σ τ υ : State S) → Mild S σ τ → Mild S τ υ → Mild S σ υ
   mild-trans σ τ υ m n = record {
     stay = λ ns. ((m.stay (n.stay ns).0).0, (n.stay ns).1 ∙ (m.stay (n.stay ns).0).1);
     still = λ v h. n.still v (m.still v h);
+    gone = λ v h.
+      ( (n.gone v (m.still v h)).0 ∙ (m.gone v h).0,
+        (n.gone v (m.still v h)).1 ∙ (m.gone v h).1 );
     tidy = λ td. n.tidy (m.tidy td)
   }
 
@@ -188,10 +200,14 @@ mod _ (S : Spec) (wf : WellFormed S) where
       → is_stopped τ.phase ≡ is_stopped σ.phase
       → τ.sup ≡ σ.sup
       → ((v : S.Worker) → is_live (σ.worker v).life ≡ false → is_live (τ.worker v).life ≡ false)
+      → ((v : S.Worker)
+          → ((τ.worker v).gen ≡ (σ.worker v).gen)
+            × ((τ.worker v).last_reason ≡ (σ.worker v).last_reason))
       → Mild S σ τ
-  mild-keep σ τ ep es dd = record {
+  mild-keep σ τ ep es dd gn = record {
     stay = λ ns. (sym ep ∙ ns, es);
     still = dd;
+    gone = λ v h. gn v;
     tidy = tidy-keep σ τ es dd
   }
 
@@ -206,31 +222,37 @@ mod _ (S : Spec) (wf : WellFormed S) where
     none_live = λ s x h c. halt-dead S wf a x
   }
 
-  halt-mild : (r : StopReason) (a : Acc S) → Mild S a.st (halt S r a).st
-  unfolding halt say on_state is_stopped
-  halt-mild r a = record {
-    stay = λ ns. clash refl ns;
-    still = λ v h. halt-dead S wf a v;
-    tidy = λ td. halt-tidy r a
-  }
-
   -- ── Section 4.3: endGeneration ────────────────────────────────────────────
 
-  end_generation-mild : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+  -- The generation that ends is a live one, so no worker without a live
+  -- generation is touched.
+  pub end_generation-mild : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → is_live (a.st.worker w).life ≡ true
       → Mild S a.st (end_generation S w r a).st
   unfolding end_generation say on_state put_worker
-  end_generation-mild w r a =
-      mild-keep a.st (end_generation S w r a).st refl refl
+  end_generation-mild w r a hl = record {
+    stay = λ ns. (ns, refl);
+    still = λ v h. end_generation-dead S wf w r a v (λ ne. h);
+    gone = λ v h.
+      upd_cases S.dec_worker
+        (λ (ws : WS S).
+          (ws.gen ≡ (a.st.worker v).gen) × (ws.last_reason ≡ (a.st.worker v).last_reason))
+        a.st.worker w (record (a.st.worker w) { life = no_gen; last_reason = some r }) v
+        (λ e. clash hl (ap (λ (k : S.Worker). is_live (a.st.worker k).life) e ∙ h))
+        (λ ne. (refl, refl));
+    tidy =
+      tidy-keep a.st (end_generation S w r a).st refl
         (λ v h. end_generation-dead S wf w r a v (λ ne. h))
+  }
 
   end_if_live-mild : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
       → Mild S a.st (end_if_live S w r a).st
   unfolding end_if_live
   end_if_live-mild w r a =
-      cond_holds (λ (y : Acc S). Mild S a.st y.st) (is_live (a.st.worker w).life)
-        (end_generation-mild w r a) (mild-refl a.st)
+      cond_cases (λ (y : Acc S). Mild S a.st y.st) (is_live (a.st.worker w).life)
+        (λ e. end_generation-mild w r a e) (λ e. mild-refl a.st)
 
-  end_each-mild : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
+  pub end_each-mild : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
       → Mild S a.st (end_each S xs r a).st
   unfolding end_each
   end_each-mild [] r a = mild-refl a.st
@@ -238,9 +260,18 @@ mod _ (S : Spec) (wf : WellFormed S) where
       mild-trans a.st (end_if_live S x r a).st (end_each S xs r (end_if_live S x r a)).st
         (end_if_live-mild x r a) (end_each-mild xs r (end_if_live S x r a))
 
+  pub halt-mild : (r : StopReason) (a : Acc S) → Mild S a.st (halt S r a).st
+  unfolding halt say on_state is_stopped
+  halt-mild r a = record {
+    stay = λ ns. clash refl ns;
+    still = λ v h. halt-dead S wf a v;
+    gone = (end_each-mild (reverse S.workers) shutdown a).gone;
+    tidy = λ td. halt-tidy r a
+  }
+
   -- ── Section 4.4: notify ───────────────────────────────────────────────────
 
-  with_slot-live : (l : LifeOf S) (x : S.Worker) (n : Slot S.Code)
+  pub with_slot-live : (l : LifeOf S) (x : S.Worker) (n : Slot S.Code)
       → is_live (with_slot S l x n) ≡ is_live l
   unfolding with_slot is_live
   with_slot-live no_gen x n = refl
@@ -259,6 +290,19 @@ mod _ (S : Spec) (wf : WellFormed S) where
           ∙ h)
         (λ ne. h)
 
+  put_slot-same : (v x : S.Worker) (n : Slot S.Code) (σ : State S) (u : S.Worker)
+      → (((put_slot S v x n σ).worker u).gen ≡ (σ.worker u).gen)
+        × (((put_slot S v x n σ).worker u).last_reason ≡ (σ.worker u).last_reason)
+  unfolding put_slot put_life put_worker
+  put_slot-same v x n σ u =
+      upd_cases S.dec_worker
+        (λ (ws : WS S). (ws.gen ≡ (σ.worker u).gen) × (ws.last_reason ≡ (σ.worker u).last_reason))
+        σ.worker v (record (σ.worker v) { life = with_slot S (σ.worker v).life x n }) u
+        (λ e.
+          ( ap (λ (k : S.Worker). (σ.worker k).gen) e,
+            ap (λ (k : S.Worker). (σ.worker k).last_reason) e ))
+        (λ ne. (refl, refl))
+
   notify_slot-mild :
       (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (n : Slot S.Code) (a : Acc S)
       → Mild S a.st (notify_slot S v x g r stg n a).st
@@ -266,10 +310,12 @@ mod _ (S : Spec) (wf : WellFormed S) where
   notify_slot-mild v x g r stg empty a =
       cond_holds (λ (y : Acc S). Mild S a.st y.st) (eqb a.st.seq S.seq_max)
         (halt-mild counter_exhausted a)
-        (mild-keep a.st _ refl refl (λ u h. put_slot-dead v x (pending a.st.seq g r) a.st u h))
+        (mild-keep a.st _ refl refl (λ u h. put_slot-dead v x (pending a.st.seq g r) a.st u h)
+          (λ u. put_slot-same v x (pending a.st.seq g r) a.st u))
   notify_slot-mild v x g r stg (pending s g' r') a =
       mild-keep a.st (notify_slot S v x g r stg (pending s g' r') a).st refl refl
         (λ u h. put_slot-dead v x (pending s g r) a.st u h)
+        (λ u. put_slot-same v x (pending s g r) a.st u)
 
   notify_life-mild : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (a : Acc S)
       → Mild S a.st (notify_life S v x g r l a).st
@@ -277,7 +323,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
   notify_life-mild v x g r no_gen a = mild-refl a.st
   notify_life-mild v x g r (live stg mb sl) a = notify_slot-mild v x g r stg (sl x) a
 
-  notify_one-mild : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+  pub notify_one-mild : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
       → Mild S a.st (notify_one S v x g r a).st
   unfolding notify_one
   notify_one-mild v x g r a =
@@ -295,12 +341,12 @@ mod _ (S : Spec) (wf : WellFormed S) where
         (notify_each S vs x g r (notify_one S v x g r a)).st
         (notify_one-mild v x g r a) (notify_each-mild vs x g r (notify_one S v x g r a))
 
-  notify-mild : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+  pub notify-mild : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
       → Mild S a.st (notify S x g r a).st
   unfolding notify
   notify-mild x g r a = notify_each-mild S.workers x g r a
 
-  notify_all-mild : (xs : List S.Worker) (a : Acc S) → Mild S a.st (notify_all S xs a).st
+  pub notify_all-mild : (xs : List S.Worker) (a : Acc S) → Mild S a.st (notify_all S xs a).st
   unfolding notify_all
   notify_all-mild [] a = mild-refl a.st
   notify_all-mild (x ∷ xs) a =
@@ -445,7 +491,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
   Child s (a_sup t) = S.ancestors t ≡ s ∷ S.ancestors s
 
   -- The state after `s` has recorded an attempt.
-  abbrev noted : S.Sup → State S → State S
+  abbrev pub noted : S.Sup → State S → State S
   noted s σ = record σ {
       sup = upd S.dec_sup σ.sup s (record (σ.sup s) {
           history = recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
@@ -581,13 +627,13 @@ mod _ (S : Spec) (wf : WellFormed S) where
         (pos-suc (count S.dec_worker x xs) h).1
 
   -- The live workers of subtree(s), in the reverse of the declaration order.
-  abbrev doomed : S.Sup → Acc S → List S.Worker
+  abbrev pub doomed : S.Sup → Acc S → List S.Worker
   doomed s a = live_below S s a.st (reverse S.workers)
 
-  abbrev ended : S.Sup → Acc S → Acc S
+  abbrev pub ended : S.Sup → Acc S → Acc S
   ended s a = end_each S (doomed s a) shutdown a
 
-  abbrev told : S.Sup → Acc S → Acc S
+  abbrev pub told : S.Sup → Acc S → Acc S
   told s a = notify_all S (doomed s a) (ended s a)
 
   -- Every worker is declared, so escalate ends every live worker of subtree(s).
@@ -603,6 +649,17 @@ mod _ (S : Spec) (wf : WellFormed S) where
               (ap pos (count-reverse S.dec_worker x S.workers zero (wf.every_worker x)).1)
               hb hl))
         (λ hd. end_each-dead-keep S wf (doomed s a) shutdown a x hd)
+
+  -- No worker of subtree(s) is live after the first half of escalate.
+  pub kill_subtree-dead : (s : S.Sup) (a : Acc S) (x : S.Worker)
+      → below S s x ≡ true
+      → is_live ((kill_subtree S s a).st.worker x).life ≡ false
+  unfolding kill_subtree unless_stopped say on_state lower
+  kill_subtree-dead s a x hb =
+      cond_holds (λ (y : Acc S). is_live (y.st.worker x).life ≡ false)
+        (is_stopped (told s a).st.phase)
+        ((notify_all-mild (doomed s a) (ended s a)).still x (below-ended s a x hb))
+        ((notify_all-mild (doomed s a) (ended s a)).still x (below-ended s a x hb))
 
   told-mild : (s : S.Sup) (a : Acc S) → Mild S a.st (told s a).st
   told-mild s a =
@@ -691,11 +748,12 @@ mod _ (S : Spec) (wf : WellFormed S) where
   -- ── Section 4.7: terminate, for a worker that has a live generation ───────
 
   parted-mild : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → is_live (a.st.worker w).life ≡ true
       → Mild S a.st (notify S w (a.st.worker w).gen r (end_generation S w r a)).st
-  parted-mild w r a =
+  parted-mild w r a hl =
       mild-trans a.st (end_generation S w r a).st
         (notify S w (a.st.worker w).gen r (end_generation S w r a)).st
-        (end_generation-mild w r a)
+        (end_generation-mild w r a hl)
         (notify-mild w (a.st.worker w).gen r (end_generation S w r a))
 
   terminate-tidy : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
@@ -706,13 +764,13 @@ mod _ (S : Spec) (wf : WellFormed S) where
   terminate-tidy w r a td hl =
       cond_cases (λ (y : Acc S). Tidy S y.st)
         (is_stopped (notify S w (a.st.worker w).gen r (end_generation S w r a)).st.phase)
-        (λ sp. (parted-mild w r a).tidy td)
+        (λ sp. (parted-mild w r a hl).tidy td)
         (λ ns.
           decide-tidy (S.parent w) (a_worker w) r
             (notify S w (a.st.worker w).gen r (end_generation S w r a))
-            ((parted-mild w r a).tidy td)
+            ((parted-mild w r a hl).tidy td)
             (subst (λ (f : S.Sup → SState). (f (S.parent w)).up ≡ true)
-              (sym ((parted-mild w r a).stay ns).1)
+              (sym ((parted-mild w r a hl).stay ns).1)
               (live-up a.st td w hl))
             refl)
 
