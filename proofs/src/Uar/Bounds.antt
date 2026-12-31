@@ -6,7 +6,7 @@
 -- it, and the time is advanced only as far as the limit. Each of the changes
 -- of Uar/Moves.antt keeps the bounds, with what the model has tested there.
 from std.Bool use true
-from std.List use List, [], length, tail, ◌++◌
+from std.List use List, [], length, tail, ◌++◌, ◌∷◌
 from std.Nat use suc, ℕ
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
