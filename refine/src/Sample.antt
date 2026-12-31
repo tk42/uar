@@ -26,13 +26,13 @@ abbrev pub ix_w : E.W → ℕ
 ix_w E.wa = zero
 ix_w E.wb = suc zero
 
-ix-apart : (v w : E.W) → ix_w v ≡ ix_w w → v ≡ w
+pub ix-apart : (v w : E.W) → ix_w v ≡ ix_w w → v ≡ w
 ix-apart E.wa E.wa e = refl
 ix-apart E.wa E.wb e = absurd (suc-ne-zero zero (sym e))
 ix-apart E.wb E.wa e = absurd (suc-ne-zero zero e)
 ix-apart E.wb E.wb e = refl
 
-cap-same : (w : E.W) → E.spec.cap w ≡ unary (get_or [ 2, 2 ] (ix_w w) zero)
+pub cap-same : (w : E.W) → E.spec.cap w ≡ unary (get_or [ 2, 2 ] (ix_w w) zero)
 cap-same E.wa = refl
 cap-same E.wb = refl
 
