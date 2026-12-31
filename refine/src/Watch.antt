@@ -7,13 +7,14 @@
 --
 -- `Shape` is what the kernel reads of the tree besides `Config`: whom each
 -- worker watches, by places; the bound of the generations; the parent of
--- each worker and the ancestors of each supervisor, by places.
+-- each worker and the ancestors of each supervisor, by places; the mode of
+-- each worker and supervisor; the restart budget of each supervisor.
 from Prim.Native.Nat use suc, zero, ℕ
 from native.Bool use eqb
 from native.List use get_or, length, set
 from std.Bool use cond
 from std.List use List, [], ◌++◌, ◌∷◌
-from uar.Uar.Types use Reason, Stage, counter_exhausted, is_stopped
+from uar.Uar.Types use Mode, Reason, Stage, counter_exhausted, is_stopped
 from uar_refine.Kernel use
     CAcc, CLife, CSlot, CState, Config, c_dead, c_empty, c_halt, c_has, c_live, c_none,
     c_pending, c_wake
@@ -23,6 +24,10 @@ pub record Shape : Type 0 where
   pub gen_max : ℕ
   pub parents : List ℕ
   pub ancestors : List (List ℕ)
+  pub worker_modes : List Mode
+  pub sup_modes : List Mode
+  pub max_restarts : List ℕ
+  pub windows : List ℕ
 
 -- the places below `n`, the first first
 unfoldable pub upto : ℕ → List ℕ

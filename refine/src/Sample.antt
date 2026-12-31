@@ -19,7 +19,7 @@ use uar.Uar.Example as E
 from uar.Uar.Io use accepted, adv_stopped, drained_out, inject_in, injected, shut_down, to_addr
 from uar.Uar.Step use deliver, host, notify, start_subtree
 from uar.Uar.Types use
-    active, empty, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
+    active, empty, permanent, temporary, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
 from uar_refine.Deliver use Agree, deliver-sim
 from uar_refine.Host use RSim, inject-sim
 from uar_refine.Kernel use
@@ -74,6 +74,11 @@ pub ancestors-same : (t : Unit {0}) → places (λ (s : Unit {0}). zero) (E.spec
 unfolding places
 ancestors-same t = refl
 
+-- Every worker is permanent.
+pub mode-same : (w : E.W) → permanent ≡ get_or [ permanent, permanent ] (ix_w w) temporary
+mode-same E.wa = refl
+mode-same E.wb = refl
+
 abbrev pub frame : Frame E.spec
 frame = record {
   cfg = record { rid = zero; caps = [ 2, 2 ]; seq_max = 8; time_max = 20 };
@@ -89,11 +94,24 @@ frame = record {
   same_cap = cap-same;
   same_seq_max = refl;
   same_time_max = refl;
-  shape = record { watches = [ [ 1 ], [] ]; gen_max = 3; parents = [ zero, zero ]; ancestors = [ [] ] };
+  shape = record {
+    watches = [ [ 1 ], [] ];
+    gen_max = 3;
+    parents = [ zero, zero ];
+    ancestors = [ [] ];
+    worker_modes = [ permanent, permanent ];
+    sup_modes = [ permanent ];
+    max_restarts = [ 1 ];
+    windows = [ 5 ]
+  };
   same_watches = watches-same;
   same_gen_max = refl;
   same_parent = parent-same;
   same_ancestors = ancestors-same;
+  same_worker_mode = mode-same;
+  same_sup_mode = λ t. refl;
+  same_max_restarts = λ t. refl;
+  same_window = λ t. refl;
 }
 
 -- The first state of the kernel: both workers created, both in the queue.
