@@ -838,7 +838,9 @@ mod _ (S : Spec) (wf : WellFormed S) where
   apply-queued pick (of_step inp) a iv h = step-queued pick inp a.st iv h
   apply-queued pick (of_host inp) a iv h = host-queued inp a.st h
 
-  run-queued : (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+  -- Any inputs keep I-6, from a state where the invariant of Uar/Running.antt
+  -- holds.
+  pub run-queued : (pick : Pick S) (ins : List (Input S)) (a : Acc S)
       → Inv S a.st
       → Queued S a.st
       → Queued S (run S pick ins a).st

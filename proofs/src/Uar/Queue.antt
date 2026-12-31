@@ -6,8 +6,8 @@
 -- queue once, and any other worker not at all. So "is in the queue" and "the
 -- queue has no duplicates" are equations between numbers, and no proof here
 -- needs a truncation.
-from std.List use List, [], append_assoc, reverse, reverse_aux, ◌++◌, ◌∷◌
-from std.Logic use dite
+from std.List use List, [], append_assoc, length, reverse, reverse_aux, ◌++◌, ◌∷◌
+from std.Logic use dite, inl, inr, ⊎_elim, ◌⊎◌
 from std.Nat use suc, suc-ne-zero, zero, ℕ
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -56,6 +56,73 @@ mod _ {W : Type 0} where
   unfolding add_if
   add_if-ahead zero w pre x post = (post ++ [ w ], append_assoc pre (x ∷ post) [ w ])
   add_if-ahead (suc k) w pre x post = (post, refl)
+
+  -- ── The place of a worker in the queue ────────────────────────────────────
+
+  -- `w` stands in the queue, with at most `n` workers before it.
+  unfoldable pub Within : ℕ → W → List W → Type 0
+  Within zero w [] = ⊥
+  Within zero w (x ∷ q) = x ≡ w
+  Within (suc n) w [] = ⊥
+  Within (suc n) w (x ∷ q) = (x ≡ w) ⊎ Within n w q
+
+  pub within-more : (n : ℕ) (w : W) (q : List W) → Within n w q → Within (suc n) w q
+  unfolding Within
+  within-more zero w [] h = absurd h
+  within-more zero w (x ∷ q) h = inl h
+  within-more (suc n) w [] h = absurd h
+  within-more (suc n) w (x ∷ q) h = ⊎_elim (λ e. inl e) (λ k. inr (within-more n w q k)) h
+
+  -- Workers behind the queue leave `w` where it stands.
+  within-append : (n : ℕ) (w : W) (q r : List W) → Within n w q → Within n w (q ++ r)
+  unfolding Within
+  within-append zero w [] r h = absurd h
+  within-append zero w (x ∷ q) r h = h
+  within-append (suc n) w [] r h = absurd h
+  within-append (suc n) w (x ∷ q) r h =
+      ⊎_elim (λ e. inl e) (λ k. inr (within-append n w q r k)) h
+
+  within-add_if : (k : ℕ) (x : W) (n : ℕ) (w : W) (q : List W)
+      → Within n w q
+      → Within n w (add_if k x q)
+  unfolding add_if
+  within-add_if zero x n w q h = within-append n w q [ x ] h
+  within-add_if (suc k) x n w q h = h
+
+  -- The worker after `pre` has at most the length of `pre` before it.
+  pub within-at : (pre : List W) (w : W) (post : List W)
+      → Within (length pre) w (pre ++ w ∷ post)
+  unfolding Within
+  within-at [] w post = refl
+  within-at (x ∷ pre) w post = inr (within-at pre w post)
+
+  -- `y` is dropped only if it is `x`, and `x` is not `w`.
+  within-drop_if-zero : (x y w : W) (d : Dec (x ≡ y))
+      → ¬ (x ≡ w)
+      → (r : List W)
+      → y ≡ w
+      → Within zero w (drop_if d y r)
+  unfolding Within drop_if
+  within-drop_if-zero x y w (yes p) ne r e = absurd (ne (p ∙ e))
+  within-drop_if-zero x y w (no np) ne r e = e
+
+  within-drop_if : (x y w : W) (d : Dec (x ≡ y))
+      → ¬ (x ≡ w)
+      → (n : ℕ) (r : List W)
+      → (y ≡ w) ⊎ Within n w r
+      → Within (suc n) w (drop_if d y r)
+  unfolding Within drop_if
+  within-drop_if x y w (yes p) ne n r h =
+      ⊎_elim (λ e. absurd (ne (p ∙ e))) (λ k. within-more n w r k) h
+  within-drop_if x y w (no np) ne n r h = h
+
+  -- the decision is about `x` itself: `x` is dropped
+  within-drop_if-self : (x w : W) (d : Dec (x ≡ x)) (n : ℕ) (r : List W)
+      → Within n w r
+      → Within n w (drop_if d x r)
+  unfolding drop_if
+  within-drop_if-self x w (yes p) n r h = h
+  within-drop_if-self x w (no np) n r h = absurd (np refl)
 
 mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
   unfoldable pub count : W → List W → ℕ
@@ -159,6 +226,40 @@ mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
   count-remove-other v w [] h = refl
   count-remove-other v w (x ∷ q) h =
       count-drop_if-other v w x (dec w x) (remove w q) q h (count-remove-other v w q h)
+
+  -- ── The place of a worker, under enqueue and remove ───────────────────────
+
+  -- enqueue adds at the tail: `w` stands where it stood.
+  pub within-enqueue : (x : W) (n : ℕ) (w : W) (q : List W)
+      → Within n w q
+      → Within n w (enqueue x q)
+  unfolding enqueue
+  within-enqueue x n w q h = within-add_if (count x q) x n w q h
+
+  -- remove of another worker: `w` stands no further back.
+  pub within-remove : (x w : W)
+      → ¬ (x ≡ w)
+      → (n : ℕ) (q : List W)
+      → Within n w q
+      → Within n w (remove x q)
+  unfolding Within remove
+  within-remove x w ne zero [] h = absurd h
+  within-remove x w ne zero (y ∷ q) h = within-drop_if-zero x y w (dec x y) ne (remove x q) h
+  within-remove x w ne (suc n) [] h = absurd h
+  within-remove x w ne (suc n) (y ∷ q) h =
+      within-drop_if x y w (dec x y) ne n (remove x q)
+        (⊎_elim (λ e. inl e) (λ k. inr (within-remove x w ne n q k)) h)
+
+  -- remove of the head, which is not `w`: `w` stands one place nearer.
+  pub within-next : (x w : W)
+      → ¬ (x ≡ w)
+      → (n : ℕ) (q : List W)
+      → Within (suc n) w (x ∷ q)
+      → Within n w (remove x (x ∷ q))
+  unfolding Within remove
+  within-next x w ne n q h =
+      within-drop_if-self x w (dec x x) n (remove x q)
+        (⊎_elim (λ e. absurd (ne e)) (λ k. within-remove x w ne n q k) h)
 
   -- ── A worker of a list is in the reversed list ────────────────────────────
 
