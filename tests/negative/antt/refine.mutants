@@ -101,3 +101,18 @@ stopping-step-goes-on|src/Tick.antt|s/^  c_end_stopping w sr (next st) a = c_hal
 stopping-allows-init|src/Tick.antt|s/^c_allowed (stopping sr) stg r = fits_step stg r$/c_allowed (stopping sr) stg r = fits stg r/|allowed-same
 end-keeps-running|src/Tick.antt|s/^               st = record c { running = none };$/               st = c;/|at-sim
 end-says-nothing|src/Tick.antt|s/^               log = \[ c_step_ended w (get_or c\.workers w c_dead)\.gen (outcome r) \]$/               log = []/|at-sim
+
+# a tick, as the host sees it
+reply-drops-init-end|src/Actors.antt|s/^  c_reply act (c_start_init w g) = \[ c_tick_end_in (c_init_result (act\.on_init w g)) \]$/  c_reply act (c_start_init w g) = []/|reply-sim
+body-drops-calls|src/Actors.antt|s/^  c_body (x ∷ xs) r = c_call_input x ∷ c_body xs r$/  c_body (x ∷ xs) r = c_body xs r/|body-sim
+apply-drops-observations|src/Actors.antt|s/^    log = a\.log ++ (c_step cfg sh cp i a\.st)\.obs$/    log = a.log/|apply-sim
+run-stops-early|src/Actors.antt|s/^  c_run (i ∷ ins) a = c_run ins (c_apply i a)$/  c_run (i ∷ ins) a = c_apply i a/|run-sim
+stopped-is-progress|src/Actors.antt|s/^c_tick_out ran (stopped r) = tick_stopped r$/c_tick_out ran (stopped r) = tick_progress/|out-same
+step-not-counted|src/Actors.antt|s/^  c_begins (c_start_step w st e) = true$/  c_begins (c_start_step w st e) = false/|begins-same
+tick-skips-begin|src/Actors.antt|s/^  c_tick_inputs act c = c_tick_begin_in ∷ c_reply act (c_tick_begin sh cp c)\.out$/  c_tick_inputs act c = c_reply act (c_tick_begin sh cp c).out/|inputs-sim
+
+# a row of host operations
+operation-drops-observations|src/Operate.antt|s/^  c_after r a = record { st = r\.state; log = a\.log ++ r\.obs }$/  c_after r a = record { st = r.state; log = a.log }/|after-op-sim
+play-skips-operation|src/Operate.antt|s/^  c_play (op ∷ ops) a = c_play ops (c_perform op a)$/  c_play (op ∷ ops) a = c_play ops a/|play-sim
+answers-from-the-start|src/Operate.antt|s/(c_operate op a\.st)\.out ∷ c_answers ops (c_perform op a)$/(c_operate op a.st).out ∷ c_answers ops a/|answers-sim
+drain-shuts-down|src/Operate.antt|s/^  c_perform c_op_drain a = c_after (c_drain a\.st) a$/  c_perform c_op_drain a = c_after (c_shutdown a.st) a/|host-perform-sim

@@ -1,0 +1,226 @@
+-- A tick as the host sees it (docs/semantics.md, section 3.3): the kernel
+-- over native numbers does what the model does. From states that stand for
+-- each other (Sim.antt), actors that do the same on both sides, and a choice
+-- of the next worker that reads the queue alike, a tick gives states that
+-- stand for each other, the same answer, and the same observations.
+from Prim.Native.Nat use ℕ
+from native.Bridge use from_ℕ
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+use std.Nat as M
+from std.Option use Option
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Host use
+    Actors, Call, InitAnswer, StepAnswer, answer, answer_err, answer_fail, answer_next,
+    answer_ok, answer_stop, body, call_emit, call_input, call_send, init_result, inputs, op_tick,
+    perform, reply, step_result, tick_out
+from uar.Uar.Io use
+    Event, HostOut, Input, StepInput, StepResult, done, emit_result, invalid, no_step, of_host,
+    of_step, send_result, start_init, start_step, tick_begin_in, tick_end_in
+from uar.Uar.Progress use begins
+from uar.Uar.Step use Acc, Ob, Out, Pick, Result, apply, fresh, run, step, tick_begin
+from uar.Uar.Types use Phase, Spec, State, active, stopped, stopping
+from uar_refine.Actors use
+    CActors, CCall, c_apply, c_begins, c_body, c_call_emit, c_call_input, c_call_send,
+    c_init_result, c_reply, c_run, c_step_result, c_tick, c_tick_inputs, c_tick_out
+from uar_refine.Host use RSim
+from uar_refine.Kernel use CObs
+from uar_refine.Ops use c_fresh
+from uar_refine.Sim use ASim, Frame, KA, KS, Sim, dest_down, logs, obs_down
+from uar_refine.Tick use CInternal, CStepInput, c_tick_begin, c_tick_begin_in, c_tick_end_in
+from uar_refine.TickBegin use PickSim, event_down, out_down, tick-begin-sim
+from uar_refine.TickEnd use input_down, step-sim
+
+mod _ (S : Spec) (F : Frame S) where
+  unfoldable pub call_down : Call S → CCall S.Msg S.Out
+  call_down (call_send d m h) = c_call_send (dest_down S F d) m
+  call_down (call_emit o) = c_call_emit o
+
+  unfoldable pub calls_down : List (Call S) → List (CCall S.Msg S.Out)
+  calls_down [] = []
+  calls_down (x ∷ xs) = call_down x ∷ calls_down xs
+
+-- The actors of the kernel do what the actors of the model do: at the place
+-- of a worker, with the generation and the event as the kernel has them,
+-- they give the same end and the same calls.
+pub record ActSim (S : Spec) (F : Frame S) (ca : CActors S.Msg S.Out S.St S.Code) (act : Actors S)
+    : Type 0 where
+  pub init : (w : S.Worker) (g : M.ℕ) → ca.on_init (F.ix w) (from_ℕ g) ≡ act.on_init w g
+  pub calls : (w : S.Worker) (st : S.St) (e : Event S.Worker S.Msg S.Code)
+      → (ca.on_step (F.ix w) st (event_down S F e)).0 ≡ calls_down S F (act.on_step w st e).0
+  pub ends : (w : S.Worker) (st : S.St) (e : Event S.Worker S.Msg S.Code)
+      → (ca.on_step (F.ix w) st (event_down S F e)).1 ≡ (act.on_step w st e).1
+
+mod _ (S : Spec) (F : Frame S) where
+  abbrev pub KI : Type 0
+  KI = CStepInput S.Msg S.Out S.St S.Code
+
+  -- Two rows of inputs of a tick stand for each other.
+  unfoldable pub InSim : List KI → List (Input S) → Type 0
+  InSim [] [] = Unit {0}
+  InSim [] (i ∷ ins) = ⊥
+  InSim (ci ∷ cis) [] = ⊥
+  InSim (ci ∷ cis) (of_step i ∷ ins) = (ci ≡ input_down S F i) × InSim cis ins
+  InSim (ci ∷ cis) (of_host i ∷ ins) = ⊥
+
+  pub logs-app : (l l' : List (Ob S)) → logs S F (l ++ l') ≡ logs S F l ++ logs S F l'
+  unfolding logs
+  logs-app [] l' = refl
+  logs-app (o ∷ l) l' = ap (λ (t : List (CObs S.Code)). obs_down S F o ∷ t) (logs-app l l')
+
+  -- ── From the actors to the inputs ─────────────────────────────────────────
+
+  init-same : (x : InitAnswer S.St S.Code) → c_init_result x ≡ init_result S x
+  unfolding c_init_result init_result
+  init-same (answer_ok st) = refl
+  init-same (answer_err c) = refl
+
+  step-same : (x : StepAnswer S.St S.Code) → c_step_result x ≡ step_result S x
+  unfolding c_step_result step_result
+  step-same (answer_next st) = refl
+  step-same answer_stop = refl
+  step-same (answer_fail c) = refl
+
+  end-in-eq : (r r' : StepResult S.St S.Code) → r ≡ r' → c_tick_end_in r ≡ input_down S F (tick_end_in r')
+  unfolding input_down
+  end-in-eq r r' e = subst (λ (t : StepResult S.St S.Code). c_tick_end_in r ≡ input_down S F (tick_end_in t)) e refl
+
+  body-sim : (cs : List (Call S)) (r : StepResult S.St S.Code)
+      → InSim (c_body (calls_down S F cs) r) (body S cs r)
+  unfolding c_body body calls_down call_down c_call_input call_input InSim input_down
+  body-sim [] r = (refl, tt)
+  body-sim (call_send d m h ∷ cs) r = (refl, body-sim cs r)
+  body-sim (call_emit o ∷ cs) r = (refl, body-sim cs r)
+
+  reply-sim : (ca : CActors S.Msg S.Out S.St S.Code) (act : Actors S) (hs : ActSim S F ca act)
+      (o : Out S)
+      → InSim (c_reply ca (out_down S F o)) (reply S act o)
+  unfolding c_reply reply out_down InSim
+  reply-sim ca act hs (start_init w g) =
+      (end-in-eq (c_init_result (ca.on_init (F.ix w) (from_ℕ g))) (init_result S (act.on_init w g))
+         (ap (λ (x : InitAnswer S.St S.Code). c_init_result x) (hs.init w g) ∙ init-same (act.on_init w g)),
+       tt)
+  reply-sim ca act hs (start_step w st e) =
+      subst
+        (λ (cs : List (CCall S.Msg S.Out)).
+          InSim (c_body cs (c_step_result (ca.on_step (F.ix w) st (event_down S F e)).1))
+            (body S (act.on_step w st e).0 (step_result S (act.on_step w st e).1)))
+        (sym (hs.calls w st e))
+        (subst
+          (λ (x : StepAnswer S.St S.Code).
+            InSim (c_body (calls_down S F (act.on_step w st e).0) (c_step_result x))
+              (body S (act.on_step w st e).0 (step_result S (act.on_step w st e).1)))
+          (sym (hs.ends w st e))
+          (subst
+            (λ (r : StepResult S.St S.Code).
+              InSim (c_body (calls_down S F (act.on_step w st e).0) r)
+                (body S (act.on_step w st e).0 (step_result S (act.on_step w st e).1)))
+            (sym (step-same (act.on_step w st e).1))
+            (body-sim (act.on_step w st e).0 (step_result S (act.on_step w st e).1))))
+  reply-sim ca act hs no_step = tt
+  reply-sim ca act hs (send_result r) = tt
+  reply-sim ca act hs (emit_result r) = tt
+  reply-sim ca act hs done = tt
+  reply-sim ca act hs invalid = tt
+
+  pub inputs-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (ca : CActors S.Msg S.Out S.St S.Code) (act : Actors S) (hs : ActSim S F ca act)
+      (c : KS S) (σ : State S) (h : Sim S F c σ)
+      → InSim (c_tick_inputs F.cfg F.shape cp ca c) (inputs S pick (op_tick act) σ)
+  unfolding c_tick_inputs inputs InSim input_down
+  inputs-sim cp pick hp ca act hs c σ h =
+      (refl,
+       subst
+         (λ (o : CInternal S.Msg S.Out S.St S.Code). InSim (c_reply ca o) (reply S act (tick_begin S pick σ).out))
+         (sym (tick-begin-sim S F cp pick hp c σ h).1.0)
+         (reply-sim ca act hs (tick_begin S pick σ).out))
+
+  -- ── Running the inputs ────────────────────────────────────────────────────
+
+  apply-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (i : StepInput S) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_apply F.cfg F.shape cp (input_down S F i) ca) (apply S pick (of_step i) a)
+  unfolding c_apply apply
+  apply-sim cp pick hp i ca a h =
+      ((step-sim S F cp pick hp i ca.st a.st h.0).0,
+       ap₂ (λ (x : List (CObs S.Code)). λ (y : List (CObs S.Code)). x ++ y) h.1
+         (step-sim S F cp pick hp i ca.st a.st h.0).1.1
+       ∙ sym (logs-app a.log (step S pick i a.st).obs))
+
+  pub run-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (cis : List KI) (ins : List (Input S))
+      → InSim cis ins
+      → (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_run F.cfg F.shape cp cis ca) (run S pick ins a)
+  unfolding c_run run InSim
+  run-sim cp pick hp [] [] hi ca a h = h
+  run-sim cp pick hp [] (i ∷ ins) hi ca a h = absurd hi
+  run-sim cp pick hp (ci ∷ cis) [] hi ca a h = absurd hi
+  run-sim cp pick hp (ci ∷ cis) (of_step i ∷ ins) hi ca a h =
+      run-sim cp pick hp cis ins hi.1 (c_apply F.cfg F.shape cp ci ca) (apply S pick (of_step i) a)
+        (subst
+          (λ (x : KI). ASim S F (c_apply F.cfg F.shape cp x ca) (apply S pick (of_step i) a))
+          (sym hi.0)
+          (apply-sim cp pick hp i ca a h))
+  run-sim cp pick hp (ci ∷ cis) (of_host i ∷ ins) hi ca a h = absurd hi
+
+  -- ── The answer ────────────────────────────────────────────────────────────
+
+  begins-same : (o : Out S) → begins o ≡ c_begins (out_down S F o)
+  unfolding begins c_begins out_down
+  begins-same (start_init w g) = refl
+  begins-same (start_step w st e) = refl
+  begins-same no_step = refl
+  begins-same (send_result r) = refl
+  begins-same (emit_result r) = refl
+  begins-same done = refl
+  begins-same invalid = refl
+
+  out-same : (b : Bool) (ph : Phase) → tick_out S b ph ≡ c_tick_out b ph
+  unfolding tick_out c_tick_out
+  out-same b active = refl
+  out-same b (stopping r) = refl
+  out-same b (stopped r) = refl
+
+  out-eq : (b cb : Bool) (ph cph : Phase) → b ≡ cb → ph ≡ cph → tick_out S b ph ≡ c_tick_out cb cph
+  out-eq b cb ph cph eb ep =
+      subst (λ (x : Bool). tick_out S b ph ≡ c_tick_out x cph) eb
+        (subst (λ (y : Phase). tick_out S b ph ≡ c_tick_out b y) ep (out-same b ph))
+
+  -- the inputs of the tick, run from the state
+  ran-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (ca : CActors S.Msg S.Out S.St S.Code) (act : Actors S) (hs : ActSim S F ca act)
+      (c : KS S) (σ : State S) (h : Sim S F c σ)
+      → ASim S F (c_run F.cfg F.shape cp (c_tick_inputs F.cfg F.shape cp ca c) (c_fresh c))
+          (perform S pick (op_tick act) (fresh S σ))
+  unfolding perform fresh c_fresh logs
+  ran-sim cp pick hp ca act hs c σ h =
+      run-sim cp pick hp (c_tick_inputs F.cfg F.shape cp ca c) (inputs S pick (op_tick act) σ)
+        (inputs-sim cp pick hp ca act hs c σ h)
+        (c_fresh c) (fresh S σ) (h, refl)
+
+  -- A tick: the kernel and the model stay together, answer the host the
+  -- same, and observe the same.
+  pub tick-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (ca : CActors S.Msg S.Out S.St S.Code) (act : Actors S) (hs : ActSim S F ca act)
+      (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → RSim S F (c_tick F.cfg F.shape cp ca c)
+          (record {
+            state = (perform S pick (op_tick act) (fresh S σ)).st;
+            out = answer S pick (op_tick act) σ;
+            obs = (perform S pick (op_tick act) (fresh S σ)).log
+          })
+  unfolding c_tick answer
+  tick-sim cp pick hp ca act hs c σ h =
+      ((ran-sim cp pick hp ca act hs c σ h).0,
+       (out-eq (begins (tick_begin S pick σ).out) (c_begins (c_tick_begin F.shape cp c).out)
+          (perform S pick (op_tick act) (fresh S σ)).st.phase
+          (c_run F.cfg F.shape cp (c_tick_inputs F.cfg F.shape cp ca c) (c_fresh c)).st.phase
+          (begins-same (tick_begin S pick σ).out
+            ∙ ap (λ (x : CInternal S.Msg S.Out S.St S.Code). c_begins x)
+                (sym (tick-begin-sim S F cp pick hp c σ h).1.0))
+          (ran-sim cp pick hp ca act hs c σ h).0.phase,
+        (ran-sim cp pick hp ca act hs c σ h).1))
