@@ -42,19 +42,19 @@ IsTop : T → Type 0
 IsTop top = Unit {0}
 IsTop mid = ⊥
 
-wa≢wb : ¬ (wa ≡ wb)
+pub wa≢wb : ¬ (wa ≡ wb)
 unfolding IsWa
 wa≢wb p = subst IsWa p tt
 
-wa≢wc : ¬ (wa ≡ wc)
+pub wa≢wc : ¬ (wa ≡ wc)
 unfolding IsWa
 wa≢wc p = subst IsWa p tt
 
-wb≢wc : ¬ (wb ≡ wc)
+pub wb≢wc : ¬ (wb ≡ wc)
 unfolding IsWb
 wb≢wc p = subst IsWb p tt
 
-top≢mid : ¬ (top ≡ mid)
+pub top≢mid : ¬ (top ≡ mid)
 unfolding IsTop
 top≢mid p = subst IsTop p tt
 
