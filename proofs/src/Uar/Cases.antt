@@ -1,10 +1,11 @@
 -- Case analysis on a test: a property of every branch holds of the choice.
 -- The `…_cases` forms also give each branch what the test answered.
 from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], length, ◌++◌, ◌∷◌
 from std.Logic use ite
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
-from std.Nat use suc, zero, ℕ
-from uar.Uar.Types use Decision, choose, escalate, ltb, pos, restart, stop
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Nat use suc, suc-sub-suc, zero, ℕ, ◌+◌, ◌-◌
+from uar.Uar.Types use Decision, choose, eqb, escalate, ltb, pos, restart, stop
 
 pub cond_holds {ℓ} : {A : Type ℓ} (P : A → Type 0) (b : Bool) {x y : A} → P x → P y → P (cond b x y)
 cond_holds P true p q = p
@@ -26,6 +27,16 @@ unfolding choose
 choose_holds P stop p q r = p
 choose_holds P restart p q r = q
 choose_holds P escalate p q r = r
+
+pub choose_cases {ℓ} : {A : Type ℓ} (P : A → Type 0) (d : Decision) {x y z : A}
+    → (d ≡ stop → P x)
+    → (d ≡ restart → P y)
+    → (d ≡ escalate → P z)
+    → P (choose d x y z)
+unfolding choose
+choose_cases P stop p q r = p refl
+choose_cases P restart p q r = q refl
+choose_cases P escalate p q r = r refl
 
 pub ite_holds {ℓ κ} : {Q : Type κ} {A : Type ℓ} (P : A → Type 0) (d : Dec Q) {x y : A}
     → P x
@@ -78,3 +89,82 @@ pub ltb-irrefl : (n : ℕ) → ltb n n ≡ false
 unfolding ltb
 ltb-irrefl zero = refl
 ltb-irrefl (suc n) = ltb-irrefl n
+
+-- ── `at most` on numbers: n ≤ m is said as n < m + 1 ────────────────────────
+
+-- Nothing is less than zero.
+pub ltb-zero : (n : ℕ) → ltb n zero ≡ false
+unfolding ltb
+ltb-zero zero = refl
+ltb-zero (suc n) = refl
+
+-- n ≤ m and n ≠ m: n < m.
+pub ltb-tight : (n m : ℕ) → ltb n (suc m) ≡ true → eqb n m ≡ false → ltb n m ≡ true
+unfolding ltb eqb
+ltb-tight zero zero h ne = clash refl ne
+ltb-tight zero (suc m) h ne = refl
+ltb-tight (suc n) zero h ne = clash h (ltb-zero n)
+ltb-tight (suc n) (suc m) h ne = ltb-tight n m h ne
+
+-- a ≤ b and b < c: a < c. With c + 1 for c, `at most` is transitive.
+pub ltb-chain : (a b c : ℕ) → ltb a (suc b) ≡ true → ltb b c ≡ true → ltb a c ≡ true
+unfolding ltb
+ltb-chain a b zero h k = clash k (ltb-zero b)
+ltb-chain zero b (suc c) h k = refl
+ltb-chain (suc a) zero (suc c) h k = clash h (ltb-zero a)
+ltb-chain (suc a) (suc b) (suc c) h k = ltb-chain a b c h k
+
+-- a < b and b ≤ c: a < c.
+pub ltb-leb : (a b c : ℕ) → ltb a b ≡ true → ltb b (suc c) ≡ true → ltb a c ≡ true
+unfolding ltb
+ltb-leb a zero c h k = clash h (ltb-zero a)
+ltb-leb a (suc b) zero h k = clash k (ltb-zero b)
+ltb-leb zero (suc b) (suc c) h k = refl
+ltb-leb (suc a) (suc b) (suc c) h k = ltb-leb a b c h k
+
+-- not m < d: d ≤ m.
+pub not-ltb : (m d : ℕ) → ltb m d ≡ false → ltb d (suc m) ≡ true
+unfolding ltb
+not-ltb m zero h = refl
+not-ltb zero (suc d) h = clash refl h
+not-ltb (suc m) (suc d) h = not-ltb m d h
+
+-- a ≤ b and b ≤ a: a = b.
+pub leb-antisym : (a b : ℕ) → ltb a (suc b) ≡ true → ltb b (suc a) ≡ true → a ≡ b
+unfolding ltb
+leb-antisym zero zero h k = refl
+leb-antisym zero (suc b) h k = clash k (ltb-zero b)
+leb-antisym (suc a) zero h k = clash h (ltb-zero a)
+leb-antisym (suc a) (suc b) h k = ap suc (leb-antisym a b h k)
+
+-- a ≤ a + d.
+pub leb-plus : (a d : ℕ) → ltb a (suc (a + d)) ≡ true
+leb-plus a zero = ltb-self a
+leb-plus a (suc d) = ltb-step a (suc (a + d)) (leb-plus a d)
+
+zero-plus : (d : ℕ) → zero + d ≡ d
+zero-plus zero = refl
+zero-plus (suc d) = ap suc (zero-plus d)
+
+suc-plus : (a d : ℕ) → suc a + d ≡ suc (a + d)
+suc-plus a zero = refl
+suc-plus a (suc d) = ap suc (suc-plus a d)
+
+-- a ≤ m and not m − a < d: a + d ≤ m. This is the test of Advance.
+pub plus-fits : (a m d : ℕ)
+    → ltb a (suc m) ≡ true
+    → ltb (m - a) d ≡ false
+    → ltb (a + d) (suc m) ≡ true
+unfolding ltb
+plus-fits zero m d h k =
+    subst (λ (n : ℕ). ltb n (suc m) ≡ true) (sym (zero-plus d)) (not-ltb m d k)
+plus-fits (suc a) zero d h k = clash h (ltb-zero a)
+plus-fits (suc a) (suc m) d h k =
+    subst (λ (n : ℕ). ltb n (suc (suc m)) ≡ true) (sym (suc-plus a d))
+      (plus-fits a m d h (sym (ap (λ (n : ℕ). ltb n d) (suc-sub-suc m a)) ∙ k))
+
+-- ── Lists ───────────────────────────────────────────────────────────────────
+
+pub length-snoc : {A : Type 0} (l : List A) (x : A) → length (l ++ [ x ]) ≡ suc (length l)
+length-snoc [] x = refl
+length-snoc (y ∷ l) x = ap suc (length-snoc l x)

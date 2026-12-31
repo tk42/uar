@@ -114,6 +114,10 @@ jobs:
             uar.Uar.Subtree.reachable-tidy \
             uar.Uar.Down.reachable-told \
             uar.Uar.Host.reachable-taken \
+            uar.Uar.Moves.reachable-moves \
+            uar.Uar.Bounds.reachable-bounds \
+            uar.Uar.Later.pid-never-again \
+            uar.Uar.Budget.reachable-budget \
             uar.Uar.Example.scenario-answers-is \
             uar.Uar.Nested.nested-log-is
           do

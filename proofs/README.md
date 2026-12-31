@@ -28,6 +28,10 @@ on the Rattle implementation.
     src/Uar/Mailbox.antt   proof of I-4 and of the bound of I-3
     src/Uar/Subtree.antt   proof of I-9
     src/Uar/Down.antt      proof of I-8
+    src/Uar/Moves.antt     the changes of the model one at a time; every transition is a row of them
+    src/Uar/Bounds.antt    proof of I-1 and I-11
+    src/Uar/Budget.antt    proof of I-10
+    src/Uar/Later.antt     proof of S-1
     src/Uar/Host.antt      host operations; none of their inputs is refused
     src/Uar/Example.antt   a small tree, and runs of the model on it
     src/Uar/Nested.antt    a tree of two levels, and runs of the model on it

@@ -1,0 +1,166 @@
+-- I-1 and I-11 (docs/semantics.md, section 7): the counters stay within
+-- their limits, and the outbox within its capacity.
+--
+-- The model tests a counter before it counts on: a sequence number is taken
+-- only if one is left, a generation is started only if a number is left for
+-- it, and the time is advanced only as far as the limit. Each of the changes
+-- of Uar/Moves.antt keeps the bounds, with what the model has tested there.
+from std.Bool use true
+from std.List use List, [], length, tail, ◌++◌, ◌∷◌
+from std.Nat use suc, ℕ
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use length-snoc, ltb-tight, plus-fits
+from uar.Uar.Io use Input
+from uar.Uar.Moves use Moves, OfState, reachable-moves
+from uar.Uar.Step use
+    LifeOf, Pick, WS, fresh, lower, put_life, put_slot, put_worker, raise, run, with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Spec, State, created, empty, init, initializing, live, ltb, no_gen, pending, ready, running
+from uar.Uar.Update use upd, upd_cases
+
+-- `at most` is said as `less than the successor`.
+pub record Bounds (S : Spec) (σ : State S) : Type 0 where
+  -- I-1
+  pub seq_le : ltb σ.seq (suc S.seq_max) ≡ true
+  pub now_le : ltb σ.now (suc S.time_max) ≡ true
+  pub gen_le : (w : S.Worker) → ltb (σ.worker w).gen (suc S.gen_max) ≡ true
+  -- I-11
+  pub outbox_le : ltb (length σ.outbox) (suc S.k_out) ≡ true
+
+mod _ (S : Spec) where
+  -- The counters, the generation numbers and the outbox are the same.
+  same : (σ τ : State S)
+      → τ.worker ≡ σ.worker
+      → τ.seq ≡ σ.seq
+      → τ.now ≡ σ.now
+      → τ.outbox ≡ σ.outbox
+      → Bounds S σ
+      → Bounds S τ
+  same σ τ pw ps pn po h = record {
+    seq_le = ap (λ (n : ℕ). ltb n (suc S.seq_max)) ps ∙ h.seq_le;
+    now_le = ap (λ (n : ℕ). ltb n (suc S.time_max)) pn ∙ h.now_le;
+    gen_le = λ v. ap (λ (f : S.Worker → WS S). ltb (f v).gen (suc S.gen_max)) pw ∙ h.gen_le v;
+    outbox_le = ap (λ (l : List S.Out). ltb (length l) (suc S.k_out)) po ∙ h.outbox_le
+  }
+
+  -- One worker is written, with a generation number within the limit.
+  point : (w : S.Worker) (ws : WS S) (σ τ : State S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ltb ws.gen (suc S.gen_max) ≡ true
+      → τ.seq ≡ σ.seq
+      → τ.now ≡ σ.now
+      → τ.outbox ≡ σ.outbox
+      → Bounds S σ
+      → Bounds S τ
+  point w ws σ τ pw hw ps pn po h = record {
+    seq_le = ap (λ (n : ℕ). ltb n (suc S.seq_max)) ps ∙ h.seq_le;
+    now_le = ap (λ (n : ℕ). ltb n (suc S.time_max)) pn ∙ h.now_le;
+    gen_le = λ v.
+      subst (λ (f : S.Worker → WS S). ltb (f v).gen (suc S.gen_max) ≡ true) (sym pw)
+        (upd_cases S.dec_worker (λ (y : WS S). ltb y.gen (suc S.gen_max) ≡ true) σ.worker w ws v
+          (λ p. hw)
+          (λ np. h.gen_le v));
+    outbox_le = ap (λ (l : List S.Out). ltb (length l) (suc S.k_out)) po ∙ h.outbox_le
+  }
+
+  -- A worker gets another life, and keeps its generation number.
+  relife : (w : S.Worker) (l : LifeOf S) (σ : State S) → Bounds S σ → Bounds S (put_life S w l σ)
+  unfolding put_life put_worker
+  relife w l σ h =
+      point w (record (σ.worker w) { life = l }) σ (put_life S w l σ) refl (h.gen_le w) refl refl
+        refl h
+
+  -- A sequence number is taken, and one was left.
+  seq-up : (σ : State S) (q : List S.Worker)
+      → ltb σ.seq S.seq_max ≡ true
+      → Bounds S σ
+      → Bounds S (record σ { seq = suc σ.seq; queue = q })
+  unfolding ltb
+  seq-up σ q lt h = record {
+    seq_le = lt;
+    now_le = h.now_le;
+    gen_le = h.gen_le;
+    outbox_le = h.outbox_le
+  }
+
+  pub bounds-moves : (pick : Pick S) → Moves S pick (OfState S (Bounds S))
+  unfolding put_life put_worker put_slot raise lower ltb
+  bounds-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h.
+      seq-up (put_life S w (live stg (mb ++ [ (σ.seq, m) ]) sl) σ) _
+        (ltb-tight σ.seq S.seq_max h.seq_le ne)
+        (relife w (live stg (mb ++ [ (σ.seq, m) ]) sl) σ h);
+    exhausted = λ σ lg pp e h. same σ _ refl refl refl refl h;
+    ended = λ w r σ lg h.
+      point w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _ refl
+        (h.gen_le w) refl refl refl h;
+    halted = λ r σ lg dead h. same σ _ refl refl refl refl h;
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+      seq-up (put_slot S v x (pending σ.seq g r) σ) _
+        (ltb-tight σ.seq S.seq_max h.seq_le ne)
+        (relife v (with_slot S (σ.worker v).life x (pending σ.seq g r)) σ h);
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+      relife v (with_slot S (σ.worker v).life x (pending s g r)) σ h;
+    started = λ x σ lg ns ne h.
+      point x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ _ refl (ltb-tight (σ.worker x).gen S.gen_max (h.gen_le x) ne) refl refl refl h;
+    raised = λ s σ lg h. same σ _ refl refl refl refl h;
+    sup_started = λ s σ lg ns h. h;
+    lowered = λ s σ lg ns h. same σ _ refl refl refl refl h;
+    judged = λ s c r σ lg h. h;
+    noted = λ s c r σ lg e h. same σ _ refl refl refl refl h;
+    init_begun = λ w mb sl σ lg e ns pk pl h.
+      same (put_life S w (live initializing mb sl) σ) _ refl refl refl refl
+        (relife w (live initializing mb sl) σ h);
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+      same (put_life S w (live running (tail mb) sl) σ) _ refl refl refl refl
+        (relife w (live running (tail mb) sl) σ h);
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+      same (put_life S w (live running mb (upd S.dec_worker sl x empty)) σ) _ refl refl refl refl
+        (relife w (live running mb (upd S.dec_worker sl x empty)) σ h);
+    out_added = λ o σ lg g lt h. record {
+      seq_le = h.seq_le;
+      now_le = h.now_le;
+      gen_le = h.gen_le;
+      outbox_le = ap (λ (n : ℕ). ltb n (suc S.k_out)) (length-snoc σ.outbox o) ∙ lt
+    };
+    step_done = λ w r σ lg pr al h. same σ _ refl refl refl refl h;
+    settled = λ w st act stg mb sl σ lg pl h.
+      same (put_life S w (live (ready st) mb sl) σ) _ refl refl refl refl
+        (relife w (live (ready st) mb sl) σ h);
+    advanced = λ dt σ lg e ns nlt h. record {
+      seq_le = h.seq_le;
+      now_le = plus-fits σ.now S.time_max dt h.now_le nlt;
+      gen_le = h.gen_le;
+      outbox_le = h.outbox_le
+    };
+    out_drained = λ σ lg e h. record {
+      seq_le = h.seq_le;
+      now_le = h.now_le;
+      gen_le = h.gen_le;
+      outbox_le = refl
+    }
+  }
+
+  init-bounds : Bounds S (init S)
+  unfolding init ltb
+  init-bounds = record {
+    seq_le = refl;
+    now_le = refl;
+    gen_le = λ w. refl;
+    outbox_le = refl
+  }
+
+  -- I-1 and I-11 hold in every state that the initial state reaches, by any
+  -- inputs and under any scheduler.
+  pub reachable-bounds : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Bounds S (run S pick ins (fresh S (init S))).st
+  reachable-bounds wf pick ins =
+      reachable-moves S wf pick (OfState S (Bounds S)) (bounds-moves pick) init-bounds ins
