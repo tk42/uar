@@ -1,0 +1,19 @@
+# Phase 0 の項目10 の追試: 殻が使う外部のクレートの一覧。
+#
+# Bazel の crate_universe がこのファイルと Cargo.lock を読み、依存をすべて取り込む
+# (`crates.MODULE.bazel`)。Cargo でビルドするためのファイルではない。
+[package]
+name = "uar_portnet_crates"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "net.rs"
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["net", "rt", "sync"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "__rustls-tls"] }
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }

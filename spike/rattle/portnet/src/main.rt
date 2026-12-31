@@ -1,0 +1,45 @@
+//! Phase 0 の項目10 の追試: 形(b)で、依存を持つ外部のクレートを使う。
+//!
+//! `main` と核は Rattle、ネットワークは外部の Rust(`../net.rs`)である。外部の Rust は TLS の
+//! 上の WebSocket のクライアントで、接続を自分のスレッドで読む。`main` は `take` で次の要求を
+//! 待ち、核に渡し(`answer`)、`give` で応答を返す。
+//!
+//! 要求は9バイト、応答は13バイトで、中身は `../portd/src/main.rt` の枠と同じである。WebSocket
+//! のメッセージが長さを持つので、要求の前の4バイトの長さは付けない。
+//!
+//! 終了コード。接続が閉じれば 0、長さが9でない要求には 2、応答を渡せなければ 4、接続できな
+//! ければ 5。
+
+use uar_port::{answer, Core};
+
+#[rust_path = "net"]
+unsafe extern "Rust" {
+    #[rust_name = "open"]
+    safe fn open() -> bool;
+
+    #[rust_name = "take"]
+    safe fn take(buffer: &mut [u8]) -> u8;
+
+    #[rust_name = "give"]
+    safe fn give(reply: &[u8]) -> bool;
+}
+
+fn main() -> u8 {
+    if !open() {
+        return 5;
+    }
+    let mut core = Core::new(16);
+    let mut request = [0u8; 9];
+    loop {
+        let taken = take(&mut request);
+        if taken == 0 {
+            return 0;
+        }
+        if taken != 1 {
+            return 2;
+        }
+        if !give(&answer(&mut core, request)) {
+            return 4;
+        }
+    }
+}

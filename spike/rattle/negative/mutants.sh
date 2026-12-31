@@ -17,10 +17,10 @@ wanted=("$@")
 accepted=0
 refused=0
 
-# mutant NAME DIR FILE SED-EXPRESSION...
-mutant() {
-  local name=$1 dir=$2 file=$3
-  shift 3
+# run NAME DIR FILE USER SED-EXPRESSION...
+run() {
+  local name=$1 dir=$2 file=$3 user=$4
+  shift 4
   if [ ${#wanted[@]} -gt 0 ]; then
     local found=0 it
     for it in "${wanted[@]}"; do [ "$it" = "$name" ] && found=1; done
@@ -37,7 +37,13 @@ mutant() {
     accepted=$((accepted + 1))
     return 0
   fi
-  if bazel build "//uar_mut/$dir:all" > "$logs/$name.log" 2>&1; then
+  local built=$dir
+  if [ -n "$user" ]; then
+    cp -r "uar/$user" "uar_mut/$user"
+    sed -i "s|//uar/$dir:|//uar_mut/$dir:|g" "uar_mut/$user/BUILD.bazel"
+    built=$user
+  fi
+  if bazel build "//uar_mut/$built:all" > "$logs/$name.log" 2>&1; then
     echo "ACCEPTED $name"
     accepted=$((accepted + 1))
   else
@@ -50,6 +56,19 @@ mutant() {
     goals=$(grep -oE '^ +goal [^ ,]+' "$logs/$name.log" | awk '{print $2}' | sort -u | tr '\n' ' ')
     echo "refused  $name: ${why:-no line that starts with error}${goals:+ [goals: ${goals% }]}"
   fi
+}
+
+# mutant NAME DIR FILE SED-EXPRESSION...
+# DIR を写して1か所を書き換え、DIR をビルドする。
+mutant() {
+  run "$1" "$2" "$3" "" "${@:4}"
+}
+
+# mutant_below NAME DIR FILE USER SED-EXPRESSION...
+# DIR を写して1か所を書き換え、DIR を使う USER も写して、USER をビルドする。USER の依存は
+# 書き換えた写しに向け直す。
+mutant_below() {
+  run "$@"
 }
 
 # 項目6: カウンタ。
@@ -115,6 +134,11 @@ mutant portd-main-cannot-panic portd src/main.rt 's/ ∪ runs_out_of_heap ∪ pa
 
 # 項目10: 外部の Rust を呼ぶプログラムは、その契約を公理として受け入れる宣言が要る。
 mutant portffi-no-axioms portffi BUILD.bazel '/axioms = \["uar_portffi"\],/d'
+
+# 項目10 の追試: 依存を持つクレートを使う形(b)の実行ファイル。核を誤らせた写しの上では
+# ビルドできない。信頼する宣言を外してもビルドできない。
+mutant_below portnet-core-ignores-full port src/lib.rt portnet 's/if self\.outbox\.is_full\(\) \{/if false {/'
+mutant portnet-no-axioms portnet BUILD.bazel '/axioms = \["uar_portnet"\],/d'
 
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"
