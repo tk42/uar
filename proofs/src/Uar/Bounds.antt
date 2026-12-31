@@ -103,7 +103,7 @@ mod _ (S : Spec) where
         (relife v (with_slot S (σ.worker v).life x (pending σ.seq g r)) σ h);
     slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
       relife v (with_slot S (σ.worker v).life x (pending s g r)) σ h;
-    started = λ x σ lg ns ne h.
+    started = λ x σ lg ns ne dd h.
       point x
         (record {
           gen = suc (σ.worker x).gen;
@@ -116,13 +116,13 @@ mod _ (S : Spec) where
     lowered = λ s σ lg ns h. same σ _ refl refl refl refl h;
     judged = λ s c r σ lg h. h;
     noted = λ s c r σ lg e h. same σ _ refl refl refl refl h;
-    init_begun = λ w mb sl σ lg e ns pk pl h.
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
       same (put_life S w (live initializing mb sl) σ) _ refl refl refl refl
         (relife w (live initializing mb sl) σ h);
-    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h.
       same (put_life S w (live running (tail mb) sl) σ) _ refl refl refl refl
         (relife w (live running (tail mb) sl) σ h);
-    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn bd h.
       same (put_life S w (live running mb (upd S.dec_worker sl x empty)) σ) _ refl refl refl refl
         (relife w (live running mb (upd S.dec_worker sl x empty)) σ h);
     out_added = λ o σ lg g lt h. record {

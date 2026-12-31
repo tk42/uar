@@ -784,7 +784,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
 
   -- If the runtime has not stopped after startWorker, it had not stopped
   -- before, and the other workers are as they were.
-  start_worker-others : (x : S.Worker) (a : Acc S)
+  pub start_worker-others : (x : S.Worker) (a : Acc S)
       → is_stopped (start_worker S x a).st.phase ≡ false
       → (is_stopped a.st.phase ≡ false)
         × ((y : S.Worker) → ¬ (x ≡ y) → (start_worker S x a).st.worker y ≡ a.st.worker y)
@@ -814,10 +814,10 @@ mod _ (S : Spec) (wf : WellFormed S) where
                     (λ ne'. refl) )))
 
   -- No worker stands in the list twice.
-  abbrev Once : List S.Worker → Type 0
+  abbrev pub Once : List S.Worker → Type 0
   Once xs = (y : S.Worker) (n : ℕ) → count S.dec_worker y xs ≡ suc n → n ≡ zero
 
-  once-tail : (x : S.Worker) (xs : List S.Worker) → Once (x ∷ xs) → Once xs
+  pub once-tail : (x : S.Worker) (xs : List S.Worker) → Once (x ∷ xs) → Once xs
   unfolding count
   once-tail x xs once y n h =
       dite (S.dec_worker y x)
@@ -828,7 +828,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
                 (bump-yes (S.dec_worker y x) p (count S.dec_worker y xs) ∙ ap suc h))))
         (λ np. once y n (bump-no (S.dec_worker y x) np (count S.dec_worker y xs) ∙ h))
 
-  once-head : (x : S.Worker) (xs : List S.Worker) → Once (x ∷ xs) → has S.dec_worker x xs ≡ false
+  pub once-head : (x : S.Worker) (xs : List S.Worker) → Once (x ∷ xs) → has S.dec_worker x xs ≡ false
   unfolding count
   once-head x xs once =
       either (has S.dec_worker x xs)
@@ -840,7 +840,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
                 ∙ ap suc (pos-suc (count S.dec_worker x xs) e).1))))
         (λ e. e)
 
-  workers-once : Once S.workers
+  pub workers-once : Once S.workers
   workers-once y n h = ap pred (sym h ∙ wf.every_worker y)
 
   -- The workers of subtree(s) start one by one; each has no generation when

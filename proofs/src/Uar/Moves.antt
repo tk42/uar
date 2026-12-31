@@ -15,8 +15,9 @@ from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], append-nil, append_assoc, length, reverse, tail, ◌++◌, ◌∷◌
 from std.Nat use suc, ℕ, ◌+◌, ◌-◌
 from std.Option use Option, none, some
-from std.Path use refl, subst, sym, ◌≡◌
-from uar.Uar.Cases use choose_cases, cond_cases, cond_holds, ite_holds, pos-suc
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use choose_cases, clash, cond_cases, cond_holds, ite_holds, pos-suc
+from uar.Uar.Down use Idle, Once, once-head, once-tail, start_worker-others, workers-once
 from uar.Uar.Io use
     HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided,
     dest_rid, dest_worker, drain_in, exited, fail, init_err, init_ok, inject_in, next, of_down,
@@ -24,10 +25,10 @@ from uar.Uar.Io use
     step_began, step_ended, stop_self, sup_exited, sup_restarted, tick_begin_in, tick_end_in,
     to_addr
 from uar.Uar.Queue use count, enqueue, remove
-from uar.Uar.Running use halt-dead
+from uar.Uar.Running use end_generation-dead, halt-dead
 from uar.Uar.Step use
     Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Ob, Out, Pick, Result, ResultOf, Send,
-    Slots, adv_result, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot,
+    Slots, WS, adv_result, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot,
     below, climb, ctx_emit, ctx_send, decide, decision, deliver, deliver_life, deliver_live,
     deliver_phase, do_advance, do_drain, do_inject, do_restart, do_shutdown, end_active,
     end_each, end_generation, end_if_live, end_phase, end_stopping, fresh, gen_ok, halt,
@@ -36,7 +37,8 @@ from uar.Uar.Step use
     nothing, on_state, put_life, put_slot, put_worker, raise, run, say, settle, settle_life,
     shut_result, start_below, start_node, start_subtree, start_worker, step, take_msg, take_slot,
     terminate, tick_begin, tick_end, tick_end_at, tick_end_of, unless_stopped, wake_stage
-from uar.Uar.Tree use WellFormed
+from uar.Uar.Subtree use kill_subtree-dead, notify-mild
+from uar.Uar.Tree use WellFormed, has, has-here, has-there
 from uar.Uar.Types use
     Phase, Reason, Slot, Spec, Stage, State, StopReason, active, counter_exhausted, created, empty,
     eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped, live, ltb,
@@ -45,8 +47,10 @@ from uar.Uar.Types use
 from uar.Uar.Update use upd
 
 -- What the model does to the state and to the observations. `P σ lg` is a
--- property of a state and of the observations so far.
-pub record Moves (S : Spec) (pick : Pick S) (P : State S → List (Ob S) → Type 0) : Type 0 where
+-- property of a state and of the observations so far. `B σ` is something that
+-- is known of the state between two transitions; TickBegin makes its one
+-- change there, and may use it.
+pub record MovesAt (S : Spec) (pick : Pick S) (B : State S → Type 0) (P : State S → List (Ob S) → Type 0) : Type 0 where
   -- deliver: a message that the worker accepts goes into a mailbox that is
   -- not full, and takes the next sequence number
   pub accepted :
@@ -112,10 +116,11 @@ pub record Moves (S : Spec) (pick : Pick S) (P : State S → List (Ob S) → Typ
       → sl x ≡ pending s g' r'
       → P σ lg
       → P (put_slot S v x (pending s g r) σ) lg
-  -- startWorker
+  -- startWorker: the worker has no generation
   pub started : (x : S.Worker) (σ : State S) (lg : List (Ob S))
       → is_stopped σ.phase ≡ false
       → eqb (σ.worker x).gen S.gen_max ≡ false
+      → is_live (σ.worker x).life ≡ false
       → P σ lg
       → P (record (put_worker S x (record {
                 gen = suc (σ.worker x).gen;
@@ -155,6 +160,7 @@ pub record Moves (S : Spec) (pick : Pick S) (P : State S → List (Ob S) → Typ
       → is_stopped σ.phase ≡ false
       → pick σ.queue ≡ some w
       → (σ.worker w).life ≡ live created mb sl
+      → B σ
       → P σ lg
       → P (record (put_life S w (live initializing mb sl) σ) {
               running = some w;
@@ -170,6 +176,7 @@ pub record Moves (S : Spec) (pick : Pick S) (P : State S → List (Ob S) → Typ
       → pick σ.queue ≡ some w
       → (σ.worker w).life ≡ live (ready st) mb sl
       → next_event S mb (least_slot S (S.watches w) sl) ≡ take_msg s m
+      → B σ
       → P σ lg
       → P (record (put_life S w (live running (tail mb) sl) σ) {
               running = some w;
@@ -186,6 +193,7 @@ pub record Moves (S : Spec) (pick : Pick S) (P : State S → List (Ob S) → Typ
       → (σ.worker w).life ≡ live (ready st) mb sl
       → next_event S mb (least_slot S (S.watches w) sl) ≡ take_slot x
       → sl x ≡ pending s g r
+      → B σ
       → P σ lg
       → P (record (put_life S w (live running mb (upd S.dec_worker sl x empty)) σ) {
               running = some w;
@@ -230,11 +238,15 @@ pub record Moves (S : Spec) (pick : Pick S) (P : State S → List (Ob S) → Typ
       → P σ lg
       → P (record σ { drained = σ.drained ++ σ.outbox; outbox = [] }) lg
 
+-- The changes, with nothing known between two transitions.
+abbrev pub Moves : (S : Spec) → Pick S → (State S → List (Ob S) → Type 0) → Type 0
+Moves S pick P = MovesAt S pick (λ σ. Unit {0}) P
+
 -- A property of the state alone.
 abbrev pub OfState : (S : Spec) → (State S → Type 0) → State S → List (Ob S) → Type 0
 OfState S Q σ lg = Q σ
 
-mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S) → Type 0) (mv : Moves S pick P) where
+mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P : State S → List (Ob S) → Type 0) (mv : MovesAt S pick B P) where
   -- The property, of the state of `b` and of the observations `pre` followed
   -- by those of `b`. A procedure adds to the observations of the transition
   -- it is part of; `pre` stands for the observations before that transition.
@@ -362,10 +374,11 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
   -- ── Section 4.5: startWorker and startSubtree ─────────────────────────────
 
   start_worker-at : (x : S.Worker) (pre : List (Ob S)) (a : Acc S)
+      → (is_stopped a.st.phase ≡ false → is_live (a.st.worker x).life ≡ false)
       → At pre a
       → At pre (start_worker S x a)
   unfolding start_worker say on_state
-  start_worker-at x pre a h =
+  start_worker-at x pre a dead h =
       cond_cases (λ (y : Acc S). At pre y) (is_stopped a.st.phase)
         (λ e. h)
         (λ ns.
@@ -379,37 +392,61 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
                     last_reason = (a.st.worker x).last_reason
                   }) a.st) { queue = enqueue S.dec_worker x a.st.queue })
                 a.log (restarted x (suc (a.st.worker x).gen))
-                (mv.started x a.st (pre ++ a.log) ns ne h)))
+                (mv.started x a.st (pre ++ a.log) ns ne (dead ns) h)))
 
+  -- The workers of subtree(s) start one by one; each has no generation when
+  -- its turn comes, because it stands in the list once.
   start_below-at : (s : S.Sup) (xs : List S.Worker) (pre : List (Ob S)) (a : Acc S)
+      → Once S wf xs
+      → (is_stopped a.st.phase ≡ false
+          → (y : S.Worker)
+          → has S.dec_worker y xs ≡ true
+          → below S s y ≡ true
+          → is_live (a.st.worker y).life ≡ false)
       → At pre a
       → At pre (start_below S s xs a)
   unfolding start_below
-  start_below-at s [] pre a h = h
-  start_below-at s (x ∷ xs) pre a h =
+  start_below-at s [] pre a once dead h = h
+  start_below-at s (x ∷ xs) pre a once dead h =
       start_below-at s xs pre (cond (below S s x) (start_worker S x a) a)
-        (cond_holds (λ (y : Acc S). At pre y) (below S s x) (start_worker-at x pre a h) h)
+        (once-tail S wf x xs once)
+        (cond_holds
+          (λ (b : Acc S).
+            is_stopped b.st.phase ≡ false
+            → (y : S.Worker)
+            → has S.dec_worker y xs ≡ true
+            → below S s y ≡ true
+            → is_live (b.st.worker y).life ≡ false)
+          (below S s x)
+          (λ ns y hy hb.
+            ap (λ (ws : WS S). is_live ws.life)
+              ((start_worker-others S wf x a ns).1 y
+                (λ e.
+                  clash hy
+                    (subst (λ (k : S.Worker). has S.dec_worker k xs ≡ false) e
+                      (once-head S wf x xs once))))
+            ∙ dead (start_worker-others S wf x a ns).0 y (has-there S.dec_worker y x xs hy) hb)
+          (λ ns y hy hb. dead ns y (has-there S.dec_worker y x xs hy) hb))
+        (cond_cases (λ (y : Acc S). At pre y) (below S s x)
+          (λ e.
+            start_worker-at x pre a (λ ns. dead ns x (has-here S.dec_worker x x xs refl) e) h)
+          (λ e. h))
 
   start_subtree-at : (s : S.Sup) (pre : List (Ob S)) (a : Acc S)
+      → ((y : S.Worker) → below S s y ≡ true → is_live (a.st.worker y).life ≡ false)
       → At pre a
       → At pre (start_subtree S s a)
-  unfolding start_subtree say on_state
-  start_subtree-at s pre a h =
+  unfolding start_subtree say on_state raise
+  start_subtree-at s pre a dead h =
       unless_stopped-at (say S (sup_restarted s)) pre
         (λ b ns hb.
           shift pre b.st b.log (sup_restarted s) (mv.sup_started s b.st (pre ++ b.log) ns hb))
         (start_below S s S.workers (on_state S (raise S s) a))
-        (start_below-at s S.workers pre (on_state S (raise S s) a)
+        (start_below-at s S.workers pre (on_state S (raise S s) a) (workers-once S wf)
+          (λ ns y hy hb. dead y hb)
           (mv.raised s a.st (pre ++ a.log) h))
 
   -- ── Section 4.6: decide and escalate ──────────────────────────────────────
-
-  start_node-at : (nd : NodeOf S) (pre : List (Ob S)) (a : Acc S)
-      → At pre a
-      → At pre (start_node S nd a)
-  unfolding start_node
-  start_node-at (a_worker w) pre a h = start_worker-at w pre a h
-  start_node-at (a_sup t) pre a h = start_subtree-at t pre a h
 
   -- the state after the attempt of `s` is recorded
   abbrev noting : S.Sup → Acc S → Acc S
@@ -425,11 +462,15 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
   do_restart-at :
       (s : S.Sup) (nd : NodeOf S) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
       → decision S s nd r a.st ≡ restart
+      → Idle S wf nd a.st
       → At pre a
       → At pre (do_restart S s nd a)
-  unfolding do_restart on_state
-  do_restart-at s nd r pre a e h =
-      start_node-at nd pre (noting s a) (mv.noted s nd r a.st (pre ++ a.log) e h)
+  unfolding do_restart start_node on_state Idle
+  do_restart-at s (a_worker w) r pre a e idle h =
+      start_worker-at w pre (noting s a) (λ ns. idle)
+        (mv.noted s (a_worker w) r a.st (pre ++ a.log) e h)
+  do_restart-at s (a_sup t) r pre a e idle h =
+      start_subtree-at t pre (noting s a) idle (mv.noted s (a_sup t) r a.st (pre ++ a.log) e h)
 
   notify_all-at : (xs : List S.Worker) (pre : List (Ob S)) (a : Acc S)
       → At pre a
@@ -476,7 +517,7 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
   climb-at : (s : S.Sup) (ps : List S.Sup) (pre : List (Ob S)) (a : Acc S)
       → At pre a
       → At pre (climb S s ps a)
-  unfolding climb say
+  unfolding climb say Idle
   climb-at s [] pre a h =
       unless_stopped-at (halt S root_restart_limit) pre
         (λ b ns hb. halt-at root_restart_limit pre b hb)
@@ -492,6 +533,7 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
           (λ e.
             do_restart-at p (a_sup s) restart_limit pre
               (asked p (a_sup s) restart_limit (kill_subtree S s a)) e
+              (λ y hb. kill_subtree-dead S wf s a y hb)
               (asked-at p (a_sup s) restart_limit pre (kill_subtree S s a)
                 (kill_subtree-at s pre a h)))
           (λ e.
@@ -500,25 +542,33 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
                 (kill_subtree-at s pre a h))))
 
   decide-at : (s : S.Sup) (nd : NodeOf S) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
+      → Idle S wf nd a.st
       → At pre a
       → At pre (decide S s nd r a)
   unfolding decide say
-  decide-at s nd r pre a h =
+  decide-at s nd r pre a idle h =
       choose_cases (λ (y : Acc S). At pre y) (decision S s nd r a.st)
         (λ e. asked-at s nd r pre a h)
-        (λ e. do_restart-at s nd r pre (asked s nd r a) e (asked-at s nd r pre a h))
+        (λ e. do_restart-at s nd r pre (asked s nd r a) e idle (asked-at s nd r pre a h))
         (λ e. climb-at s (S.ancestors s) pre (asked s nd r a) (asked-at s nd r pre a h))
 
   terminate-at : (w : S.Worker) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
       → At pre a
       → At pre (terminate S w r a)
-  unfolding terminate
+  unfolding terminate unless_stopped Idle
   terminate-at w r pre a h =
-      unless_stopped-at (decide S (S.parent w) (a_worker w) r) pre
-        (λ b ns hb. decide-at (S.parent w) (a_worker w) r pre b hb)
-        (notify S w (a.st.worker w).gen r (end_generation S w r a))
-        (notify-at w (a.st.worker w).gen r pre (end_generation S w r a)
-          (end_generation-at w r pre a h))
+      cond_cases (λ (y : Acc S). At pre y)
+        (is_stopped (notify S w (a.st.worker w).gen r (end_generation S w r a)).st.phase)
+        (λ e.
+          notify-at w (a.st.worker w).gen r pre (end_generation S w r a)
+            (end_generation-at w r pre a h))
+        (λ ns.
+          decide-at (S.parent w) (a_worker w) r pre
+            (notify S w (a.st.worker w).gen r (end_generation S w r a))
+            ((notify-mild S wf w (a.st.worker w).gen r (end_generation S w r a)).still w
+              (end_generation-dead S wf w r a w (λ ne. absurd (ne refl))))
+            (notify-at w (a.st.worker w).gen r pre (end_generation S w r a)
+              (end_generation-at w r pre a h)))
 
   -- ── Section 4.2: deliver ──────────────────────────────────────────────────
 
@@ -584,12 +634,13 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
       → (σ.worker w).life ≡ live (ready st) mb sl
       → next_event S mb (least_slot S (S.watches w) sl) ≡ take_slot x
       → sl x ≡ n
+      → B σ
       → P σ lg
       → P (begin_slot S w st mb sl σ x n).state (lg ++ (begin_slot S w st mb sl σ x n).obs)
   unfolding begin_slot idle
-  begin_slot-moves w st mb sl σ x empty lg e ns pk pl pe pn h = quiet σ lg h
-  begin_slot-moves w st mb sl σ x (pending s g r) lg e ns pk pl pe pn h =
-      mv.down_begun w st mb sl x s g r σ lg e ns pk pl pe pn h
+  begin_slot-moves w st mb sl σ x empty lg e ns pk pl pe pn bd h = quiet σ lg h
+  begin_slot-moves w st mb sl σ x (pending s g r) lg e ns pk pl pe pn bd h =
+      mv.down_begun w st mb sl x s g r σ lg e ns pk pl pe pn bd h
 
   begin_ready-moves :
       (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
@@ -599,53 +650,57 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
       → pick σ.queue ≡ some w
       → (σ.worker w).life ≡ live (ready st) mb sl
       → next_event S mb (least_slot S (S.watches w) sl) ≡ n
+      → B σ
       → P σ lg
       → P (begin_ready S w st mb sl σ n).state (lg ++ (begin_ready S w st mb sl σ n).obs)
   unfolding begin_ready idle
-  begin_ready-moves w st mb sl σ nothing lg e ns pk pl pe h = quiet σ lg h
-  begin_ready-moves w st mb sl σ (take_msg s m) lg e ns pk pl pe h =
-      mv.msg_begun w st mb sl s m σ lg e ns pk pl pe h
-  begin_ready-moves w st mb sl σ (take_slot x) lg e ns pk pl pe h =
-      begin_slot-moves w st mb sl σ x (sl x) lg e ns pk pl pe refl h
+  begin_ready-moves w st mb sl σ nothing lg e ns pk pl pe bd h = quiet σ lg h
+  begin_ready-moves w st mb sl σ (take_msg s m) lg e ns pk pl pe bd h =
+      mv.msg_begun w st mb sl s m σ lg e ns pk pl pe bd h
+  begin_ready-moves w st mb sl σ (take_slot x) lg e ns pk pl pe bd h =
+      begin_slot-moves w st mb sl σ x (sl x) lg e ns pk pl pe refl bd h
 
   begin_life-moves : (w : S.Worker) (σ : State S) (l : LifeOf S) (lg : List (Ob S))
       → is_none σ.running ≡ true
       → is_stopped σ.phase ≡ false
       → pick σ.queue ≡ some w
       → (σ.worker w).life ≡ l
+      → B σ
       → P σ lg
       → P (begin_life S w σ l).state (lg ++ (begin_life S w σ l).obs)
   unfolding begin_life idle
-  begin_life-moves w σ no_gen lg e ns pk pl h = quiet σ lg h
-  begin_life-moves w σ (live created mb sl) lg e ns pk pl h =
-      mv.init_begun w mb sl σ lg e ns pk pl h
-  begin_life-moves w σ (live initializing mb sl) lg e ns pk pl h = quiet σ lg h
-  begin_life-moves w σ (live (ready st) mb sl) lg e ns pk pl h =
+  begin_life-moves w σ no_gen lg e ns pk pl bd h = quiet σ lg h
+  begin_life-moves w σ (live created mb sl) lg e ns pk pl bd h =
+      mv.init_begun w mb sl σ lg e ns pk pl bd h
+  begin_life-moves w σ (live initializing mb sl) lg e ns pk pl bd h = quiet σ lg h
+  begin_life-moves w σ (live (ready st) mb sl) lg e ns pk pl bd h =
       begin_ready-moves w st mb sl σ (next_event S mb (least_slot S (S.watches w) sl)) lg e ns pk
-        pl refl h
-  begin_life-moves w σ (live running mb sl) lg e ns pk pl h = quiet σ lg h
+        pl refl bd h
+  begin_life-moves w σ (live running mb sl) lg e ns pk pl bd h = quiet σ lg h
 
   begin_pick-moves : (σ : State S) (o : Option S.Worker) (lg : List (Ob S))
       → is_none σ.running ≡ true
       → is_stopped σ.phase ≡ false
       → pick σ.queue ≡ o
+      → B σ
       → P σ lg
       → P (begin_pick S σ o).state (lg ++ (begin_pick S σ o).obs)
   unfolding begin_pick idle
-  begin_pick-moves σ none lg e ns pk h = quiet σ lg h
-  begin_pick-moves σ (some w) lg e ns pk h =
-      begin_life-moves w σ (σ.worker w).life lg e ns pk refl h
+  begin_pick-moves σ none lg e ns pk bd h = quiet σ lg h
+  begin_pick-moves σ (some w) lg e ns pk bd h =
+      begin_life-moves w σ (σ.worker w).life lg e ns pk refl bd h
 
   tick_begin-moves : (σ : State S) (lg : List (Ob S))
+      → B σ
       → P σ lg
       → P (tick_begin S pick σ).state (lg ++ (tick_begin S pick σ).obs)
   unfolding tick_begin idle
-  tick_begin-moves σ lg h =
+  tick_begin-moves σ lg bd h =
       cond_cases (λ (x : Result S (Out S)). P x.state (lg ++ x.obs)) (is_none σ.running)
         (λ e.
           cond_cases (λ (x : Result S (Out S)). P x.state (lg ++ x.obs)) (is_stopped σ.phase)
             (λ sp. quiet σ lg h)
-            (λ ns. begin_pick-moves σ (pick σ.queue) lg e ns refl h))
+            (λ ns. begin_pick-moves σ (pick σ.queue) lg e ns refl bd h))
         (λ ne. quiet σ lg h)
 
   -- ── Section 5.2: CtxSend and CtxEmit ──────────────────────────────────────
@@ -822,13 +877,14 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
   -- ── Every transition is a row of the changes ──────────────────────────────
 
   step-moves : (inp : StepInput S) (σ : State S) (lg : List (Ob S))
+      → B σ
       → P σ lg
       → P (step S pick inp σ).state (lg ++ (step S pick inp σ).obs)
   unfolding step
-  step-moves tick_begin_in σ lg h = tick_begin-moves σ lg h
-  step-moves (ctx_send_in d m e) σ lg h = ctx_send-moves d m σ lg e h
-  step-moves (ctx_emit_in o) σ lg h = ctx_emit-moves o σ lg h
-  step-moves (tick_end_in r) σ lg h = tick_end-moves r σ lg h
+  step-moves tick_begin_in σ lg bd h = tick_begin-moves σ lg bd h
+  step-moves (ctx_send_in d m e) σ lg bd h = ctx_send-moves d m σ lg e h
+  step-moves (ctx_emit_in o) σ lg bd h = ctx_emit-moves o σ lg h
+  step-moves (tick_end_in r) σ lg bd h = tick_end-moves r σ lg h
 
   host-moves : (inp : HostInput S) (σ : State S) (lg : List (Ob S))
       → P σ lg
@@ -839,25 +895,52 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S
   host-moves drain_in σ lg h = do_drain-moves σ lg h
   host-moves shutdown_in σ lg h = do_shutdown-moves σ lg h
 
+  -- One input keeps the property, if `B` holds of the state before it.
+  pub apply-moves-at : (inp : Input S) (a : Acc S)
+      → B a.st
+      → P a.st a.log
+      → P (apply S pick inp a).st (apply S pick inp a).log
+  unfolding apply
+  apply-moves-at (of_step inp) a bd h = step-moves inp a.st a.log bd h
+  apply-moves-at (of_host inp) a bd h = host-moves inp a.st a.log h
+
+  -- Any inputs keep the property, if every input keeps `B`.
+  pub run-moves-at : (ins : List (Input S)) (a : Acc S)
+      → ((inp : Input S) (b : Acc S) → B b.st → B (apply S pick inp b).st)
+      → B a.st
+      → P a.st a.log
+      → P (run S pick ins a).st (run S pick ins a).log
+  unfolding run
+  run-moves-at [] a kb bd h = h
+  run-moves-at (inp ∷ ins) a kb bd h =
+      run-moves-at ins (apply S pick inp a) kb (kb inp a bd) (apply-moves-at inp a bd h)
+
+  -- If the property and `B` hold at the start and every input keeps `B`, the
+  -- property holds of the state and of the observations after any inputs.
+  pub reachable-moves-at : ((inp : Input S) (b : Acc S) → B b.st → B (apply S pick inp b).st)
+      → B (init S)
+      → P (init S) []
+      → (ins : List (Input S))
+      → P (run S pick ins (fresh S (init S))).st (run S pick ins (fresh S (init S))).log
+  unfolding fresh
+  reachable-moves-at kb bd h ins = run-moves-at ins (fresh S (init S)) kb bd h
+
+mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (P : State S → List (Ob S) → Type 0) (mv : Moves S pick P) where
   -- One input keeps the property.
   pub apply-moves : (inp : Input S) (a : Acc S)
       → P a.st a.log
       → P (apply S pick inp a).st (apply S pick inp a).log
-  unfolding apply
-  apply-moves (of_step inp) a h = step-moves inp a.st a.log h
-  apply-moves (of_host inp) a h = host-moves inp a.st a.log h
+  apply-moves inp a h = apply-moves-at S wf pick (λ σ. Unit {0}) P mv inp a tt h
 
   pub run-moves : (ins : List (Input S)) (a : Acc S)
       → P a.st a.log
       → P (run S pick ins a).st (run S pick ins a).log
-  unfolding run
-  run-moves [] a h = h
-  run-moves (inp ∷ ins) a h = run-moves ins (apply S pick inp a) (apply-moves inp a h)
+  run-moves ins a h = run-moves-at S wf pick (λ σ. Unit {0}) P mv ins a (λ inp b u. tt) tt h
 
   -- If the property holds at the start, it holds of the state and of the
   -- observations after any inputs.
   pub reachable-moves : P (init S) []
       → (ins : List (Input S))
       → P (run S pick ins (fresh S (init S))).st (run S pick ins (fresh S (init S))).log
-  unfolding fresh
-  reachable-moves h ins = run-moves ins (fresh S (init S)) h
+  reachable-moves h ins =
+      reachable-moves-at S wf pick (λ σ. Unit {0}) P mv (λ inp b u. tt) tt h ins

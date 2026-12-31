@@ -2,11 +2,11 @@
 
 Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、その上で不変条件と性質を証明する段階である。本書は、何をモデルにしたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。ホスト操作(`tick` ほか)と整形式な入力列も定義した。証明したのは、実行キューの補題、不変条件 I-1〜I-12 のすべて、遷移とトレースの性質 S-1〜S-4、I-6 から出る TickBegin の性質、そしてホスト操作の入力が Invalid にならないことである。S-5〜S-11、BW-1〜BW-3 は未証明である。
+**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。ホスト操作(`tick` ほか)と整形式な入力列も定義した。証明したのは、実行キューの補題、不変条件 I-1〜I-12 のすべて、遷移とトレースの性質 S-1〜S-4 と S-6、I-6 から出る TickBegin の性質、そしてホスト操作の入力が Invalid にならないことである。S-5、S-7〜S-11、BW-1〜BW-3 は未証明である。
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52895691666](https://github.com/tk42/uar/actions/runs/52895691666) で、`proofs/` の 1143 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52897395064](https://github.com/tk42/uar/actions/runs/52897395064) で、`proofs/` の 1169 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -31,6 +31,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 | `Uar/Later.antt` | S-1 の証明 | §8 |
 | `Uar/Numbers.antt` | I-2 と、I-3 の順序の部分の証明 | §7 |
 | `Uar/Began.antt` | S-2、S-3、S-4 の証明 | §8 |
+| `Uar/Exits.antt` | S-6 の証明 | §8 |
 | `Uar/Host.antt` | ホスト操作、操作の列から入力列への展開、ホスト向け出力。操作の入力が Invalid にならないことの証明 | §3.3 |
 | `Uar/Example.antt` | 小さなツリー(Supervisor 1つ)と、その上での実行 | — |
 | `Uar/Nested.antt` | 2段のツリーと、その上での実行 | — |
@@ -134,6 +135,11 @@ I-8 を保つには、I-8 のほかに次の2つが要った。どちらも不�
 
 性質は観測イベントの列も引数に取る。遷移の内側の手続きは、その遷移の観測イベントだけを持つ列に追記し、遷移の最後にそれまでの列と連結される。証明の中では「それまでの列」を引数として持ち回り、連結の結合則で書き換える。
 
+S-6 のために2点を足した(`MovesAt`、`reachable-moves-at`)。
+
+- **遷移の境界で成り立つ事実。** TickBegin が行う変更は1つだけで、それは遷移の最初、つまり前の遷移が終わった状態に対して行われる。そこでは、遷移の途中では崩れる不変条件(I-5〜I-9)も成り立っている。`MovesAt` は状態の述語 B を引数に取り、TickBegin の3項目(init の開始、メッセージの取出し、Down の取出し)に B を前提として渡す。定理は「どの入力も B を保つ」ことを仮定に取る。B を自明な述語にしたものが `Moves` で、これまでの実例はそのまま使える。
+- **startWorker の前提。** 「始まるのは、世代を持たないワーカーだけである」を、startWorker の項目の前提に加えた。モデルはこれを検査していないので、呼出しの経路から導く。単独の再起動では、直前に世代を終了している。部分木の再起動では、escalate の前半が部分木のワーカーをすべて終了しており、ワーカーの一覧に同じワーカーは2度現れない。I-8 の証明(`Uar/Down.antt`)が同じ事実を使っていたので、その補題を公開して使った。
+
 **I-1 と I-11(`Uar/Bounds.antt` の `reachable-bounds`)。** 到達可能なすべての状態で、`seq ≤ SEQ_MAX`、`now ≤ TIME_MAX`、すべての w で `gen(w) ≤ GEN_MAX`、`|outbox| ≤ K_out` が成り立つ。`Moves` の最初の適用例である。使うのは、モデルが数える前に行う検査である。Advance の検査 `TIME_MAX − now < dt` は切り捨ての減算で書かれているので、「`now ≤ TIME_MAX` かつ `¬(TIME_MAX − now < dt)` なら `now + dt ≤ TIME_MAX`」を補題にした(`plus-fits`)。
 
 **I-10(`Uar/Budget.antt` の `reachable-budget`)。** 到達可能なすべての状態で、すべての Supervisor s について `|history(s)| ≤ R(s)` であり、history の要素はすべて `now` 以下である。方針関数が Restart を返すのは窓の中の試行が R 未満のときだけである(`policy-restart`)。記録のときに窓の外の試行を捨てるので、記録後の長さは R 以下になる。R = 0 の Supervisor は一度も再起動せず、履歴は空のままである。
@@ -164,6 +170,13 @@ I-8 を保つには、I-8 のほかに次の2つが要った。どちらも不�
 S-4 については次の2つである(`Past`)。Exited に現れた世代番号は、そのワーカーのいまの世代番号以下である。ワーカーが Live なら真に小さい。step が始まるのは Live な世代だけなので、Exited に現れた世代の step は始まらない。
 
 これらは I-2 と I-3 の順序(`Numbered`)を使う。`Uar/Moves.antt` の上では、性質を組にして一緒に保てば、ある性質の証明の中で別の性質を使える。
+
+**S-6(`Uar/Exits.antt` の `down-names-last`)。** 任意の入力列、任意のスケジューラの下で、`StepBegan(v, _, Down(_, x, g, r))` が現れるとき、それより前の列で x の最後の Exited は `Exited(x, g, r)` である(`Named`)。「それより前に Exited(x, g, r) があり、それが x についての最後の Exited である」をまとめて「最後の Exited が (g, r) である」(`LastExit`)と述べた。
+
+証明は2つの事実をつなぐ。
+
+- 状態が記録している x の最後の終了(`lastReason` と、世代番号から決まる `lastTerminated`)は、観測イベントの列の中の x の最後の Exited と一致する(`Recent`)。これは21種類の変更のどれでも保たれる。世代の終了は、状態の記録と Exited を同時に書く。世代の開始は、世代番号を1つ進めて Live にするので、`lastTerminated` は変わらない。ここで「始まるのは世代を持たないワーカーだけ」を使う。
+- Pending の slot の内容は、状態が記録している対象の最後の終了と一致する(I-8)。これは遷移の境界でだけ成り立つ。世代の終了から監視者への通知までの間、slot の内容は1つ古い。TickBegin が Down を取り出すのは境界なので、I-8 を使える。
 
 Pid の runtime 識別子は Runtime の存続期間を通じて同じなので、有効性はワーカーと世代番号だけで述べた。
 
@@ -235,8 +248,8 @@ Pid の runtime 識別子は Runtime の存続期間を通じて同じなので�
 
 ### 1.3 成功が空虚でないことの確認
 
-- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`reachable-taken`(ホスト操作)、`reachable-moves`、`reachable-bounds`(I-1 と I-11)、`reachable-budget`(I-10)、`pid-never-again`(S-1)、`reachable-numbered`(I-2 と I-3 の順序)、`reachable-link`(S-2 と S-3)、`none-after-exit`(S-4)、`Queue` の補題2つ、`scenario-log-is`、`scenario-answers-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
-- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は57通りで、すべて拒否された。
+- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`reachable-taken`(ホスト操作)、`reachable-moves`、`reachable-bounds`(I-1 と I-11)、`reachable-budget`(I-10)、`pid-never-again`(S-1)、`reachable-numbered`(I-2 と I-3 の順序)、`reachable-link`(S-2 と S-3)、`none-after-exit`(S-4)、`down-names-last`(S-6)、`Queue` の補題2つ、`scenario-log-is`、`scenario-answers-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
+- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は59通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
   - 2段のツリーでの評価が見つけるもの: 部分木の再起動で、部分木の外のワーカーも始める(`opening-log-is`)、エスカレーションで、部分木の外のワーカーも終了させる(`opening-log-is`)、部分木を宣言順に終了させる(`rootfail-log-is`)、部分木を落とすときに履歴を残す(`opening-mid-history`)。
   - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-outs`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
@@ -254,9 +267,11 @@ Pid の runtime 識別子は Runtime の存続期間を通じて同じなので�
   - I-2 と I-3 の順序の証明が見つけるもの(いずれも `numbered-moves`): メッセージに番号を与えて `seq` を進めない、slot に番号を与えて `seq` を進めない、slot の上書きで `seq` を進めずに新しい番号を取る、メッセージを mailbox の先頭に入れる。
   - S-2 と S-3 の証明が見つけるもの: mailbox の先頭と slot のうち通し番号の大きい方を先に取る(`msg-taken`)、slot のうち通し番号の最も大きいものを選ぶ(`better-rest`)、取り出したのとは別の通し番号を StepBegan に載せる(`link-moves`)。
   - S-4 の証明が見つけるもの: Exited に次の世代の番号を載せる(`past-ended`)。
+  - S-6 の証明が見つけるもの: StepBegan の Down に次の世代の番号を載せる(`down-recent`)。
+  - `Uar/Moves.antt` の証明が見つけるもの: terminate が世代を終了させずに再起動へ進む(`terminate-at`)。この変異は、証明がモデルの式をそのまま書いている箇所で拒否される。「再起動するワーカーは世代を持たない」の根拠が失われることを、拒否の理由として直接は示していない。
   - 補題が見つけるもの: キューに二重に入れる。
 
-`Uar/Moves.antt` はモデルの変更を写して述べている。モデルだけを変異させると、その写しとの食い違いで `Uar/Moves.antt` が先に拒否され、その上の証明までは届かない。そこで、モデルと写しに同じ変異を入れられるよう、変異テストが複数のファイルを対象に取れるようにした。上の I-1、I-2、I-3、I-10、I-11、S-1、S-2、S-4 の変異のうち12個はこの形である。
+`Uar/Moves.antt` はモデルの変更を写して述べている。モデルだけを変異させると、その写しとの食い違いで `Uar/Moves.antt` が先に拒否され、その上の証明までは届かない。そこで、モデルと写しに同じ変異を入れられるよう、変異テストが複数のファイルを対象に取れるようにした。上の I-1、I-2、I-3、I-10、I-11、S-1、S-2、S-4、S-6 の変異のうち13個はこの形である。
 
 ## 2. モデル化で決めたこと
 
@@ -280,7 +295,7 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 ## 3. まだ無いもの
 
-- **証明。** S-5〜S-11、BW-1〜BW-3。不変条件(I-1〜I-12)はすべて済んだ。
+- **証明。** S-5、S-7〜S-11、BW-1〜BW-3。不変条件(I-1〜I-12)はすべて済んだ。
 - **ツリーの整形式性の残り。** いまあるのは「どのワーカーも `workers` にちょうど1回現れる」と「祖先の列は、空であるか、親と親の祖先の列をつないだものである」の2つである。根が1つである、watches が自分自身を含まず重複しない、`cap ≥ 1`、`W ≥ 1` は、それを使う証明を書くときに `WellFormed` に加える。`Runtime::new` の検査(§2.2)に対応する。
 - **整形式性の逆向き。** Invalid と答えられない入力列が、必ず操作の列の展開であること(§1.1)。
 
@@ -290,10 +305,10 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 Rattle の契約からモデルを参照する(設計書 §14.1 の項目8)ときに、Rattle の整数がどちらの自然数に対応するかで、この選択は決まる可能性が高い。項目8の結果を見てから決める。算術を含まない不変条件(I-8、I-9)は済んだ。残る不変条件は、どれも数の順序か長さの比較を含む。
 
-項目8は Rattle のビルドを待つので、残りの証明をそれまで止めることはしない。順序についての事実を少数の補題(`Uar/Cases.antt`)にまとめ、不変条件の証明はその補題だけを使って書く。表現を変えることになった場合に書き直すのは、その補題である。I-1、I-2、I-3、I-10、I-11、S-1〜S-4 はこの進め方で書けた。補題は13個で、どれも数行の帰納法である。
+項目8は Rattle のビルドを待つので、残りの証明をそれまで止めることはしない。順序についての事実を少数の補題(`Uar/Cases.antt`)にまとめ、不変条件の証明はその補題だけを使って書く。表現を変えることになった場合に書き直すのは、その補題である。I-1、I-2、I-3、I-10、I-11、S-1〜S-4、S-6 はこの進め方で書けた。補題は13個で、どれも数行の帰納法である。
 
 ## 5. 次の作業
 
-1. S-6 を証明する。Down を取り出す時点で I-8 が成り立っていることを使う。I-8 は遷移の途中(世代の終了から通知までの間)では崩れるので、`Uar/Moves.antt` の TickBegin の変更に「遷移の境界で成り立つ事実」を渡せるようにする必要がある。S-7 は startWorker についての補題として述べる。
-2. BW-1 を、ホスト操作の列についての定理として述べ、証明する。S-1 の関係 `Later` を使う。
-3. 残りの S-5、S-8〜S-11、BW-2、BW-3 に進む。
+1. BW-1 を、ホスト操作の列についての定理として述べ、証明する。S-1 の関係 `Later` を使う。
+2. S-7 を startWorker についての補題として述べる。S-9 は、`Uar/Moves.antt` の decide の項目に「理由が Shutdown でない」という前提を足せば書ける見込みである。
+3. 残りの S-5、S-8、S-11、BW-2、BW-3 に進む。

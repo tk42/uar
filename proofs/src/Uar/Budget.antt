@@ -142,7 +142,7 @@ mod _ (S : Spec) where
     halted = λ r σ lg dead h. record { count_le = λ s. refl; past = λ s. tt };
     slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h. same σ _ refl refl h;
     slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h. same σ _ refl refl h;
-    started = λ x σ lg ns ne h. same σ _ refl refl h;
+    started = λ x σ lg ns ne dd h. same σ _ refl refl h;
     raised = λ s σ lg h. record {
       count_le = λ t.
         cond_holds (λ (y : SState). ltb (length y.history) (suc (S.max_restarts t)) ≡ true)
@@ -160,9 +160,9 @@ mod _ (S : Spec) where
     };
     judged = λ s c r σ lg h. h;
     noted = λ s c r σ lg e h. noted-budget s c r σ e h;
-    init_begun = λ w mb sl σ lg e ns pk pl h. same σ _ refl refl h;
-    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h. same σ _ refl refl h;
-    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h. same σ _ refl refl h;
+    init_begun = λ w mb sl σ lg e ns pk pl bd h. same σ _ refl refl h;
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h. same σ _ refl refl h;
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn bd h. same σ _ refl refl h;
     out_added = λ o σ lg g lt h. same σ _ refl refl h;
     step_done = λ w r σ lg pr al h. same σ _ refl refl h;
     settled = λ w st act stg mb sl σ lg pl h. same σ _ refl refl h;

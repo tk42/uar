@@ -1,0 +1,367 @@
+-- S-6 (docs/semantics.md, section 8): the Down that a step takes names the
+-- last exit of the watched worker.
+--
+-- When a step of `v` begins with Down(x, g, r), the generation `g` of `x` has
+-- exited with the reason `r` before, and no exit of `x` lies between that
+-- exit and the step.
+--
+-- The state records the last exit of each worker, and what it records is the
+-- last exit among the observations: this holds after every change of the
+-- model. A pending slot carries what the state records (I-8). That holds
+-- between two transitions only, where TickBegin takes the Down; within a
+-- transition the slots of the watchers are behind until notify has run.
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, tail, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Nat use pred, suc, ℕ
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Down use All, Last, Told, apply-told, init-told, slots_of
+from uar.Uar.Io use
+    Input, Kind, decided, exited, of_down, of_init, of_msg, outcome, restarted, runtime_stopped,
+    step_began, step_ended, sup_exited, sup_restarted
+from uar.Uar.Moves use MovesAt, reachable-moves-at
+from uar.Uar.Step use
+    LifeOf, Mailbox, Ob, Pick, Slots, WS, decision, fresh, lower, put_life, put_slot, put_worker,
+    raise, run, with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Reason, Spec, Stage, State, created, empty, init, initializing, is_live, live, no_gen, pending,
+    ready, running
+from uar.Uar.Update use upd, upd_cases
+
+-- The event of the step is the Down of the generation `h` of `x`, with the
+-- reason `q`.
+unfoldable pub KindDown :
+    {Worker Code : Type 0} → Kind Worker Code → Worker → ℕ → Reason Code → Type 0
+KindDown of_init x h q = ⊥
+KindDown (of_msg t) x h q = ⊥
+KindDown (of_down t y g r) x h q = (y ≡ x) × ((g ≡ h) × (r ≡ q))
+
+mod _ (S : Spec) where
+  -- The observation is the start of a step that takes Down(x, h, q).
+  unfoldable pub DownOf : Ob S → S.Worker → ℕ → Reason S.Code → Type 0
+  DownOf (step_began v g k) x h q = KindDown k x h q
+  DownOf (step_ended v g o) x h q = ⊥
+  DownOf (exited v g r) x h q = ⊥
+  DownOf (decided t c d) x h q = ⊥
+  DownOf (sup_exited t) x h q = ⊥
+  DownOf (restarted v g) x h q = ⊥
+  DownOf (sup_restarted t) x h q = ⊥
+  DownOf (runtime_stopped r) x h q = ⊥
+
+  -- The observation is the exit of the generation `h` of `x`, with the
+  -- reason `q`.
+  unfoldable pub ExitOf : Ob S → S.Worker → ℕ → Reason S.Code → Type 0
+  ExitOf (step_began v g k) x h q = ⊥
+  ExitOf (step_ended v g o) x h q = ⊥
+  ExitOf (exited v g r) x h q = (v ≡ x) × ((g ≡ h) × (r ≡ q))
+  ExitOf (decided t c d) x h q = ⊥
+  ExitOf (sup_exited t) x h q = ⊥
+  ExitOf (restarted v g) x h q = ⊥
+  ExitOf (sup_restarted t) x h q = ⊥
+  ExitOf (runtime_stopped r) x h q = ⊥
+
+  -- No exit of `x` is among the observations.
+  unfoldable pub NoExit : List (Ob S) → S.Worker → Type 0
+  NoExit [] x = Unit {0}
+  NoExit (o ∷ lg) x = ((h : ℕ) (q : Reason S.Code) → ExitOf o x h q → ⊥) × NoExit lg x
+
+  -- The last exit of `x` among the observations is that of the generation
+  -- `g`, with the reason `r`.
+  unfoldable pub LastExit : List (Ob S) → S.Worker → ℕ → Reason S.Code → Type 0
+  LastExit [] x g r = ⊥
+  LastExit (o ∷ lg) x g r = LastExit lg x g r ⊎ (ExitOf o x g r × NoExit lg x)
+
+  -- S-6, of the observations `lg` that come after `pre`: a step that takes
+  -- Down(x, g, r) comes when the last exit of `x` is that of `g`, with `r`.
+  unfoldable pub Named : List (Ob S) → List (Ob S) → Type 0
+  Named pre [] = Unit {0}
+  Named pre (o ∷ lg) =
+      ((x : S.Worker) (g : ℕ) (r : Reason S.Code) → DownOf o x g r → LastExit pre x g r)
+      × Named (pre ++ [ o ]) lg
+
+-- S-6, with what ties the exits among the observations to the state.
+pub record Recent (S : Spec) (σ : State S) (lg : List (Ob S)) : Type 0 where
+  -- what the state records as the last exit of a worker is its last exit
+  -- among the observations
+  pub last : (x : S.Worker) (g : ℕ) (r : Reason S.Code)
+      → Last S (σ.worker x) g r
+      → LastExit S lg x g r
+  -- S-6
+  pub named : Named S [] lg
+
+mod _ (S : Spec) where
+  -- ── The observations, with one more at the end ────────────────────────────
+
+  noexit-snoc : (lg : List (Ob S)) (o : Ob S) (x : S.Worker)
+      → NoExit S lg x
+      → ((h : ℕ) (q : Reason S.Code) → ExitOf S o x h q → ⊥)
+      → NoExit S (lg ++ [ o ]) x
+  unfolding NoExit
+  noexit-snoc [] o x n f = (f, tt)
+  noexit-snoc (y ∷ lg) o x n f = (n.0, noexit-snoc lg o x n.1 f)
+
+  -- an observation that is no exit of `x` leaves the last exit of `x`
+  last-keep : (lg : List (Ob S)) (o : Ob S) (x : S.Worker) (g : ℕ) (r : Reason S.Code)
+      → ((h : ℕ) (q : Reason S.Code) → ExitOf S o x h q → ⊥)
+      → LastExit S lg x g r
+      → LastExit S (lg ++ [ o ]) x g r
+  unfolding LastExit
+  last-keep [] o x g r f l = absurd l
+  last-keep (y ∷ lg) o x g r f l =
+      ⊎_elim (λ c. inl (last-keep lg o x g r f c)) (λ p. inr (p.0, noexit-snoc lg o x p.1 f)) l
+
+  -- an exit at the end is the last one
+  last-new : (lg : List (Ob S)) (x : S.Worker) (g : ℕ) (r : Reason S.Code)
+      → LastExit S (lg ++ [ exited x g r ]) x g r
+  unfolding LastExit ExitOf NoExit
+  last-new [] x g r = inr ((refl, (refl, refl)), tt)
+  last-new (y ∷ lg) x g r = inl (last-new lg x g r)
+
+  last-ended :
+      (lg : List (Ob S)) (w x : S.Worker) (g0 g : ℕ) (r0 r : Reason S.Code)
+      → w ≡ x
+      → g0 ≡ g
+      → r0 ≡ r
+      → LastExit S (lg ++ [ exited w g0 r0 ]) x g r
+  last-ended lg w x g0 g r0 r p eg er =
+      subst (λ (c : S.Worker). LastExit S (lg ++ [ exited w g0 r0 ]) c g r) p
+        (subst (λ (c : ℕ). LastExit S (lg ++ [ exited w g0 r0 ]) w c r) eg
+          (subst (λ (c : Reason S.Code). LastExit S (lg ++ [ exited w g0 r0 ]) w g0 c) er
+            (last-new lg w g0 r0)))
+
+  -- a step whose Down names the last exit
+  named-snoc : (pre lg : List (Ob S)) (o : Ob S)
+      → Named S pre lg
+      → ((x : S.Worker) (g : ℕ) (r : Reason S.Code)
+          → DownOf S o x g r
+          → LastExit S (pre ++ lg) x g r)
+      → Named S pre (lg ++ [ o ])
+  unfolding Named
+  named-snoc pre [] o n f =
+      ((λ x g r d.
+          subst (λ (l : List (Ob S)). LastExit S l x g r) (append-nil pre) (f x g r d)),
+        tt)
+  named-snoc pre (y ∷ lg) o n f =
+      (n.0,
+        named-snoc (pre ++ [ y ]) lg o n.1
+          (λ x g r d.
+            subst (λ (l : List (Ob S)). LastExit S l x g r) (sym (append_assoc pre [ y ] lg))
+              (f x g r d)))
+
+  -- ── States ────────────────────────────────────────────────────────────────
+
+  -- The workers are the same.
+  same : (σ τ : State S) (lg : List (Ob S)) → τ.worker ≡ σ.worker → Recent S σ lg → Recent S τ lg
+  same σ τ lg pw h = record {
+    last = λ x g r l.
+      h.last x g r (subst (λ (f : S.Worker → WS S). Last S (f x) g r) pw l);
+    named = h.named
+  }
+
+  -- One worker is written. What the state records as its last exit is what
+  -- it recorded before.
+  point : (w : S.Worker) (ws : WS S) (σ τ : State S) (lg : List (Ob S))
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ((g : ℕ) (r : Reason S.Code) → Last S ws g r → Last S (σ.worker w) g r)
+      → Recent S σ lg
+      → Recent S τ lg
+  point w ws σ τ lg pw fl h = record {
+    last = λ x g r l.
+      upd_cases S.dec_worker (λ (y : WS S). Last S y g r → LastExit S lg x g r) σ.worker w ws x
+        (λ p k.
+          h.last x g r (subst (λ (c : S.Worker). Last S (σ.worker c) g r) p (fl g r k)))
+        (λ np k. h.last x g r k)
+        (subst (λ (f : S.Worker → WS S). Last S (f x) g r) pw l);
+    named = h.named
+  }
+
+  -- A live worker gets another mailbox, other slots or another stage.
+  relive :
+      (w : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (l : LifeOf S)
+      (σ τ : State S) (lg : List (Ob S))
+      → (σ.worker w).life ≡ live stg mb sl
+      → τ.worker ≡ upd S.dec_worker σ.worker w (record (σ.worker w) { life = l })
+      → is_live l ≡ true
+      → Recent S σ lg
+      → Recent S τ lg
+  unfolding is_live
+  relive w stg mb sl l σ τ lg pl pw lv h =
+      point w (record (σ.worker w) { life = l }) σ τ lg pw
+        (λ g r k.
+          (k.0,
+            subst (λ (b : Bool). (σ.worker w).gen ≡ cond b (suc g) g)
+              (lv ∙ sym (subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl))
+              k.1))
+        h
+
+  -- An observation that is neither an exit nor the start of a step that
+  -- takes a Down.
+  said : (σ : State S) (lg : List (Ob S)) (o : Ob S)
+      → ((x : S.Worker) (h : ℕ) (q : Reason S.Code) → ExitOf S o x h q → ⊥)
+      → ((x : S.Worker) (g : ℕ) (r : Reason S.Code) → DownOf S o x g r → ⊥)
+      → Recent S σ lg
+      → Recent S σ (lg ++ [ o ])
+  said σ lg o ne nd h = record {
+    last = λ x g r l. last-keep lg o x g r (ne x) (h.last x g r l);
+    named = named-snoc [] lg o h.named (λ x g r d. absurd (nd x g r d))
+  }
+
+  -- The generation of `w` ends with the reason `r`, and the state records it.
+  ended-recent :
+      (w : S.Worker) (ws : WS S) (σ τ : State S) (lg : List (Ob S)) (r : Reason S.Code)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ws.gen ≡ (σ.worker w).gen
+      → ws.last_reason ≡ some r
+      → is_live ws.life ≡ false
+      → Recent S σ lg
+      → Recent S τ (lg ++ [ exited w (σ.worker w).gen r ])
+  unfolding ExitOf DownOf
+  ended-recent w ws σ τ lg r pw pg pr dead h = record {
+    last = λ x g q l.
+      upd_cases S.dec_worker
+        (λ (y : WS S). Last S y g q → LastExit S (lg ++ [ exited w (σ.worker w).gen r ]) x g q)
+        σ.worker w ws x
+        (λ p k.
+          last-ended lg w x (σ.worker w).gen g r q p
+            (sym pg ∙ subst (λ (b : Bool). ws.gen ≡ cond b (suc g) g) dead k.1)
+            (some-injective r q (sym pr ∙ k.0)))
+        (λ np k.
+          last-keep lg (exited w (σ.worker w).gen r) x g q (λ h' q' e. np e.0)
+            (h.last x g q k))
+        (subst (λ (f : S.Worker → WS S). Last S (f x) g q) pw l);
+    named = named-snoc [] lg (exited w (σ.worker w).gen r) h.named (λ x g q d. absurd d)
+  }
+
+  -- A worker without a generation starts one.
+  started-recent : (x : S.Worker) (ws : WS S) (σ τ : State S) (lg : List (Ob S))
+      → τ.worker ≡ upd S.dec_worker σ.worker x ws
+      → ws.gen ≡ suc (σ.worker x).gen
+      → ws.last_reason ≡ (σ.worker x).last_reason
+      → is_live ws.life ≡ true
+      → is_live (σ.worker x).life ≡ false
+      → Recent S σ lg
+      → Recent S τ lg
+  started-recent x ws σ τ lg pw pg pr lv dd h =
+      point x ws σ τ lg pw
+        (λ g r k.
+          (sym pr ∙ k.0,
+            subst (λ (b : Bool). (σ.worker x).gen ≡ cond b (suc g) g) (sym dd)
+              (ap pred (sym pg ∙ subst (λ (b : Bool). ws.gen ≡ cond b (suc g) g) lv k.1))))
+        h
+
+  -- A step begins with Down(x, g, r), and the state records that exit as the
+  -- last one of `x`.
+  down-recent :
+      (σ : State S) (lg : List (Ob S)) (w : S.Worker) (gw s : ℕ) (x : S.Worker) (g : ℕ)
+      (r : Reason S.Code)
+      → Last S (σ.worker x) g r
+      → Recent S σ lg
+      → Recent S σ (lg ++ [ step_began w gw (of_down s x g r) ])
+  unfolding ExitOf DownOf KindDown
+  down-recent σ lg w gw s x g r l h = record {
+    last = λ y g' r' k.
+      last-keep lg (step_began w gw (of_down s x g r)) y g' r' (λ h' q' e. e) (h.last y g' r' k);
+    named =
+      named-snoc [] lg (step_began w gw (of_down s x g r)) h.named
+        (λ y g' r' d.
+          subst (λ (c : S.Worker). LastExit S lg c g' r') d.0
+            (subst (λ (c : ℕ). LastExit S lg x c r') d.1.0
+              (subst (λ (c : Reason S.Code). LastExit S lg x g c) d.1.1 (h.last x g r l))))
+  }
+
+  -- TickBegin uses I-8: the pending slot that it takes carries what the state
+  -- records as the last exit of the watched worker.
+  pub recent-moves : (pick : Pick S) → MovesAt S pick (Told S (All S)) (Recent S)
+  unfolding
+      put_life put_worker put_slot with_slot raise lower is_live ExitOf DownOf KindDown slots_of
+  recent-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h.
+      relive w stg mb sl (live stg (mb ++ [ (σ.seq, m) ]) sl) σ _ lg pl refl refl h;
+    exhausted = λ σ lg pp e h. same σ _ lg refl h;
+    ended = λ w r σ lg h.
+      ended-recent w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _ lg r refl
+        refl refl refl h;
+    halted = λ r σ lg dead h.
+      same σ _ (lg ++ [ runtime_stopped r ]) refl
+        (said σ lg (runtime_stopped r) (λ y h' q' k. k) (λ y g' r' d. d) h);
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+      relive v stg mb sl (with_slot S (σ.worker v).life x (pending σ.seq g r)) σ _ lg pl refl
+        (subst (λ (c : LifeOf S). is_live (with_slot S c x (pending σ.seq g r)) ≡ true) (sym pl)
+          refl)
+        h;
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+      relive v stg mb sl (with_slot S (σ.worker v).life x (pending s g r)) σ _ lg pl refl
+        (subst (λ (c : LifeOf S). is_live (with_slot S c x (pending s g r)) ≡ true) (sym pl)
+          refl)
+        h;
+    started = λ x σ lg ns ne dd h.
+      started-recent x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ _ (lg ++ [ restarted x (suc (σ.worker x).gen) ]) refl refl refl refl dd
+        (said σ lg (restarted x (suc (σ.worker x).gen)) (λ y h' q' k. k) (λ y g' r' d. d) h);
+    raised = λ s σ lg h. same σ _ lg refl h;
+    sup_started = λ s σ lg ns h.
+      said σ lg (sup_restarted s) (λ y h' q' k. k) (λ y g' r' d. d) h;
+    lowered = λ s σ lg ns h.
+      same σ _ (lg ++ [ sup_exited s ]) refl
+        (said σ lg (sup_exited s) (λ y h' q' k. k) (λ y g' r' d. d) h);
+    judged = λ s c r σ lg h.
+      said σ lg (decided s c (decision S s c r σ)) (λ y h' q' k. k) (λ y g' r' d. d) h;
+    noted = λ s c r σ lg e h. same σ _ lg refl h;
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
+      relive w created mb sl (live initializing mb sl) σ _
+        (lg ++ [ step_began w (σ.worker w).gen of_init ])
+        pl refl refl
+        (said σ lg (step_began w (σ.worker w).gen of_init) (λ y h' q' k. k) (λ y g' r' d. d) h);
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h.
+      relive w (ready st) mb sl (live running (tail mb) sl) σ _
+        (lg ++ [ step_began w (σ.worker w).gen (of_msg s) ])
+        pl refl refl
+        (said σ lg (step_began w (σ.worker w).gen (of_msg s)) (λ y h' q' k. k)
+          (λ y g' r' d. d) h);
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn bd h.
+      relive w (ready st) mb sl (live running mb (upd S.dec_worker sl x empty)) σ _
+        (lg ++ [ step_began w (σ.worker w).gen (of_down s x g r) ])
+        pl refl refl
+        (down-recent σ lg w (σ.worker w).gen s x g r
+          (bd.current w x s g r
+            (subst (λ (c : LifeOf S). slots_of S c x ≡ pending s g r) (sym pl) pn) tt)
+          h);
+    out_added = λ o σ lg g lt h. same σ _ lg refl h;
+    step_done = λ w r σ lg pr al h.
+      same σ _ (lg ++ [ step_ended w (σ.worker w).gen (outcome r) ]) refl
+        (said σ lg (step_ended w (σ.worker w).gen (outcome r)) (λ y h' q' k. k)
+          (λ y g' r' d. d) h);
+    settled = λ w st act stg mb sl σ lg pl h.
+      relive w stg mb sl (live (ready st) mb sl) σ _ lg pl refl refl h;
+    advanced = λ dt σ lg e ns nlt h. same σ _ lg refl h;
+    out_drained = λ σ lg e h. same σ _ lg refl h
+  }
+
+  init-recent : Recent S (init S) []
+  unfolding init Named
+  init-recent = record {
+    last = λ x g r l. absurd (none-ne-some r l.0);
+    named = tt
+  }
+
+  pub reachable-recent : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Recent S (run S pick ins (fresh S (init S))).st (run S pick ins (fresh S (init S))).log
+  reachable-recent wf pick ins =
+      reachable-moves-at S wf pick (Told S (All S)) (Recent S) (recent-moves pick)
+        (λ inp b td. apply-told S wf (All S) pick inp b td)
+        (init-told S wf (All S))
+        init-recent ins
+
+  -- S-6: by any inputs and under any scheduler, a step that takes
+  -- Down(x, g, r) comes when the last exit of `x` among the observations is
+  -- that of the generation `g`, with the reason `r`.
+  pub down-names-last : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Named S [] (run S pick ins (fresh S (init S))).log
+  down-names-last wf pick ins = (reachable-recent wf pick ins).named
