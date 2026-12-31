@@ -1,0 +1,328 @@
+-- Phase 0, items 7 and 9 (docs/phase0.md): a reduced Core Semantics.
+--
+-- Two workers, one mailbox each, and a FIFO run queue served in round robin.
+-- The host injects messages; each tick lets the worker at the head of the
+-- queue handle one message, and puts it back at the tail if it has more.
+--
+--   item 7: a transition function (`step`), an invariant kept by every
+--           transition (`reachable-inv`, a reduced I-6), and bounded wait for
+--           round robin (`bw1`, `bw1-runs`, a reduced BW-1).
+--   item 9: the model evaluated on a concrete input (`demo-log`).
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, length, ◌++◌, ◌∷◌
+from std.Nat use suc, suc-ne-zero, suc_inj, zero, ℕ
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ── The model ───────────────────────────────────────────────────────────────
+
+data Worker : Type 0 where
+  wa wb : Worker
+
+eqb : Worker → Worker → Bool
+eqb wa wa = true
+eqb wa wb = false
+eqb wb wa = false
+eqb wb wb = true
+
+record State : Type 0 where
+  queue : List Worker
+  mail : Worker → List ℕ
+
+data Input : Type 0 where
+  inject : Worker → ℕ → Input
+  tick : Input
+
+-- What a tick did. `spurious` is a worker picked with an empty mailbox; the
+-- invariant rules it out (`bw1-runs`).
+data Event : Type 0 where
+  idle : Event
+  ran : Worker → ℕ → Event
+  spurious : Worker → Event
+
+put : (Worker → List ℕ) → Worker → List ℕ → Worker → List ℕ
+put f w ms x = cond (eqb w x) ms (f x)
+
+enq : Bool → Worker → List Worker → List Worker
+enq true w q = q ++ [ w ]
+enq false w q = q
+
+is_nil : List ℕ → Bool
+is_nil [] = true
+is_nil (m ∷ ms) = false
+
+has_any : List ℕ → Bool
+has_any [] = false
+has_any (m ∷ ms) = true
+
+rest_of : List ℕ → List ℕ
+rest_of [] = []
+rest_of (m ∷ ms) = ms
+
+init : State
+init = record { queue = []; mail = λ w. [] }
+
+-- A worker joins the queue when its mailbox goes from empty to non-empty.
+on_inject : Worker → ℕ → State → State
+on_inject w m s =
+    record { queue = enq (is_nil (s.mail w)) w s.queue; mail = put s.mail w (s.mail w ++ [ m ]) }
+
+run_head : List Worker → (Worker → List ℕ) → State
+run_head [] f = record { queue = []; mail = f }
+run_head (w ∷ rest) f =
+    record { queue = enq (has_any (rest_of (f w))) w rest; mail = put f w (rest_of (f w)) }
+
+on_tick : State → State
+on_tick s = run_head s.queue s.mail
+
+step : Input → State → State
+step (inject w m) s = on_inject w m s
+step tick s = on_tick s
+
+run : List Input → State → State
+run [] s = s
+run (i ∷ ins) s = run ins (step i s)
+
+-- ── Observations ────────────────────────────────────────────────────────────
+
+event_of : Worker → List ℕ → Event
+event_of w [] = spurious w
+event_of w (m ∷ ms) = ran w m
+
+observe_head : List Worker → (Worker → List ℕ) → Event
+observe_head [] f = idle
+observe_head (w ∷ rest) f = event_of w (f w)
+
+-- What the next tick will do.
+observe : State → Event
+observe s = observe_head s.queue s.mail
+
+head_of : List Worker → Option Worker
+head_of [] = none
+head_of (w ∷ q) = some w
+
+-- The worker that the next tick will pick.
+picked : State → Option Worker
+picked s = head_of s.queue
+
+-- One event for each tick of the input.
+log : List Input → State → List Event
+log [] s = []
+log (inject w m ∷ ins) s = log ins (on_inject w m s)
+log (tick ∷ ins) s = observe s ∷ log ins (on_tick s)
+
+ticks : List Input → ℕ
+ticks [] = zero
+ticks (inject w m ∷ ins) = ticks ins
+ticks (tick ∷ ins) = suc (ticks ins)
+
+-- ── Invariant (reduced I-6) ─────────────────────────────────────────────────
+-- A worker is in the queue exactly once if its mailbox is non-empty, and not
+-- at all if it is empty: one equation states both.
+
+bump : Bool → ℕ → ℕ
+bump true n = suc n
+bump false n = n
+
+count : Worker → List Worker → ℕ
+count v [] = zero
+count v (x ∷ q) = bump (eqb v x) (count v q)
+
+flag : List ℕ → ℕ
+flag [] = zero
+flag (m ∷ ms) = suc zero
+
+abbrev Inv : State → Type 0
+Inv s = (v : Worker) → count v s.queue ≡ flag (s.mail v)
+
+bump_comm : (a b : Bool) (n : ℕ) → bump a (bump b n) ≡ bump b (bump a n)
+unfolding bump
+bump_comm true true n = refl
+bump_comm true false n = refl
+bump_comm false true n = refl
+bump_comm false false n = refl
+
+count-snoc : (v : Worker) (q : List Worker) (x : Worker)
+    → count v (q ++ [ x ]) ≡ bump (eqb v x) (count v q)
+unfolding count
+count-snoc v [] x = refl
+count-snoc v (y ∷ q) x =
+    ap (bump (eqb v y)) (count-snoc v q x) ∙ bump_comm (eqb v y) (eqb v x) (count v q)
+
+init-inv : Inv init
+unfolding init count flag
+init-inv v = refl
+
+inject-inv : (q : List Worker) (f : Worker → List ℕ) (w : Worker) (m : ℕ) (ms : List ℕ)
+    → f w ≡ ms
+    → ((v : Worker) → count v q ≡ flag (f v))
+    → (v : Worker) → count v (enq (is_nil ms) w q) ≡ flag (put f w (ms ++ [ m ]) v)
+unfolding eqb bump flag put enq is_nil
+inject-inv q f wa m [] e h wa = count-snoc wa q wa ∙ ap suc (h wa ∙ ap flag e)
+inject-inv q f wa m [] e h wb = count-snoc wb q wa ∙ h wb
+inject-inv q f wb m [] e h wa = count-snoc wa q wb ∙ h wa
+inject-inv q f wb m [] e h wb = count-snoc wb q wb ∙ ap suc (h wb ∙ ap flag e)
+inject-inv q f wa m (x ∷ ms) e h wa = h wa ∙ ap flag e
+inject-inv q f wa m (x ∷ ms) e h wb = h wb
+inject-inv q f wb m (x ∷ ms) e h wa = h wa
+inject-inv q f wb m (x ∷ ms) e h wb = h wb ∙ ap flag e
+
+inject-keeps : (w : Worker) (m : ℕ) (s : State) → Inv s → Inv (on_inject w m s)
+unfolding on_inject
+inject-keeps w m s h = inject-inv s.queue s.mail w m (s.mail w) refl h
+
+tick-inv : (w : Worker) (rest : List Worker) (f : Worker → List ℕ) (ms : List ℕ)
+    → f w ≡ ms
+    → ((v : Worker) → count v (w ∷ rest) ≡ flag (f v))
+    → (v : Worker) → count v (enq (has_any (rest_of ms)) w rest) ≡ flag (put f w (rest_of ms) v)
+unfolding eqb bump count flag put enq has_any rest_of
+tick-inv wa rest f [] e h wa = absurd (suc-ne-zero (count wa rest) (h wa ∙ ap flag e))
+tick-inv wa rest f [] e h wb = h wb
+tick-inv wb rest f [] e h wa = h wa
+tick-inv wb rest f [] e h wb = absurd (suc-ne-zero (count wb rest) (h wb ∙ ap flag e))
+tick-inv wa rest f (x ∷ []) e h wa = suc_inj (h wa ∙ ap flag e)
+tick-inv wa rest f (x ∷ []) e h wb = h wb
+tick-inv wb rest f (x ∷ []) e h wa = h wa
+tick-inv wb rest f (x ∷ []) e h wb = suc_inj (h wb ∙ ap flag e)
+tick-inv wa rest f (x ∷ y ∷ ms) e h wa = count-snoc wa rest wa ∙ h wa ∙ ap flag e
+tick-inv wa rest f (x ∷ y ∷ ms) e h wb = count-snoc wb rest wa ∙ h wb
+tick-inv wb rest f (x ∷ y ∷ ms) e h wa = count-snoc wa rest wb ∙ h wa
+tick-inv wb rest f (x ∷ y ∷ ms) e h wb = count-snoc wb rest wb ∙ h wb ∙ ap flag e
+
+run_head-inv : (q : List Worker) (f : Worker → List ℕ)
+    → ((v : Worker) → count v q ≡ flag (f v))
+    → Inv (run_head q f)
+unfolding run_head
+run_head-inv [] f h = h
+run_head-inv (w ∷ rest) f h = tick-inv w rest f (f w) refl h
+
+tick-keeps : (s : State) → Inv s → Inv (on_tick s)
+unfolding on_tick
+tick-keeps s h = run_head-inv s.queue s.mail h
+
+step-keeps : (i : Input) (s : State) → Inv s → Inv (step i s)
+unfolding step
+step-keeps (inject w m) s h = inject-keeps w m s h
+step-keeps tick s h = tick-keeps s h
+
+run-keeps : (ins : List Input) (s : State) → Inv s → Inv (run ins s)
+unfolding run
+run-keeps [] s h = h
+run-keeps (i ∷ ins) s h = run-keeps ins (step i s) (step-keeps i s h)
+
+-- The invariant holds in every state that an input sequence reaches.
+reachable-inv : (ins : List Input) → Inv (run ins init)
+reachable-inv ins = run-keeps ins init init-inv
+
+-- ── Bounded wait for round robin (reduced BW-1) ─────────────────────────────
+-- `Ahead pre w s`: in the queue of `s`, exactly the workers `pre` stand
+-- before `w`.
+
+abbrev Ahead : List Worker → Worker → State → Type 0
+Ahead pre w s = (post : List Worker) × (s.queue ≡ pre ++ w ∷ post)
+
+enq-ahead : (b : Bool) (x : Worker) (pre : List Worker) (w : Worker) (post : List Worker)
+    → (post' : List Worker) × (enq b x (pre ++ w ∷ post) ≡ pre ++ w ∷ post')
+unfolding enq
+enq-ahead true x pre w post = (post ++ [ x ], append_assoc pre (w ∷ post) [ x ])
+enq-ahead false x pre w post = (post, refl)
+
+-- An injection leaves the workers ahead of `w` as they are.
+inject-ahead : (v : Worker) (m : ℕ) (pre : List Worker) (w : Worker) (s : State)
+    → Ahead pre w s
+    → Ahead pre w (on_inject v m s)
+unfolding on_inject
+inject-ahead v m pre w s a =
+    let r = enq-ahead (is_nil (s.mail v)) v pre w a.0 in
+    (r.0, ap (enq (is_nil (s.mail v)) v) a.1 ∙ r.1)
+
+run_head-ahead :
+    (q : List Worker) (f : Worker → List ℕ) (x : Worker) (pre : List Worker) (w : Worker)
+    (post : List Worker)
+    → q ≡ (x ∷ pre) ++ w ∷ post
+    → (post' : List Worker) × ((run_head q f).queue ≡ pre ++ w ∷ post')
+unfolding run_head
+run_head-ahead q f x pre w post e =
+    let r = enq-ahead (has_any (rest_of (f x))) x pre w post in
+    (r.0, ap (λ (k : List Worker). (run_head k f).queue) e ∙ r.1)
+
+-- A tick removes one worker from those ahead of `w`.
+tick-ahead : (x : Worker) (pre : List Worker) (w : Worker) (s : State)
+    → Ahead (x ∷ pre) w s
+    → Ahead pre w (on_tick s)
+unfolding on_tick
+tick-ahead x pre w s a = run_head-ahead s.queue s.mail x pre w a.0 a.1
+
+ahead-run : (ins : List Input) (pre : List Worker) (w : Worker) (s : State)
+    → Ahead pre w s
+    → ticks ins ≡ length pre
+    → Ahead [] w (run ins s)
+unfolding ticks run step
+ahead-run [] [] w s a e = a
+ahead-run [] (x ∷ pre) w s a e = absurd (suc-ne-zero (length pre) (sym e))
+ahead-run (inject v m ∷ ins) pre w s a e =
+    ahead-run ins pre w (on_inject v m s) (inject-ahead v m pre w s a) e
+ahead-run (tick ∷ ins) [] w s a e = absurd (suc-ne-zero (ticks ins) e)
+ahead-run (tick ∷ ins) (x ∷ pre) w s a e =
+    ahead-run ins pre w (on_tick s) (tick-ahead x pre w s a) (suc_inj e)
+
+-- BW-1, first form. A worker with k workers ahead of it is at the head of the
+-- queue after any inputs that hold exactly k ticks, however many injections
+-- come between them: the next tick picks it.
+bw1 : (ins : List Input) (pre : List Worker) (w : Worker) (s : State)
+    → Ahead pre w s
+    → ticks ins ≡ length pre
+    → picked (run ins s) ≡ some w
+unfolding picked head_of
+bw1 ins pre w s a e = ap head_of (ahead-run ins pre w s a e).1
+
+front-mail : (w : Worker) (post : List Worker) (ms : List ℕ)
+    → count w (w ∷ post) ≡ flag ms
+    → (m : ℕ) × (event_of w ms ≡ ran w m)
+unfolding eqb bump count flag event_of
+front-mail wa post [] c = absurd (suc-ne-zero (count wa post) c)
+front-mail wb post [] c = absurd (suc-ne-zero (count wb post) c)
+front-mail wa post (m ∷ ms) c = (m, refl)
+front-mail wb post (m ∷ ms) c = (m, refl)
+
+front-runs : (q : List Worker) (f : Worker → List ℕ) (w : Worker) (post : List Worker)
+    → q ≡ w ∷ post
+    → ((v : Worker) → count v q ≡ flag (f v))
+    → (m : ℕ) × (observe_head q f ≡ ran w m)
+unfolding observe_head
+front-runs q f w post e h =
+    let c : count w (w ∷ post) ≡ flag (f w) = sym (ap (count w) e) ∙ h w in
+    let r = front-mail w post (f w) c in
+    (r.0, ap (λ (k : List Worker). observe_head k f) e ∙ r.1)
+
+-- BW-1, second form, with the invariant: that tick is no idle tick and picks
+-- no worker with an empty mailbox. The worker handles a message.
+bw1-runs : (ins : List Input) (pre : List Worker) (w : Worker) (s : State)
+    → Inv s
+    → Ahead pre w s
+    → ticks ins ≡ length pre
+    → (m : ℕ) × (observe (run ins s) ≡ ran w m)
+unfolding observe
+bw1-runs ins pre w s h a e =
+    let t = ahead-run ins pre w s a e in
+    front-runs (run ins s).queue (run ins s).mail w t.0 t.1 (run-keeps ins s h)
+
+-- ── Evaluation on a concrete input (item 9) ─────────────────────────────────
+
+demo : List Input
+demo = [ inject wa 1, inject wb 2, inject wa 3, tick, tick, tick, tick ]
+
+-- Round robin between the workers, first in first out within a mailbox, and an
+-- idle tick once the queue is empty.
+demo-log : log demo init ≡ [ ran wa 1, ran wb 2, ran wa 3, idle ]
+unfolding demo log observe observe_head event_of on_inject on_tick run_head init put enq is_nil has_any rest_of eqb
+demo-log = refl
+
+demo-end : picked (run demo init) ≡ none
+unfolding demo run step on_inject on_tick run_head init put enq is_nil has_any rest_of eqb picked head_of
+demo-end = refl
+
+-- For `antt nf src/Spike.antt demo-events`, which prints the computed events.
+demo-events : List Event
+unfolding demo log observe observe_head event_of on_inject on_tick run_head init put enq is_nil has_any rest_of eqb
+demo-events = log demo init

@@ -1,0 +1,148 @@
+name: antt
+
+# Builds AnTT from a pinned upstream commit and checks the proofs under
+# proofs/. This run is the recorded verification environment for the
+# AnTT-only work (design.md section 14.1, items 1, 7 and 9, and Phase 1).
+
+on:
+  push:
+    paths:
+      - "proofs/**"
+      - "tests/negative/antt/**"
+      - ".github/workflows/antt.yml"
+  pull_request:
+    paths:
+      - "proofs/**"
+      - "tests/negative/antt/**"
+      - ".github/workflows/antt.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Upstream is unmaintained; main is pinned by commit, never tracked.
+  RATTLE_SHA: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      # proofs/antt-project.json mounts the standard library at
+      # ../../rattle/antt/lib, so the two checkouts must be siblings.
+      - name: Check out UAR
+        uses: actions/checkout@v7
+        with:
+          path: uar
+
+      - name: Check out AnTT at the pinned commit
+        uses: actions/checkout@v7
+        with:
+          repository: anthropics/rattle
+          ref: ${{ env.RATTLE_SHA }}
+          path: rattle
+          sparse-checkout: antt
+
+      - name: Record environment
+        run: |
+          {
+            echo "## Environment"
+            echo
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Rattle commit | \`${RATTLE_SHA}\` |"
+            echo "| Runner image | \`${ImageOS:-unknown} ${ImageVersion:-unknown}\` |"
+            echo "| Kernel | \`$(uname -r)\` |"
+            echo "| Architecture | \`$(uname -m)\` |"
+            echo "| CPU | $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //') |"
+            echo "| Logical CPUs | $(nproc) |"
+            echo "| AVX2 | $(grep -qw avx2 /proc/cpuinfo && echo yes || echo no) |"
+            echo "| Memory | $(awk '/MemTotal/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo) |"
+            echo "| Rust toolchain file | \`$(grep channel rattle/antt/rust-toolchain.toml | tr -d '\n')\` |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore AnTT binaries
+        id: antt-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            rattle/antt/target/release/antt
+            rattle/antt/target/release/antt-core
+          key: antt-${{ runner.os }}-${{ runner.arch }}-${{ env.RATTLE_SHA }}
+
+      - name: Build AnTT
+        if: steps.antt-cache.outputs.cache-hit != 'true'
+        working-directory: rattle/antt
+        run: |
+          rustup toolchain install || true
+          cargo build --release -p antt -p antt-core
+
+      - name: Check proofs
+        working-directory: uar/proofs
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
+        run: |
+          set -o pipefail
+          mkdir -p "$ANTT_CACHE_DIR"
+          ../../rattle/antt/target/release/antt check src 2>&1 | tee "$RUNNER_TEMP/antt-check.log"
+
+      # The fast kernel is trusted; the slow kernel is the one upstream
+      # verified. Re-check the closure of each main result with it.
+      - name: Re-check with the slow kernel
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
+        run: |
+          set -o pipefail
+          echo "## Slow kernel" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          for name in \
+            uar.Smoke.smoke \
+            uar.Spike.reachable-inv \
+            uar.Spike.bw1 \
+            uar.Spike.bw1-runs \
+            uar.Spike.demo-log
+          do
+            rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
+            verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
+            basis=$(tail -n 2 "$RUNNER_TEMP/recheck.log" | head -n 1)
+            echo "$name: $verdict  $basis"
+            echo "- \`$name\`: $verdict ($basis)" >> "$GITHUB_STEP_SUMMARY"
+            test "$verdict" = passed
+          done
+
+      # Phase 0 item 9: the model runs. Print the events that it computes
+      # for the input `demo`.
+      - name: Evaluate the model on a concrete input
+        working-directory: uar/proofs
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
+        run: |
+          ../../rattle/antt/target/release/antt nf src/Spike.antt demo-events
+
+      # Exit status 1 means "refused". 0 would mean a false statement was
+      # accepted; 2 or 3 would mean the test itself is broken.
+      - name: Negative test (a false statement must be refused)
+        working-directory: uar/tests/negative/antt
+        run: |
+          status=0
+          ../../../../rattle/antt/target/release/antt check src || status=$?
+          echo "antt check exit status: $status"
+          test "$status" -eq 1
+
+      # Each mutant breaks the model or weakens a hypothesis; all must be
+      # refused, and the unchanged copy accepted.
+      - name: Mutation tests (broken models must be refused)
+        run: |
+          uar/tests/negative/antt/mutants.sh rattle/antt/target/release/antt uar/proofs
+
+      - name: Summarize check
+        if: always()
+        run: |
+          {
+            echo "## antt check"
+            echo
+            echo '```'
+            tail -n 20 "$RUNNER_TEMP/antt-check.log" 2>/dev/null || echo "no check output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

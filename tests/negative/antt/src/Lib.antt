@@ -1,0 +1,4 @@
+-- Negative tests: every module here must be REJECTED by `antt check`.
+-- The workflow fails if this project is accepted.
+
+mod Reject
