@@ -1,0 +1,240 @@
+-- A small tree on which the model is evaluated: one supervisor, two workers.
+-- The worker `wa` accepts `ping` and watches `wb`; `wb` accepts `job`.
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Nat use ℕ
+from std.Option use Option, some
+from std.Path use refl, subst, sym, ◌≡◌
+from uar.Uar.Io use
+    Input, Obs, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided, down, drain_in,
+    ended_fail, ended_init_err, ended_init_ok, ended_next, exited, fail, init_err, init_ok,
+    inject_in, next, of_down, of_host, of_init, of_msg, of_step, restarted, runtime_stopped,
+    shutdown_in, start_step, step_began, step_ended, sup_exited, tick_begin_in, tick_end_in,
+    to_addr
+from uar.Uar.Model use model
+from uar.Uar.Queue use count
+from uar.Uar.Step use Acc, fresh, run, step
+from uar.Uar.Types use
+    Phase, Spec, escalate, failed, front, init, permanent, pos, restart, root_restart_limit,
+    shutdown, stopped
+
+pub data W : Type 0 where
+  wa wb : W
+
+pub data M : Type 0 where
+  ping : M
+  job : ℕ → M
+
+IsWa : W → Type 0
+IsWa wa = Unit {0}
+IsWa wb = ⊥
+
+pub wa≢wb : ¬ (wa ≡ wb)
+unfolding IsWa
+wa≢wb p = subst IsWa p tt
+
+abbrev pub dec_w : (x y : W) → Dec (x ≡ y)
+dec_w wa wa = yes refl
+dec_w wa wb = no wa≢wb
+dec_w wb wa = no λ p. wa≢wb (sym p)
+dec_w wb wb = yes refl
+
+abbrev pub dec_unit : (x y : Unit {0}) → Dec (x ≡ y)
+dec_unit x y = yes refl
+
+abbrev pub accepts : W → M → Bool
+accepts wa ping = true
+accepts wa (job n) = false
+accepts wb ping = false
+accepts wb (job n) = true
+
+abbrev pub watches : W → List W
+watches wa = [ wb ]
+watches wb = []
+
+-- State and outputs are numbers; failure codes too.
+abbrev pub spec : Spec
+spec = record {
+  Worker = W;
+  Sup = Unit {0};
+  Msg = M;
+  Out = ℕ;
+  St = ℕ;
+  Code = ℕ;
+  Rid = Unit {0};
+  dec_worker = dec_w;
+  dec_sup = dec_unit;
+  dec_rid = dec_unit;
+  workers = [ wa, wb ];
+  sups = [ tt ];
+  root = tt;
+  parent = λ w. tt;
+  ancestors = λ s. [];
+  worker_mode = λ w. permanent;
+  sup_mode = λ s. permanent;
+  cap = λ w. 2;
+  watches = watches;
+  max_restarts = λ s. 1;
+  window = λ s. 5;
+  accepts = accepts;
+  rid = tt;
+  k_out = 2;
+  gen_max = 3;
+  seq_max = 8;
+  time_max = 20;
+}
+
+-- The initial state: both workers are due, in declaration order.
+init-queue : (init spec).queue ≡ [ wa, wb ]
+unfolding init
+init-queue = refl
+
+-- ── A run ───────────────────────────────────────────────────────────────────
+-- Both workers start. `wb` takes a job, emits, sends to `wa`, and fails: it is
+-- restarted, and `wa` is told. Later `wb` fails again inside the window; the
+-- budget is one restart, so the root gives up and the runtime stops.
+
+pub scenario : List (Input spec)
+scenario = [
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_host (inject_in tt wb (job 7) refl),
+  of_step tick_begin_in,
+  of_step (ctx_emit_in 7),
+  of_step (ctx_send_in (to_addr tt wa) ping refl),
+  of_step (tick_end_in (fail 9)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (next 1)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (next 2)),
+  of_host (advance_in 3),
+  of_host (inject_in tt wb (job 8) refl),
+  of_step tick_begin_in,
+  of_step (tick_end_in (fail 4)),
+  of_host drain_in,
+  of_host shutdown_in
+]
+
+pub scenario-end : Acc spec
+scenario-end = run spec front scenario (fresh spec (init spec))
+
+-- For `antt nf src/Uar/Example.antt NAME`.
+scenario-log : List (Obs W (Unit {0}) ℕ)
+unfolding model scenario scenario-end
+scenario-log = scenario-end.log
+
+scenario-phase : Phase
+unfolding model scenario scenario-end
+scenario-phase = scenario-end.st.phase
+
+scenario-drained : List ℕ
+unfolding model scenario scenario-end
+scenario-drained = scenario-end.st.drained
+
+-- What the run shows, each line against docs/semantics.md:
+--   the message to `wa` (number 1) is handed over before the Down (number 2);
+--   the Down names the generation that ended and its reason;
+--   the second failure, inside the window, makes the root give up;
+--   the subtree is ended before the runtime stops.
+scenario-log-is : scenario-end.log ≡ [
+    step_began wa 0 of_init,
+    step_ended wa 0 ended_init_ok,
+    step_began wb 0 of_init,
+    step_ended wb 0 ended_init_ok,
+    step_began wb 0 (of_msg 0),
+    step_ended wb 0 (ended_fail 9),
+    exited wb 0 (failed 9),
+    decided tt (a_worker wb) restart,
+    restarted wb 1,
+    step_began wa 0 (of_msg 1),
+    step_ended wa 0 ended_next,
+    step_began wb 1 of_init,
+    step_ended wb 1 ended_init_ok,
+    step_began wa 0 (of_down 2 wb 0 (failed 9)),
+    step_ended wa 0 ended_next,
+    step_began wb 1 (of_msg 3),
+    step_ended wb 1 (ended_fail 4),
+    exited wb 1 (failed 4),
+    decided tt (a_worker wb) escalate,
+    exited wa 0 shutdown,
+    sup_exited tt,
+    runtime_stopped root_restart_limit
+  ]
+unfolding model scenario scenario-end
+scenario-log-is = refl
+
+-- The first stop reason is kept: the later shutdown does not replace it.
+scenario-phase-is : scenario-end.st.phase ≡ stopped root_restart_limit
+unfolding model scenario scenario-end
+scenario-phase-is = refl
+
+-- The accepted output is still handed out after the runtime has stopped.
+scenario-drained-is : scenario-end.st.drained ≡ [ 7 ]
+unfolding model scenario scenario-end
+scenario-drained-is = refl
+
+scenario-outbox-is : scenario-end.st.outbox ≡ []
+unfolding model scenario scenario-end
+scenario-outbox-is = refl
+
+-- ── A second run: two exits of one target, one Down ─────────────────────────
+-- The scheduler is a parameter of the transition function. This one takes `wb`
+-- whenever it is due, so `wb` fails twice before `wa` runs at all.
+
+pub prefer_wb : List W → Option W
+prefer_wb q = cond (pos (count dec_w wb q)) (some wb) (front q)
+
+pub coalesce : List (Input spec)
+coalesce = [
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 1)),
+  of_host (advance_in 5),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 2)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0))
+]
+
+pub coalesce-end : Acc spec
+coalesce-end = run spec prefer_wb coalesce (fresh spec (init spec))
+
+-- The second failure is outside the window of the first, so both are answered
+-- by a restart.
+coalesce-log-is : coalesce-end.log ≡ [
+    step_began wb 0 of_init,
+    step_ended wb 0 (ended_init_err 1),
+    exited wb 0 (failed 1),
+    decided tt (a_worker wb) restart,
+    restarted wb 1,
+    step_began wb 1 of_init,
+    step_ended wb 1 (ended_init_err 2),
+    exited wb 1 (failed 2),
+    decided tt (a_worker wb) restart,
+    restarted wb 2,
+    step_began wb 2 of_init,
+    step_ended wb 2 ended_init_ok,
+    step_began wa 0 of_init,
+    step_ended wa 0 ended_init_ok
+  ]
+unfolding model prefer_wb coalesce coalesce-end
+coalesce-log-is = refl
+
+-- `wa` gets one Down for the two exits. It carries the generation and the
+-- reason of the last exit (S-6) ...
+coalesce-down :
+    (step spec prefer_wb tick_begin_in coalesce-end.st).out ≡ start_step wa 0 (down wb 1 (failed 2))
+unfolding model prefer_wb coalesce coalesce-end
+coalesce-down = refl
+
+-- ... and the sequence number of the first (section 4.4).
+coalesce-down-obs :
+    (step spec prefer_wb tick_begin_in coalesce-end.st).obs
+    ≡ [ step_began wa 0 (of_down 0 wb 1 (failed 2)) ]
+unfolding model prefer_wb coalesce coalesce-end
+coalesce-down-obs = refl

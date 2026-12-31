@@ -1,0 +1,145 @@
+-- Inputs and outputs (docs/semantics.md, section 3).
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Nat use ℕ
+from std.Path use ◌≡◌
+from uar.Uar.Types use Decision, Reason, Spec, Stage, StopReason, created, initializing, ready, running
+
+-- ── Addresses (section 1.4) ─────────────────────────────────────────────────
+
+pub data Dest (Rid Worker : Type 0) : Type 0 where
+  to_addr : Rid → Worker → Dest Rid Worker
+  to_pid : Rid → Worker → ℕ → Dest Rid Worker
+
+abbrev pub dest_rid : {Rid Worker : Type 0} → Dest Rid Worker → Rid
+dest_rid (to_addr r w) = r
+dest_rid (to_pid r w g) = r
+
+abbrev pub dest_worker : {Rid Worker : Type 0} → Dest Rid Worker → Worker
+dest_worker (to_addr r w) = w
+dest_worker (to_pid r w g) = w
+
+-- ── Section 3.1: inputs ─────────────────────────────────────────────────────
+
+pub data StepResult (St Code : Type 0) : Type 0 where
+  init_ok : St → StepResult St Code
+  init_err : Code → StepResult St Code
+  next : St → StepResult St Code
+  stop_self : StepResult St Code
+  fail : Code → StepResult St Code
+
+-- A send is an input only with a proof that the target accepts the message.
+pub data StepInput (S : Spec) : Type 0 where
+  tick_begin_in : StepInput S
+  ctx_send_in : (d : Dest S.Rid S.Worker) (m : S.Msg) → S.accepts (dest_worker d) m ≡ true → StepInput S
+  ctx_emit_in : S.Out → StepInput S
+  tick_end_in : StepResult S.St S.Code → StepInput S
+
+pub data HostInput (S : Spec) : Type 0 where
+  advance_in : ℕ → HostInput S
+  inject_in : (r : S.Rid) (w : S.Worker) (m : S.Msg) → S.accepts w m ≡ true → HostInput S
+  drain_in : HostInput S
+  shutdown_in : HostInput S
+
+pub data Input (S : Spec) : Type 0 where
+  of_step : StepInput S → Input S
+  of_host : HostInput S → Input S
+
+-- ── Section 3.2: outputs ────────────────────────────────────────────────────
+
+pub data Event (Worker Msg Code : Type 0) : Type 0 where
+  message : Msg → Event Worker Msg Code
+  down : Worker → ℕ → Reason Code → Event Worker Msg Code
+
+pub data SendResult (Msg : Type 0) : Type 0 where
+  accepted : SendResult Msg
+  full : Msg → SendResult Msg
+  not_running : Msg → SendResult Msg
+  gone : Msg → SendResult Msg
+  wrong_runtime : Msg → SendResult Msg
+  send_stopped : Msg → SendResult Msg
+
+pub data EmitResult (Out : Type 0) : Type 0 where
+  emit_accepted : EmitResult Out
+  emit_full : Out → EmitResult Out
+
+-- start_init (w, g) stands for StartInit(w, Pid(rid, w, g)). `invalid` answers
+-- an input that is not well formed (section 3.3).
+pub data Internal (Worker Msg Out St Code : Type 0) : Type 0 where
+  start_init : Worker → ℕ → Internal Worker Msg Out St Code
+  start_step : Worker → St → Event Worker Msg Code → Internal Worker Msg Out St Code
+  no_step : Internal Worker Msg Out St Code
+  send_result : SendResult Msg → Internal Worker Msg Out St Code
+  emit_result : EmitResult Out → Internal Worker Msg Out St Code
+  done : Internal Worker Msg Out St Code
+  invalid : Internal Worker Msg Out St Code
+
+pub data Kind (Worker Code : Type 0) : Type 0 where
+  of_init : Kind Worker Code
+  of_msg : ℕ → Kind Worker Code
+  of_down : ℕ → Worker → ℕ → Reason Code → Kind Worker Code
+
+pub data Outcome (Code : Type 0) : Type 0 where
+  ended_init_ok : Outcome Code
+  ended_init_err : Code → Outcome Code
+  ended_next : Outcome Code
+  ended_stop : Outcome Code
+  ended_fail : Code → Outcome Code
+
+unfoldable pub outcome : {St Code : Type 0} → StepResult St Code → Outcome Code
+outcome (init_ok st) = ended_init_ok
+outcome (init_err c) = ended_init_err c
+outcome (next st) = ended_next
+outcome stop_self = ended_stop
+outcome (fail c) = ended_fail c
+
+pub data Node (Worker Sup : Type 0) : Type 0 where
+  a_worker : Worker → Node Worker Sup
+  a_sup : Sup → Node Worker Sup
+
+pub data Obs (Worker Sup Code : Type 0) : Type 0 where
+  step_began : Worker → ℕ → Kind Worker Code → Obs Worker Sup Code
+  step_ended : Worker → ℕ → Outcome Code → Obs Worker Sup Code
+  exited : Worker → ℕ → Reason Code → Obs Worker Sup Code
+  decided : Sup → Node Worker Sup → Decision → Obs Worker Sup Code
+  sup_exited : Sup → Obs Worker Sup Code
+  restarted : Worker → ℕ → Obs Worker Sup Code
+  sup_restarted : Sup → Obs Worker Sup Code
+  runtime_stopped : StopReason → Obs Worker Sup Code
+
+pub data HostOut (Msg Out : Type 0) : Type 0 where
+  adv_ok : HostOut Msg Out
+  adv_stopped : StopReason → HostOut Msg Out
+  injected : SendResult Msg → HostOut Msg Out
+  drained_out : List Out → HostOut Msg Out
+  shut_down : StopReason → HostOut Msg Out
+  host_invalid : HostOut Msg Out
+
+-- ── Which result ends which kind of run (section 5.3) ───────────────────────
+
+unfoldable pub is_init_result : {St Code : Type 0} → StepResult St Code → Bool
+is_init_result (init_ok st) = true
+is_init_result (init_err c) = true
+is_init_result (next st) = false
+is_init_result stop_self = false
+is_init_result (fail c) = false
+
+unfoldable pub is_step_result : {St Code : Type 0} → StepResult St Code → Bool
+is_step_result (init_ok st) = false
+is_step_result (init_err c) = false
+is_step_result (next st) = true
+is_step_result stop_self = true
+is_step_result (fail c) = true
+
+unfoldable pub fits : {St Code : Type 0} → Stage St → StepResult St Code → Bool
+fits created r = false
+fits initializing r = is_init_result r
+fits (ready st) r = false
+fits running r = is_step_result r
+
+-- While stopping, only a step can be running (I-7).
+unfoldable pub fits_step : {St Code : Type 0} → Stage St → StepResult St Code → Bool
+fits_step created r = false
+fits_step initializing r = false
+fits_step (ready st) r = false
+fits_step running r = is_step_result r

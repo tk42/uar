@@ -11,6 +11,16 @@ on the Rattle implementation.
     src/Spike.antt       Phase 0 spike: a reduced Core Semantics (two workers,
                          mailboxes, round robin), one invariant, bounded wait,
                          and an evaluation on a concrete input
+    src/Uar.antt         the model of docs/semantics.md; its modules:
+    src/Uar/Types.antt     static parameters, the policy function, the state
+    src/Uar/Io.antt        inputs, outputs, observations
+    src/Uar/Queue.antt     the run queue, with its lemmas
+    src/Uar/Update.antt    a function changed at one argument
+    src/Uar/Step.antt      the procedures and the transition function
+    src/Uar/Model.antt     `unfolding model`: all that the model computes with
+    src/Uar/Example.antt   a small tree, and runs of the model on it
+
+`docs/phase1.md` records what is modelled, what is proved, and what is not.
 
 ## Checking
 
@@ -31,6 +41,7 @@ Exit status 0 means every declaration was accepted with no holes.
 The `antt` workflow runs this on every push that touches `proofs/` and
 records the environment (kernel, CPU, toolchain) in the run summary. It also
 re-checks the main results with the slow kernel, prints the events that the
-model computes for a concrete input (`antt nf src/Spike.antt demo-events`),
-and runs the mutation tests in `tests/negative/antt/mutants.sh`: copies of
-this directory with the model broken, each of which must be refused.
+models compute for concrete inputs (`antt nf src/Uar/Example.antt
+scenario-log`), and runs the mutation tests in
+`tests/negative/antt/mutants.sh`: copies of this directory with a model
+broken, each of which must be refused.

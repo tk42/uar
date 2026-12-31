@@ -101,7 +101,11 @@ jobs:
             uar.Spike.reachable-inv \
             uar.Spike.bw1 \
             uar.Spike.bw1-runs \
-            uar.Spike.demo-log
+            uar.Spike.demo-log \
+            uar.Uar.Queue.count-enqueue-new \
+            uar.Uar.Queue.count-remove-other \
+            uar.Uar.Example.scenario-log-is \
+            uar.Uar.Example.coalesce-down
           do
             rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
@@ -119,6 +123,10 @@ jobs:
           ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
         run: |
           ../../rattle/antt/target/release/antt nf src/Spike.antt demo-events
+          for name in scenario-log scenario-phase scenario-drained; do
+            echo "== $name"
+            ../../rattle/antt/target/release/antt nf src/Uar/Example.antt "$name"
+          done
 
       # Exit status 1 means "refused". 0 would mean a false statement was
       # accepted; 2 or 3 would mean the test itself is broken.

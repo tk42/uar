@@ -1,0 +1,198 @@
+-- Static parameters and the state (docs/semantics.md, sections 1 and 2).
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], length, ◌∷◌
+from std.Nat use suc, zero, ℕ, ◌-◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ── Section 1.5: exit reasons and the policy function ───────────────────────
+
+pub data Mode : Type 0 where
+  permanent transient temporary : Mode
+
+pub data Reason (Code : Type 0) : Type 0 where
+  normal : Reason Code
+  failed : Code → Reason Code
+  shutdown : Reason Code
+  restart_limit : Reason Code
+  resource_exceeded : Reason Code
+
+pub data Class : Type 0 where
+  ends_normal ends_abnormal ends_planned : Class
+
+unfoldable pub classify : {Code : Type 0} → Reason Code → Class
+classify normal = ends_normal
+classify (failed c) = ends_abnormal
+classify shutdown = ends_planned
+classify restart_limit = ends_abnormal
+classify resource_exceeded = ends_abnormal
+
+unfoldable pub wants : Mode → Class → Bool
+wants permanent ends_normal = true
+wants permanent ends_abnormal = true
+wants permanent ends_planned = false
+wants transient ends_normal = false
+wants transient ends_abnormal = true
+wants transient ends_planned = false
+wants temporary c = false
+
+pub data Decision : Type 0 where
+  stop restart escalate : Decision
+
+unfoldable pub ltb : ℕ → ℕ → Bool
+ltb n zero = false
+ltb zero (suc m) = true
+ltb (suc n) (suc m) = ltb n m
+
+-- The attempts of `history` that lie in the window: now − t < win.
+unfoldable pub recent : ℕ → ℕ → List ℕ → List ℕ
+recent now win [] = []
+recent now win (t ∷ h) = cond (ltb (now - t) win) (t ∷ recent now win h) (recent now win h)
+
+-- policy(mode, class, history, now, R, W)
+unfoldable pub policy : Mode → Class → List ℕ → ℕ → ℕ → ℕ → Decision
+policy mode c h now r win =
+    cond (wants mode c) (cond (ltb (length (recent now win h)) r) restart escalate) stop
+
+-- ── Sections 1.1 to 1.3: the supervision tree and the configuration ─────────
+
+pub record Spec : Type 1 where
+  pub Worker : Type 0
+  pub Sup : Type 0
+  pub Msg : Type 0
+  pub Out : Type 0
+  pub St : Type 0
+  pub Code : Type 0
+  pub Rid : Type 0
+  pub dec_worker : (x y : Worker) → Dec (x ≡ y)
+  pub dec_sup : (x y : Sup) → Dec (x ≡ y)
+  pub dec_rid : (x y : Rid) → Dec (x ≡ y)
+  -- every worker once, in declaration order
+  pub workers : List Worker
+  pub sups : List Sup
+  pub root : Sup
+  pub parent : Worker → Sup
+  -- the supervisors above a supervisor: its parent first, the root last
+  pub ancestors : Sup → List Sup
+  pub worker_mode : Worker → Mode
+  pub sup_mode : Sup → Mode
+  pub cap : Worker → ℕ
+  pub watches : Worker → List Worker
+  pub max_restarts : Sup → ℕ
+  pub window : Sup → ℕ
+  pub accepts : Worker → Msg → Bool
+  pub rid : Rid
+  pub k_out : ℕ
+  pub gen_max : ℕ
+  pub seq_max : ℕ
+  pub time_max : ℕ
+
+-- ── Section 2: the state ────────────────────────────────────────────────────
+
+pub data StopReason : Type 0 where
+  host_shutdown root_restart_limit counter_exhausted : StopReason
+
+pub data Phase : Type 0 where
+  active : Phase
+  stopping : StopReason → Phase
+  stopped : StopReason → Phase
+
+pub data Stage (St : Type 0) : Type 0 where
+  created : Stage St
+  initializing : Stage St
+  ready : St → Stage St
+  running : Stage St
+
+-- pending (seq, generation of the target, its exit reason)
+pub data Slot (Code : Type 0) : Type 0 where
+  empty : Slot Code
+  pending : ℕ → ℕ → Reason Code → Slot Code
+
+-- live (stage, mailbox, slots). The slot of a worker that is not watched
+-- stays empty.
+pub data Life (Worker Msg St Code : Type 0) : Type 0 where
+  no_gen : Life Worker Msg St Code
+  live : Stage St → List (ℕ × Msg) → (Worker → Slot Code) → Life Worker Msg St Code
+
+pub record WState (Worker Msg St Code : Type 0) : Type 0 where
+  pub gen : ℕ
+  pub life : Life Worker Msg St Code
+  -- ghost: the exit reason of the generation that ended last
+  pub last_reason : Option (Reason Code)
+
+pub record SState : Type 0 where
+  pub up : Bool
+  pub history : List ℕ
+
+pub record State (S : Spec) : Type 0 where
+  pub phase : Phase
+  pub now : ℕ
+  pub seq : ℕ
+  pub worker : S.Worker → WState S.Worker S.Msg S.St S.Code
+  pub sup : S.Sup → SState
+  pub queue : List S.Worker
+  pub running : Option S.Worker
+  pub outbox : List S.Out
+  -- ghost: the outputs accepted by emit, and those handed out by drain
+  pub emitted : List S.Out
+  pub drained : List S.Out
+
+-- Section 2.2: the initial state.
+unfoldable pub init : (S : Spec) → State S
+init S = record {
+  phase = active;
+  now = zero;
+  seq = zero;
+  worker = λ w. record { gen = zero; life = live created [] (λ x. empty); last_reason = none };
+  sup = λ s. record { up = true; history = [] };
+  queue = S.workers;
+  running = none;
+  outbox = [];
+  emitted = [];
+  drained = [];
+}
+
+-- ── Small tests used by the transitions ─────────────────────────────────────
+
+unfoldable pub eqb : ℕ → ℕ → Bool
+eqb zero zero = true
+eqb zero (suc m) = false
+eqb (suc n) zero = false
+eqb (suc n) (suc m) = eqb n m
+
+unfoldable pub pos : ℕ → Bool
+pos zero = false
+pos (suc n) = true
+
+unfoldable pub is_stopped : Phase → Bool
+is_stopped active = false
+is_stopped (stopping r) = false
+is_stopped (stopped r) = true
+
+unfoldable pub is_live : {Worker Msg St Code : Type 0} → Life Worker Msg St Code → Bool
+is_live no_gen = false
+is_live (live stg mb sl) = true
+
+unfoldable pub is_running_stage : {St : Type 0} → Stage St → Bool
+is_running_stage created = false
+is_running_stage initializing = false
+is_running_stage (ready st) = false
+is_running_stage running = true
+
+unfoldable pub is_running : {Worker Msg St Code : Type 0} → Life Worker Msg St Code → Bool
+is_running no_gen = false
+is_running (live stg mb sl) = is_running_stage stg
+
+unfoldable pub is_none {ℓ} : {A : Type ℓ} → Option A → Bool
+is_none none = true
+is_none (some a) = false
+
+unfoldable pub front {ℓ} : {A : Type ℓ} → List A → Option A
+front [] = none
+front (x ∷ xs) = some x
+
+-- The first, second or third value, by the decision.
+unfoldable pub choose {ℓ} : {A : Type ℓ} → Decision → A → A → A → A
+choose stop x y z = x
+choose restart x y z = y
+choose escalate x y z = z
