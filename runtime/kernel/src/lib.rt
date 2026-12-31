@@ -1,0 +1,292 @@
+//! Actor Kernel.
+//!
+//! 状態の型は、契約からは refine/ の型(`uar_refine.Kernel`)に見える。手続きの契約は、
+//! refine/ の同じ名前の手続き(名前の前に `c_` が付く)に対して述べる。refine/ の手続きは
+//! Phase 1 のモデルの手続きと一致することが証明してある(docs/phase2.md)。
+//!
+//! ここで型を固定している。メッセージ、出力、アクターの状態、失敗の理由のコードは、どれも
+//! `u64` である(契約からは自然数)。ワーカーは `workers` の中の位置で表す。
+
+#![total]
+
+use std::marker::Model;
+
+// ── 型 ──────────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+pub enum StopReason {
+    HostShutdown,
+    RootRestartLimit,
+    CounterExhausted,
+}
+
+impl Model for StopReason {
+    ghost Value = { specs.StopReason };
+    ghost HostShutdown = { specs.host_shutdown };
+    ghost RootRestartLimit = { specs.root_restart_limit };
+    ghost CounterExhausted = { specs.counter_exhausted };
+}
+
+#[derive(Clone, Copy)]
+pub enum Phase {
+    Active,
+    Stopping(StopReason),
+    Stopped(StopReason),
+}
+
+impl Model for Phase {
+    ghost Value = { specs.Phase };
+    ghost Active = { specs.active };
+    ghost Stopping = { λ r. specs.stopping r };
+    ghost Stopped = { λ r. specs.stopped r };
+}
+
+#[derive(Clone, Copy)]
+pub enum Reason {
+    Normal,
+    Failed(u64),
+    Shutdown,
+    RestartLimit,
+    ResourceExceeded,
+}
+
+impl Model for Reason {
+    ghost Value = { specs.Reason ℕ };
+    ghost Normal = { specs.normal };
+    ghost Failed = { λ code. specs.failed code };
+    ghost Shutdown = { specs.shutdown };
+    ghost RestartLimit = { specs.restart_limit };
+    ghost ResourceExceeded = { specs.resource_exceeded };
+}
+
+/// ワーカーの段階。`Ready` はアクターの状態を持つ。
+#[derive(Clone, Copy)]
+pub enum Stage {
+    Created,
+    Initializing,
+    Ready(u64),
+    Running,
+}
+
+impl Model for Stage {
+    ghost Value = { specs.Stage ℕ };
+    ghost Created = { specs.created };
+    ghost Initializing = { specs.initializing };
+    ghost Ready = { λ st. specs.ready st };
+    ghost Running = { specs.running };
+}
+
+/// watch slot。保留中なら (通し番号, 相手の世代, 相手の終了理由)。
+#[derive(Clone, Copy)]
+pub enum Slot {
+    Empty,
+    Pending(u64, u64, Reason),
+}
+
+impl Model for Slot {
+    ghost Value = { specs.CSlot ℕ };
+    ghost Empty = { specs.c_empty };
+    ghost Pending = { λ seq g r. specs.c_pending seq g r };
+}
+
+/// ワーカーの世代の中身。生存していれば、段階、Mailbox(通し番号とメッセージ)、slot の列。
+#[derive(Drop)]
+pub enum Life {
+    NoGen,
+    Live(Stage, Vec<(u64, u64)>, Vec<Slot>),
+}
+
+impl Model for Life {
+    ghost Value = { specs.CLife ℕ ℕ ℕ };
+    ghost NoGen = { specs.c_none };
+    ghost Live = { λ stage mailbox slots. specs.c_live stage mailbox slots };
+}
+
+#[derive(Drop)]
+pub struct Worker {
+    generation: u64,
+    life: Life,
+}
+
+impl Model for Worker {
+    ghost Value = { specs.CWorker ℕ ℕ ℕ };
+    ghost Worker = { λ generation life. record { gen = generation; life = life } };
+}
+
+#[derive(Drop)]
+pub struct Sup {
+    up: bool,
+    history: Vec<u64>,
+}
+
+impl Model for Sup {
+    ghost Value = { specs.CSup };
+    ghost Sup = { λ up history. record { up = up; history = history } };
+}
+
+/// 動いている間に変わらないもの。`caps` はワーカーごとの Mailbox の容量。
+#[derive(Drop)]
+pub struct Config {
+    rid: u64,
+    caps: Vec<usize>,
+    seq_max: u64,
+    time_max: u64,
+}
+
+impl Model for Config {
+    ghost Value = { specs.Config };
+    ghost Config = {
+        λ rid caps seq_max time_max. record { rid = rid; caps = caps; seq_max = seq_max; time_max = time_max }
+    };
+}
+
+/// 宛先。`Addr(runtime, ワーカー)` と `Pid(runtime, ワーカー, 世代)`。
+#[derive(Clone, Copy)]
+pub enum Dest {
+    Addr(u64, usize),
+    Pid(u64, usize, u64),
+}
+
+impl Model for Dest {
+    ghost Value = { specs.CDest };
+    ghost Addr = { λ r w. specs.c_addr r w };
+    ghost Pid = { λ r w g. specs.c_pid r w g };
+}
+
+/// 送信の結果。メッセージを受理しなかった場合は、それを返す。
+#[derive(Drop)]
+pub enum SendResult {
+    Accepted,
+    Full(u64),
+    NotRunning(u64),
+    Gone(u64),
+    WrongRuntime(u64),
+    Stopped(u64),
+}
+
+impl Model for SendResult {
+    ghost Value = { specs.SendResult ℕ };
+    ghost Accepted = { specs.accepted };
+    ghost Full = { λ m. specs.full m };
+    ghost NotRunning = { λ m. specs.not_running m };
+    ghost Gone = { λ m. specs.gone m };
+    ghost WrongRuntime = { λ m. specs.wrong_runtime m };
+    ghost Stopped = { λ m. specs.send_stopped m };
+}
+
+#[derive(Drop)]
+pub struct Kernel {
+    phase: Phase,
+    now: u64,
+    seq: u64,
+    workers: Vec<Worker>,
+    sups: Vec<Sup>,
+    queue: Vec<usize>,
+    running: Option<usize>,
+    outbox: Vec<u64>,
+}
+
+impl Model for Kernel {
+    ghost Value = { specs.CState ℕ ℕ ℕ ℕ };
+    ghost Kernel = {
+        λ phase now seq workers sups queue running outbox.
+            record {
+                phase = phase; now = now; seq = seq; workers = workers; sups = sups; queue = queue;
+                running = running; outbox = outbox
+            }
+    };
+}
+
+// ── 宛先 ────────────────────────────────────────────────────────────────────
+
+impl Dest {
+    fn rid(self) -> u64
+        ensures { result ≡ specs.c_dest_rid self }
+    {
+        match self {
+            Dest::Addr(r, _) => r,
+            Dest::Pid(r, _, _) => r,
+        }
+    }
+
+    fn worker(self) -> usize
+        ensures { result ≡ specs.c_dest_worker self }
+    {
+        match self {
+            Dest::Addr(_, w) => w,
+            Dest::Pid(_, w, _) => w,
+        }
+    }
+}
+
+// ── 4.2 deliver ─────────────────────────────────────────────────────────────
+
+impl Kernel {
+    /// メッセージ `m` を宛先 `d` へ配送する(Core Semantics §4.2)。
+    ///
+    /// 通し番号が上限に達していないことを呼ぶ側が示す。モデルではこれは不変条件である。
+    pub fn deliver(&mut self, cfg: &Config, d: Dest, m: u64) -> SendResult
+        requires { self.old.seq ≤ cfg.now.seq_max }
+        ensures { (self.new, result) ≡ specs.c_deliver cfg.now d m self.old }
+    {
+        if d.rid() != cfg.rid {
+            return SendResult::WrongRuntime(m);
+        }
+        match self.phase {
+            Phase::Active => {}
+            Phase::Stopping(_) => return SendResult::Stopped(m),
+            Phase::Stopped(_) => return SendResult::Stopped(m),
+        }
+        let w = d.worker();
+        let (g, stage, len) = match self.workers.get(w) {
+            None => return miss(d, m),
+            Some(worker) => match &worker.life {
+                Life::NoGen => return miss(d, m),
+                Life::Live(stage, mailbox, _) => (worker.generation, *stage, mailbox.len()),
+            },
+        };
+        let fits = match d {
+            Dest::Addr(_, _) => true,
+            Dest::Pid(_, _, wanted) => wanted == g,
+        };
+        if !fits {
+            return miss(d, m);
+        }
+        let cap = match cfg.caps.get(w) {
+            None => 0,
+            Some(cap) => *cap,
+        };
+        if !(len < cap) {
+            return SendResult::Full(m);
+        }
+        if self.seq == cfg.seq_max {
+            self.phase = Phase::Stopping(StopReason::CounterExhausted);
+            return SendResult::Stopped(m);
+        }
+        let seq = self.seq;
+        match self.workers.get_mut(w) {
+            None => unreachable!(),
+            Some(worker) => match &mut worker.life {
+                Life::NoGen => unreachable!(),
+                Life::Live(_, mailbox, _) => mailbox.push((seq, m)),
+            },
+        }
+        self.seq = seq + 1;
+        if let Stage::Ready(_) = stage {
+            if !self.queue.contains(&w) {
+                self.queue.push(w);
+            }
+        }
+        SendResult::Accepted
+    }
+}
+
+/// 生存していない宛先。`Addr` なら NotRunning、`Pid` なら Gone。
+fn miss(d: Dest, m: u64) -> SendResult
+    ensures { result ≡ specs.c_miss d m }
+{
+    match d {
+        Dest::Addr(_, _) => SendResult::NotRunning(m),
+        Dest::Pid(_, _, _) => SendResult::Gone(m),
+    }
+}

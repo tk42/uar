@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)について、その層とモデルの一致を証明した。Rattle のコードはまだ書いていない。
+**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)について、その層とモデルの一致を証明した。Rattle の側では deliver を書き、その契約を `refine/` の `c_deliver` に対して述べて、VM でビルドと証明が通った(§2.1)。
 
 ## 1. 決めたこと
 
@@ -22,10 +22,10 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 | --- | --- | --- | --- | --- |
 | モデル | `proofs/` | 単項 | 抽象的な型 `S.Worker` の値。状態は関数 `S.Worker → …` | GitHub Actions |
 | ネイティブな数の上の Kernel | `refine/` | ネイティブ | 列の中の位置。状態は列 | GitHub Actions |
-| 実装 | Rattle(未着手) | `u64`、`usize` | 配列の添字 | VM |
+| 実装 | Rattle(`runtime/kernel`。deliver だけ) | `u64`、`usize` | `Vec` の添字 | VM |
 
 - Kernel の関数は、モデルの手続きを、同じ場合分けのまま書き直したものである。名前はモデルの名前に `c_` を付けた。
-- Rattle の契約は、この層の関数に対して述べる予定である。この層は Rattle の契約が見る型(ネイティブな数、列、`Option`、`Bool`)だけで書いてあるので、契約の証明は既定のタクティクに任せやすいと見込んでいる。**これは見込みであり、まだ確かめていない**(§3)。
+- Rattle の契約は、この層の関数に対して述べる。この層は Rattle の契約が見る型(ネイティブな数、列、`Option`、`Bool`)だけで書いてある。deliver では、層の定義の式を補題にしてタクティクの規則に加えると、契約の証明は既定のタクティクが解いた(§2.1)。
 - モデルとの一致は、この層とモデルの間で証明する。Rattle に依存しないので、GitHub Actions で検査できる。VM を使うのは Rattle の側だけになる。
 
 `refine/` は2つ目の AnTT のプロジェクトで、モデルと、上流のネイティブな数のライブラリを取り込み、`nat` 拡張を有効にする。`proofs/` は拡張なしのままで、遅いカーネルでの再検査も変わらない。
@@ -110,9 +110,42 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 
 **遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees` を遅いカーネルで再検査した。9つとも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。
 
+### 2.1 Rattle の側: deliver
+
+`runtime/kernel/`(Rattle のクレート `uar_kernel`)に deliver を書いた。VM `rattle-build` の上流のワークスペースでビルドし、契約の証明まで通った(`Checking the theorem`、`Checking the typing`)。
+
+**`refine/` を Rattle の論理に取り込む。** モデル(`proofs/src`)と `refine/src` を、それぞれ AnTT のライブラリ(`runtime/logic/model`、`runtime/logic/refine`)にし、`rattle_logic` で論理に加えた(`runtime/logic/BUILD.bazel`)。`refine/` の `nat` 拡張はそのまま受け入れられた。上流の論理のライブラリも同じ拡張を使っている。Bazel の側のプロジェクトファイルは、mount の相対パスだけが `refine/antt-project.json` と違う。`src/` は `spike/rattle/vm.sh sync` が写す。`main` の `312d4ff` の `refine/`(`Ops.antt`、`Host.antt` を含む)で論理を作り直しても通った。
+
+**状態の型。** Rattle の構造体と enum に `impl Model` を付け、契約からは `refine/` の型に見えるようにした。`Kernel` は `CState ℕ ℕ ℕ ℕ`、`Worker` は `CWorker`、`Life` は `CLife`、`Slot` は `CSlot`、`Config` は `Config`、`Dest` は `CDest` である。`Phase`、`Stage`、`Reason`、`StopReason` はモデルの型(`uar.Uar.Types`)に、`SendResult` は `uar.Uar.Io` の型に見える。メッセージ、出力、アクターの状態、失敗の理由のコードは、どれも `u64` に固定した。`Vec<T>` は列に見え、`Vec` の要素の書き換えは `native.List.set` で述べられる(上流の `LendsAt`)。これは `refine/` が使う `set` と同じである。
+
+**契約。**
+
+    pub fn deliver(&mut self, cfg: &Config, d: Dest, m: u64) -> SendResult
+        requires { self.old.seq ≤ cfg.now.seq_max }
+        ensures { (self.new, result) ≡ specs.c_deliver cfg.now d m self.old }
+
+`requires` は、通し番号に 1 を足すときに桁があふれないために要る。モデルでは不変条件だが、`Config` を `Kernel` の外に置いたので、構造体の不変条件にできない。外すと、ゴール `overflow_add-seq` が残って拒否される。
+
+**証明。** `refine/` の手続きは `unfoldable` で、既定のタクティクには中身が見えない。最初のビルドでは、deliver の9つの分岐の `returns` がすべて残った。`refine/` は変えずに、`runtime/kernel/proofs/` に次の補題を書き、`proofs/Lib.antt` でタクティクの規則(`ruleset default_tactic`)に加えた。分岐ごとの答えは書いていない。
+
+- 定義の式(18個)。`c_deliver`、`c_deliver_phase`(フェーズごと)、`c_deliver_life`(生存の有無ごと)、`c_deliver_live`、`c_miss`、`c_gen_ok`、`c_wake`(段階ごと)、`c_enqueue`、`c_has`。どれも `unfolding` と `refl` の1行である。
+- 列の補題(5個)。Rattle の `get` が述べる `get_elem?` と `refine/` が読む `get_or` をつなぐもの(`get_or-at`。範囲の外は上流の `get_or-eq_default`)と、`Vec::contains` が述べる `HasAny` と `c_has` をつなぐもの(`has-true`、`has-false` と、その2つが使う `any-has`、`has-any`)。帰納法で、合わせて約30行である。
+
+`proofs/` は補題23個、合わせて約145行(注釈と空行を除く)である。大半は式の補題の型で、証明の本体は、帰納法の5個を除けば1行ずつである。実装(`src/lib.rt`)は約260行で、大半は型と `impl Model` である。
+
+**否定的な確認。** 実装、契約から見た値、規則を1か所ずつ誤らせた15通りを、すべて拒否した(`runtime/negative/mutants.sh`、`refused 15, accepted 0`、7分3秒)。どれも、誤らせた分岐のゴールで拒否されている。
+
+- deliver(12通り): 別の runtime 宛てを配送する、Stopping のまま受理する、Pid の世代を見ない、容量を1つ多く見る、通し番号が上限でも停止しない、メッセージに次の番号を付ける、隣の位置に書く、通し番号を進めない、created のワーカーをキューに入れる、キューに二重に入れる、Addr 宛てに Gone を返す、`requires` を外す。
+- 契約から見た値(2通り): `Stopped` を `full` と見る、`Pid` の位置と世代を入れ替えて見る。
+- 規則(1通り): `has-true` と `has-false` を規則から外す。
+
+**ビルドの時間**(2 vCPU)。AnTT 本体と Rattle のツールチェーンは Phase 0 でビルド済みである。`refine/` を変えた後のビルド(論理の検査を含む)は約39秒、クレートだけを変えた後は 15〜35 秒だった。
+
+**ほかの手続きへの見通し。** 定義の式を規則に加える方法は、そのまま使える。endGeneration は、式の補題に加えて、`c_remove`(キューから取り除く)と Rattle の側の取り除き方をつなぐ補題が要る。halt はワーカーの列と Supervisor の列を回るので、Rattle の側にループが入る。ループには不変条件と測度を `proofs/Invariants.antt` に手で書く(上流の文書)。その不変条件は「位置 k より上のワーカーは終了させた」を `c_end_down` で述べる形になる見込みで、deliver より手で書く量が多い。どちらも観測イベントの列(`CAcc` の `log`)を持つので、`CObs` を表す Rattle の enum も要る。これは見込みであり、まだ書いていない。
+
 ## 3. まだ確かめていないこと
 
-- **Rattle の側。** Rattle のコードは書いていない。次のことは未確認である。`refine/` を Rattle の論理にライブラリとして取り込めるか(`nat` 拡張を使うライブラリである)。Rattle の構造体の契約上の値を `CState` にできるか。Kernel の関数に対して述べた契約を既定のタクティクが解くか。Kernel の関数は `unfoldable` で書いてあり、既定のタクティクからは中身が見えない。`abbrev` にする必要があるかもしれない。
+- **Rattle の側。** 書いたのは deliver だけである(§2.1)。endGeneration、halt、ホスト操作は Rattle の側にまだ無い。ループを持つ手続きの証明、`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
 - **ほかの手続き。** 証明したのは deliver、endGeneration、halt と、tick を除くホスト操作である。notify、startWorker、startSubtree、decide、terminate、TickBegin、TickEnd と、それを使う tick は、Kernel の側の定義もまだ無い。
 - **watch slot の対応。** ここまでの手続きは slot に触れない。slot の列がモデルの slot をどう表すかは、`Frame` の引数(`Slots`)にしてあり、まだ定義していない。notify を書くときに決める。
 - **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
@@ -120,6 +153,6 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 
 ## 4. 次の作業
 
-1. Rattle の側で、同じ deliver を1つ書く。構造体の契約上の値を `CState` にし、`c_deliver` に対して契約を述べ、VM でビルドする。§3 の最初の項目がここで分かる。
+1. Rattle の側で deliver を書いた(§2.1)。次は、ループを持つ halt と、それを使うホスト操作を Rattle の側に書く。
 2. Kernel の残りの手続きを書き、それぞれの一致を証明する。ホスト操作のうち tick を除く4つは済んだ。次は TickBegin と TickEnd で、そのために notify、startWorker、decide、terminate が要る。
 3. 設定から `Spec` と `Frame` を作る。

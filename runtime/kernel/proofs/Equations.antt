@@ -1,0 +1,164 @@
+-- refine/ の手続きの定義の式。
+--
+-- refine/ の手続きは `unfoldable` で、既定のタクティクには中身が見えない(上流の
+-- compiler/proving/derivation/README.md の「Answers」)。定義の式を1つずつ補題にし、
+-- `Lib.antt` でタクティクの規則に加える。どの補題も `unfolding` と `refl` だけで書ける。
+from RattleGenerated.Prelude use ThisTarget
+mod Equations ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from Rattle.core.specs.Sequences.Search use HasAny
+from uar.Uar.Cases use cond_holds, either, never
+from uar.Uar.Io use SendResult, accepted, full, gone, not_running, send_stopped, wrong_runtime
+from uar.Uar.Types use
+    Phase, Stage, StopReason, active, counter_exhausted, created, initializing, ready, running,
+    stopped, stopping
+from uar_refine.Kernel use
+    CDest, CLife, CSlot, CState, Config, c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live,
+    c_deliver_phase, c_dest_rid, c_dest_worker, c_enqueue, c_gen_ok, c_has, c_live, c_miss, c_none,
+    c_pid, c_wake
+
+-- 列の要素。Rattle の `get` が与えるのは `get_elem?` で、refine/ が読むのは `get_or` である。
+pub get_or-at : {A : Type 0} (l : List A) (n : ℕ) (x d : A) → get_elem? l n ≡ some x → get_or l n d ≡ x
+get_or-at [] n x d h = absurd grind
+get_or-at (y ∷ ys) zero x d h = grind
+get_or-at (y ∷ ys) (suc n) x d h = get_or-at ys n x d h
+
+-- `c_has` と、Rattle の `contains` が述べる `HasAny`。
+pub any-has : (w : ℕ) (q : List ℕ) (i x : ℕ) → get_elem? q i ≡ some x → eqb x w ≡ true → c_has w q ≡ true
+unfolding c_has
+any-has w [] i x h e = absurd grind
+any-has w (y ∷ ys) zero x h e = grind
+any-has w (y ∷ ys) (suc j) x h e =
+    cond_holds (λ (v : Bool). v ≡ true) (eqb w y) refl (any-has w ys j x h e)
+
+pub has-any : (w : ℕ) (q : List ℕ) → c_has w q ≡ true → HasAny (λ x. eqb x w) q
+unfolding c_has
+has-any w [] t = never t
+has-any w (y ∷ ys) t =
+    either (eqb w y)
+      (λ yes. (zero, y, refl, grind))
+      (λ no.
+        let rest : c_has w ys ≡ true = grind in
+        let r = has-any w ys rest in
+        (suc r.0, r.1, r.2, r.3))
+
+pub has-true : (w : ℕ) (q : List ℕ) → HasAny (λ x. eqb x w) q → c_has w q ≡ true
+has-true w q h = any-has w q h.0 h.1 h.2 h.3
+
+pub has-false : (w : ℕ) (q : List ℕ) → (HasAny (λ x. eqb x w) q → ⊥) → c_has w q ≡ false
+has-false w q n = either (c_has w q) (λ t. absurd (n (has-any w q t))) (λ f. f)
+
+-- 4.1 enqueue
+pub has-nil : (w : ℕ) → c_has w [] ≡ false
+unfolding c_has
+has-nil w = refl
+
+pub has-cons : (w x : ℕ) (q : List ℕ) → c_has w (x ∷ q) ≡ cond (eqb w x) true (c_has w q)
+unfolding c_has
+has-cons w x q = refl
+
+pub enqueue-is : (w : ℕ) (q : List ℕ) → c_enqueue w q ≡ cond (c_has w q) q (q ++ [ w ])
+unfolding c_enqueue
+enqueue-is w q = refl
+
+pub wake-created : {St : Type 0} (w : ℕ) (q : List ℕ) → c_wake {St = St} created w q ≡ q
+unfolding c_wake
+wake-created w q = refl
+
+pub wake-initializing : {St : Type 0} (w : ℕ) (q : List ℕ) → c_wake {St = St} initializing w q ≡ q
+unfolding c_wake
+wake-initializing w q = refl
+
+pub wake-ready : {St : Type 0} (st : St) (w : ℕ) (q : List ℕ) → c_wake (ready st) w q ≡ c_enqueue w q
+unfolding c_wake
+wake-ready st w q = refl
+
+pub wake-running : {St : Type 0} (w : ℕ) (q : List ℕ) → c_wake {St = St} running w q ≡ q
+unfolding c_wake
+wake-running w q = refl
+
+-- 4.2 deliver
+pub miss-addr : {Msg : Type 0} (r w : ℕ) (m : Msg) → c_miss (c_addr r w) m ≡ not_running m
+unfolding c_miss
+miss-addr r w m = refl
+
+pub miss-pid : {Msg : Type 0} (r w g : ℕ) (m : Msg) → c_miss (c_pid r w g) m ≡ gone m
+unfolding c_miss
+miss-pid r w g m = refl
+
+pub gen_ok-addr : (r w g : ℕ) → c_gen_ok (c_addr r w) g ≡ true
+unfolding c_gen_ok
+gen_ok-addr r w g = refl
+
+pub gen_ok-pid : (r w g' g : ℕ) → c_gen_ok (c_pid r w g') g ≡ eqb g' g
+unfolding c_gen_ok
+gen_ok-pid r w g' g = refl
+
+pub deliver_live-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    (g : ℕ) (stg : Stage St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → c_deliver_live cfg w m c g stg mb sl
+      ≡ cond (ltb (length mb) (get_or cfg.caps w zero))
+          (cond (eqb c.seq cfg.seq_max)
+            (record c { phase = stopping counter_exhausted }, send_stopped m)
+            (record c {
+                workers = set c.workers w (record { gen = g; life = c_live stg (mb ++ [ (c.seq, m) ]) sl });
+                seq = suc c.seq;
+                queue = c_wake stg w c.queue
+              }, accepted))
+          (c, full m)
+unfolding c_deliver_live
+deliver_live-is cfg w m c g stg mb sl = refl
+
+pub deliver_life-none :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (w : ℕ) (m : Msg)
+    (c : CState Msg Out St Code) (g : ℕ)
+    → c_deliver_life cfg d w m c g c_none ≡ (c, c_miss d m)
+unfolding c_deliver_life
+deliver_life-none cfg d w m c g = refl
+
+pub deliver_life-live :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (w : ℕ) (m : Msg)
+    (c : CState Msg Out St Code) (g : ℕ) (stg : Stage St) (mb : List (ℕ × Msg))
+    (sl : List (CSlot Code))
+    → c_deliver_life cfg d w m c g (c_live stg mb sl)
+      ≡ cond (c_gen_ok d g) (c_deliver_live cfg w m c g stg mb sl) (c, c_miss d m)
+unfolding c_deliver_life
+deliver_life-live cfg d w m c g stg mb sl = refl
+
+pub deliver_phase-active :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (m : Msg) (c : CState Msg Out St Code)
+    → c_deliver_phase cfg d m c active
+      ≡ c_deliver_life cfg d (c_dest_worker d) m c
+          (get_or c.workers (c_dest_worker d) c_dead).gen
+          (get_or c.workers (c_dest_worker d) c_dead).life
+unfolding c_deliver_phase
+deliver_phase-active cfg d m c = refl
+
+pub deliver_phase-stopping :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (m : Msg) (c : CState Msg Out St Code)
+    (r : StopReason)
+    → c_deliver_phase cfg d m c (stopping r) ≡ (c, send_stopped m)
+unfolding c_deliver_phase
+deliver_phase-stopping cfg d m c r = refl
+
+pub deliver_phase-stopped :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (m : Msg) (c : CState Msg Out St Code)
+    (r : StopReason)
+    → c_deliver_phase cfg d m c (stopped r) ≡ (c, send_stopped m)
+unfolding c_deliver_phase
+deliver_phase-stopped cfg d m c r = refl
+
+pub deliver-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (m : Msg) (c : CState Msg Out St Code)
+    → c_deliver cfg d m c
+      ≡ cond (eqb (c_dest_rid d) cfg.rid) (c_deliver_phase cfg d m c c.phase) (c, wrong_runtime m)
+unfolding c_deliver
+deliver-is cfg d m c = refl

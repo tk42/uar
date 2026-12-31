@@ -1,0 +1,12 @@
+load("//bazel:proofs.bzl", "rattle_logic")
+
+# Rattle の論理に、Phase 1 のモデル(proofs/)と、モデルと実装の間の層(refine/)を加える。
+# 名前は、それぞれの antt-project.json の名前と、refine/ が mount する名前に合わせる。
+rattle_logic(
+    name = "logic",
+    libraries = {
+        "//uar/runtime/logic/model": "uar",
+        "//uar/runtime/logic/refine": "uar_refine",
+    },
+    visibility = ["//visibility:public"],
+)

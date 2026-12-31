@@ -1,0 +1,8 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# Actor Kernel。契約は refine/ の手続き(uar_refine.Kernel)に対して述べる。
+rattle_library(
+    name = "uar_kernel",
+    logic = "//uar/runtime/logic",
+    deps = ["//library/std"],
+)
