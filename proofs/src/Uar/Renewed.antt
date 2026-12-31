@@ -9,6 +9,7 @@
 --
 -- The proof follows every worker through the changes of one transition
 -- (Uar/Moves.antt), with the observations of that transition alone.
+from std.Bool use false, true
 from std.List use List, [], tail, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
 from std.Nat use suc, ℕ

@@ -749,7 +749,7 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) (s : ℕ) where
           (grow (σ.worker w).life (gap hi lo σ) lg (sup_restarted t))
           h.1 );
     lowered = λ t σ lg ns dd h.
-      ( (link-moves S front).lowered t σ lg ns h.0,
+      ( (link-moves S front).lowered t σ lg ns dd h.0,
         moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg (lg ++ [ sup_exited t ])
           (grow (σ.worker w).life (gap hi lo σ) lg (sup_exited t))
           h.1 );
