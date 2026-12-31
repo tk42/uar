@@ -51,6 +51,10 @@ mutants=(
   "emit-without-record|src/Uar/Step.antt|s/outbox = σ.outbox ++ \[ o \]; emitted = σ.emitted ++ \[ o \] }/outbox = σ.outbox ++ [ o ] }/|ctx_emit-balanced"
   "drain-keeps-outbox|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.drained ++ σ.outbox }/|do_drain-balanced"
   "halt-clears-outbox|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = []; outbox = [];/|halt-outs"
+  # S-11: each breaks that Drained returns what Drain adds to `drained`
+  "drain-answers-nothing|src/Uar/Step.antt|s/out = drained_out σ.outbox;/out = drained_out [];/|do_drain-drawn"
+  "drain-drops-earlier|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.outbox; outbox = [] }/|do_drain-drawn"
+  "collected-in-reverse|src/Uar/Drained.antt|s/collected (o ∷ os) = handed S o ++ collected os/collected (o ∷ os) = collected os ++ handed S o/|play-drawn"
   # I-5 and I-7: each breaks what holds between steps or in a step
   "halt-keeps-queue|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = σ.queue;/|halt-calm"
   "inject-keeps-stopping|src/Uar/Step.antt|s/let a = halt_if_stopping p.0.phase (fresh p.0) in/let a = fresh p.0 in/|do_inject-inv"

@@ -3,6 +3,10 @@
 -- Only CtxEmit and Drain touch the three lists. Every other procedure and
 -- transition leaves them as they are: the lemmas named `…-outs` say so, one
 -- for each definition of Uar/Step.antt, in its order.
+--
+-- S-11 (section 8), for rows of inputs: what the answers hand to the host, in
+-- order, is `drained`. Only Drain adds to `drained`, and it answers with what
+-- it adds. Uar/Drained.antt says the same of rows of host operations.
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, length, reverse, ◌++◌, ◌∷◌
 from std.Nat use ℕ, ◌-◌
@@ -10,18 +14,19 @@ from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Cases use choose_holds, cond_holds, ite_holds
 from uar.Uar.Io use
-    HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, drain_in,
-    fail, init_err, init_ok, inject_in, next, of_host, of_step, shutdown_in, stop_self,
-    tick_begin_in, tick_end_in, to_addr
+    HostInput, Input, StepInput, a_sup, a_worker, adv_ok, adv_stopped, advance_in, ctx_emit_in,
+    ctx_send_in, drain_in, drained_out, fail, host_invalid, init_err, init_ok, inject_in, injected,
+    next, of_host, of_step, shut_down, shutdown_in, stop_self, tick_begin_in, tick_end_in,
+    tick_idle, tick_progress, tick_stopped, to_addr
 from uar.Uar.Step use
     Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Ob, Out, Pick, Result, ResultOf, Slots,
-    allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot, below, climb, ctx_emit,
+    adv_out, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot, below, climb, ctx_emit,
     ctx_send, decide, decision, deliver, deliver_life, deliver_live, deliver_phase, do_advance,
     do_drain, do_inject, do_restart, do_shutdown, end_active, end_each, end_generation,
     end_if_live, end_phase, end_stopping, fresh, gen_ok, halt, halt_if_stopping, host, idle,
     in_step_of, kill_subtree, live_below, lower, notify, notify_all,
     notify_each, notify_life, notify_one, notify_slot, nothing, on_state, put_life, put_slot,
-    put_worker, raise, run, say, settle, settle_life, start_below, start_node, start_subtree,
+    put_worker, raise, run, say, settle, settle_life, shut_out, start_below, start_node, start_subtree,
     start_worker, step, take_msg, take_slot, terminate, tick_begin, tick_end, tick_end_at,
     tick_end_of, unless_stopped
 from uar.Uar.Queue use count
@@ -461,3 +466,135 @@ mod _ (S : Spec) where
       → Balanced (run S pick ins (fresh S (init S))).st
   unfolding fresh init
   reachable-balanced pick ins = run-balanced pick ins (fresh S (init S)) refl
+
+  -- ── S-11 ──────────────────────────────────────────────────────────────────
+
+  -- The outputs that an answer hands to the host: those of Drained.
+  unfoldable pub handed : HostOutOf S → List S.Out
+  handed tick_progress = []
+  handed tick_idle = []
+  handed (tick_stopped r) = []
+  handed adv_ok = []
+  handed (adv_stopped r) = []
+  handed (injected r) = []
+  handed (drained_out os) = os
+  handed (shut_down r) = []
+  handed host_invalid = []
+
+  -- What the transition adds to `drained` is what its answer hands over.
+  abbrev Drawn : State S → Result S (HostOutOf S) → Type 0
+  Drawn σ x = x.state.drained ≡ σ.drained ++ handed x.out
+
+  -- A transition that leaves the lists as they are and hands over nothing.
+  drawn-quiet : (σ : State S) (x : Result S (HostOutOf S))
+      → outs x.state ≡ outs σ
+      → handed x.out ≡ []
+      → Drawn σ x
+  unfolding outs
+  drawn-quiet σ x p e =
+      ap (λ (t : Outs). t.2) p
+      ∙ sym (append-nil σ.drained)
+      ∙ ap (λ (l : List S.Out). σ.drained ++ l) (sym e)
+
+  adv_out-quiet : (ph : Phase) → handed (adv_out S ph) ≡ []
+  unfolding adv_out handed
+  adv_out-quiet active = refl
+  adv_out-quiet (stopping r) = refl
+  adv_out-quiet (stopped r) = refl
+
+  shut_out-quiet : (ph : Phase) → handed (shut_out S ph) ≡ []
+  unfolding shut_out handed
+  shut_out-quiet active = refl
+  shut_out-quiet (stopping r) = refl
+  shut_out-quiet (stopped r) = refl
+
+  do_advance-quiet : (dt : ℕ) (σ : State S) → handed (do_advance S dt σ).out ≡ []
+  unfolding do_advance uar.Uar.Step.adv_result idle handed
+  do_advance-quiet dt σ =
+      cond_holds (λ (x : Result S (HostOutOf S)). handed x.out ≡ []) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). handed x.out ≡ []) (is_stopped σ.phase)
+          (adv_out-quiet _)
+          (cond_holds (λ (x : Result S (HostOutOf S)). handed x.out ≡ [])
+            (ltb (S.time_max - σ.now) dt)
+            (adv_out-quiet _) (adv_out-quiet _)))
+        refl
+
+  do_inject-quiet : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → handed (do_inject S r w m σ).out ≡ []
+  unfolding do_inject idle handed
+  do_inject-quiet r w m σ =
+      cond_holds (λ (x : Result S (HostOutOf S)). handed x.out ≡ []) (is_none σ.running) refl refl
+
+  do_shutdown-quiet : (σ : State S) → handed (do_shutdown S σ).out ≡ []
+  unfolding do_shutdown uar.Uar.Step.shut_result idle handed
+  do_shutdown-quiet σ =
+      cond_holds (λ (x : Result S (HostOutOf S)). handed x.out ≡ []) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). handed x.out ≡ []) (is_stopped σ.phase)
+          (shut_out-quiet _) (shut_out-quiet _))
+        refl
+
+  -- Drain adds the Outbox to `drained`, and answers with it.
+  do_drain-drawn : (σ : State S) → Drawn σ (do_drain S σ)
+  unfolding do_drain idle handed
+  do_drain-drawn σ =
+      cond_holds (λ (x : Result S (HostOutOf S)). Drawn σ x) (is_none σ.running)
+        refl (sym (append-nil σ.drained))
+
+  host-drawn : (i : HostInput S) (σ : State S) → Drawn σ (host S i σ)
+  unfolding host
+  host-drawn (advance_in dt) σ = drawn-quiet σ _ (do_advance-outs dt σ) (do_advance-quiet dt σ)
+  host-drawn (inject_in r w m e) σ =
+      drawn-quiet σ _ (do_inject-outs r w m σ) (do_inject-quiet r w m σ)
+  host-drawn drain_in σ = do_drain-drawn σ
+  host-drawn shutdown_in σ = drawn-quiet σ _ (do_shutdown-outs σ) (do_shutdown-quiet σ)
+
+  -- CtxEmit does not touch `drained`.
+  ctx_emit-drained : (o : S.Out) (σ : State S) → (ctx_emit S o σ).state.drained ≡ σ.drained
+  unfolding ctx_emit idle
+  ctx_emit-drained o σ =
+      cond_holds (λ (x : Result S (Out S)). x.state.drained ≡ σ.drained)
+        (in_step_of S σ σ.running)
+        (cond_holds (λ (x : Result S (Out S)). x.state.drained ≡ σ.drained)
+          (ltb (length σ.outbox) S.k_out)
+          refl refl)
+        refl
+
+  -- No input of a step touches `drained`.
+  step-drained : (pick : Pick S) (i : StepInput S) (σ : State S)
+      → (step S pick i σ).state.drained ≡ σ.drained
+  unfolding step outs
+  step-drained pick tick_begin_in σ = ap (λ (t : Outs). t.2) (tick_begin-outs pick σ)
+  step-drained pick (ctx_send_in d m e) σ = ap (λ (t : Outs). t.2) (ctx_send-outs d m σ)
+  step-drained pick (ctx_emit_in o) σ = ctx_emit-drained o σ
+  step-drained pick (tick_end_in r) σ = ap (λ (t : Outs). t.2) (tick_end-outs r σ)
+
+  -- The outputs that the answers to a row of inputs hand to the host, in
+  -- order.
+  unfoldable pub returned : Pick S → List (Input S) → Acc S → List S.Out
+  returned pick [] a = []
+  returned pick (of_step i ∷ ins) a = returned pick ins (apply S pick (of_step i) a)
+  returned pick (of_host i ∷ ins) a =
+      handed (host S i a.st).out ++ returned pick ins (apply S pick (of_host i) a)
+
+  -- What a row of inputs adds to `drained` is what its answers hand over.
+  pub run-returned : (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+      → (run S pick ins a).st.drained ≡ a.st.drained ++ returned pick ins a
+  unfolding run returned apply
+  run-returned pick [] a = sym (append-nil a.st.drained)
+  run-returned pick (of_step i ∷ ins) a =
+      run-returned pick ins (apply S pick (of_step i) a)
+      ∙ ap (λ (l : List S.Out). l ++ returned pick ins (apply S pick (of_step i) a))
+          (step-drained pick i a.st)
+  run-returned pick (of_host i ∷ ins) a =
+      run-returned pick ins (apply S pick (of_host i) a)
+      ∙ ap (λ (l : List S.Out). l ++ returned pick ins (apply S pick (of_host i) a))
+          (host-drawn i a.st)
+      ∙ append_assoc a.st.drained (handed (host S i a.st).out)
+          (returned pick ins (apply S pick (of_host i) a))
+
+  -- S-11, for rows of inputs: after any inputs from the initial state, under
+  -- any scheduler, what the answers have handed to the host is `drained`.
+  pub reachable-returned : (pick : Pick S) (ins : List (Input S))
+      → returned pick ins (fresh S (init S)) ≡ (run S pick ins (fresh S (init S))).st.drained
+  unfolding fresh init
+  reachable-returned pick ins = sym (run-returned pick ins (fresh S (init S)))
