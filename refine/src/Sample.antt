@@ -12,15 +12,20 @@ from std.List use [], reverse, ◌∷◌
 from std.Option use none
 from std.Path use refl, sym, ◌≡◌
 use uar.Uar.Example as E
-from uar.Uar.Io use accepted, to_addr
-from uar.Uar.Step use deliver
-from uar.Uar.Types use active, counter_exhausted, created, init, shutdown, stopped
+from uar.Uar.Io use accepted, adv_stopped, drained_out, inject_in, injected, shut_down, to_addr
+from uar.Uar.Step use deliver, host
+from uar.Uar.Types use
+    active, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
 from uar_refine.Deliver use Agree, deliver-sim
+from uar_refine.Host use RSim, inject-sim
 from uar_refine.Kernel use
     c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
     c_end_down, c_end_generation, c_end_if_live, c_exited, c_gen_ok, c_halt, c_is_live, c_live,
     c_runtime_stopped, c_sdead, c_stop, c_wake, countdown
 from uar_refine.Numbers use unary
+from uar_refine.Ops use
+    c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_inject, c_injected,
+    c_shut_out, c_shut_result, c_shutdown
 from uar_refine.Sim use
     Frame, KS, LSim, Sim, WSim, dest_down, mb_up, opt_ix, places, times_up
 
@@ -153,3 +158,46 @@ sample-halt-sups :
     (c_halt counter_exhausted (record { st = first; log = [] })).st.sups ≡ [ c_sdead ]
 unfolding c_halt c_stop c_end_down c_end_if_live c_end_generation c_is_live c_downs
 sample-halt-sups = refl
+
+-- ── The host operations ─────────────────────────────────────────────────────
+
+-- `ping` is injected to `wa` in the first state: the kernel and the model
+-- stay together, answer the same and observe the same.
+pub sample-inject-agrees :
+    RSim E.spec frame
+      (c_inject frame.cfg zero zero E.ping first)
+      (host E.spec (inject_in tt E.wa E.ping refl) (init E.spec))
+sample-inject-agrees = inject-sim E.spec frame tt E.wa E.ping refl first (init E.spec) first-sim
+
+-- What the kernel computes on the first state. inject: the message is
+-- accepted and nothing is observed;
+sample-inject-out : (c_inject frame.cfg zero zero E.ping first).out ≡ injected accepted
+unfolding is_none c_inject c_injected c_halt_if_stopping c_fresh c_deliver c_deliver_phase c_deliver_life c_deliver_live c_gen_ok
+sample-inject-out = refl
+
+-- advance by 3: the clock reads 3;
+sample-advance-now : (c_advance frame.cfg 3 first).state.now ≡ 3
+unfolding is_none is_stopped c_advance c_adv_result c_fresh
+sample-advance-now = refl
+
+-- advance by 21, past the bound 20: the runtime stops, and says so;
+sample-advance-past : (c_advance frame.cfg 21 first).out ≡ adv_stopped counter_exhausted
+unfolding is_none is_stopped c_advance c_adv_result c_adv_out c_fresh c_halt c_stop c_end_down c_end_if_live c_end_generation c_is_live
+sample-advance-past = refl
+
+-- drain: nothing was emitted;
+sample-drain : (c_drain first).out ≡ drained_out []
+unfolding is_none c_drain
+sample-drain = refl
+
+-- shutdown: the two workers end, the last first, and the runtime stops for
+-- the host.
+sample-shutdown-log :
+    (c_shutdown first).obs
+    ≡ [ c_exited 1 zero shutdown, c_exited zero zero shutdown, c_runtime_stopped host_shutdown ]
+unfolding is_none is_stopped c_shutdown c_shut_result c_fresh c_halt c_stop c_end_down c_end_if_live c_end_generation c_is_live
+sample-shutdown-log = refl
+
+sample-shutdown-out : (c_shutdown first).out ≡ shut_down host_shutdown
+unfolding is_none is_stopped c_shutdown c_shut_result c_shut_out c_fresh c_halt c_stop c_end_down c_end_if_live c_end_generation c_is_live
+sample-shutdown-out = refl
