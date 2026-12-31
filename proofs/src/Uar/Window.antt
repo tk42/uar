@@ -16,7 +16,8 @@
 -- a transition, so the attempt that is cut short is counted too.
 --
 -- `period-ends`: `up(s)` goes from true to false only in a transition with
--- one of the two observations at which `tally s` forgets.
+-- one of the two observations at which `tally s` forgets. `lowered-down` and
+-- `halted-down`: the changes that write these observations leave `s` down.
 --
 -- `stopped-final`: no Decided comes after a RuntimeStopped. An attempt that
 -- is cut short has RuntimeStopped after it in its transition (section 4.6),
@@ -45,11 +46,12 @@ from uar.Uar.Moves use Moves, apply-moves, reachable-moves
 from uar.Uar.Outputs use apply-now, halt-now, is_advance
 from uar.Uar.Step use
     Acc, HostOutOf, NodeOf, Ob, Pick, Result, adv_result, apply, covers, decision, do_advance,
-    fresh, host, idle, lower, node_mode, put_life, put_slot, put_worker, raise, run
+    fresh, halt, host, idle, lower, node_mode, on_state, put_life, put_slot, put_worker, raise,
+    run, say
 from uar.Uar.Tree use WellFormed
 from uar.Uar.Types use
-    Decision, Reason, SState, Spec, State, choose, classify, counter_exhausted, escalate, init,
-    is_none, is_stopped, ltb, recent, restart, stop
+    Decision, Reason, SState, Spec, State, StopReason, choose, classify, counter_exhausted,
+    escalate, init, is_none, is_stopped, ltb, recent, restart, stop
 from uar.Uar.Update use upd, upd-other, upd-same, upd_cases
 
 -- ── Times and windows ───────────────────────────────────────────────────────
@@ -803,6 +805,17 @@ mod _ (S : Spec) (s : S.Sup) where
             (up-kept σ (lower S t σ) lg
               (ap (λ (b : Bool). (cond b down (σ.sup s)).up) ne)
               h))
+
+  -- The two changes that write these observations end the period of `s`.
+  pub lowered-down : (t : S.Sup) (σ : State S)
+      → covers S t s ≡ true
+      → ((lower S t σ).sup s).up ≡ false
+  unfolding lower
+  lowered-down t σ e = ap (λ (b : Bool). (cond b down (σ.sup s)).up) e
+
+  pub halted-down : (r : StopReason) (a : Acc S) → ((halt S r a).st.sup s).up ≡ false
+  unfolding halt say on_state
+  halted-down r a = refl
 
   marked-up : (t : S.Sup) (σ : State S) → ((marked S t σ).sup s).up ≡ (σ.sup s).up
   marked-up t σ =
