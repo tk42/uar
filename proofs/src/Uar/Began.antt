@@ -223,7 +223,7 @@ mod _ (S : Spec) where
 
   -- ── The head of a mailbox ─────────────────────────────────────────────────
 
-  unfoldable HeadIs : Mailbox S → ℕ → Type 0
+  unfoldable pub HeadIs : Mailbox S → ℕ → Type 0
   HeadIs [] s = ⊥
   HeadIs (e ∷ mb) s = e.0 ≡ s
 
@@ -307,7 +307,7 @@ mod _ (S : Spec) where
 
   -- nextEvent takes a message: it is the head of the mailbox, and its number
   -- is below that of the slot that least_slot found
-  msg-taken : (mb : Mailbox S) (o : Option (S.Worker × ℕ)) (s : ℕ) (m : S.Msg)
+  pub msg-taken : (mb : Mailbox S) (o : Option (S.Worker × ℕ)) (s : ℕ) (m : S.Msg)
       → next_event S mb o ≡ take_msg s m
       → HeadIs mb s × ((u : S.Worker × ℕ) → o ≡ some u → ltb s u.1 ≡ true)
   unfolding next_event HeadIs is_msg num_of
@@ -527,7 +527,7 @@ mod _ (S : Spec) where
         i
 
   -- the message is taken: what stays was pending, and is above its number
-  msg-stays :
+  pub msg-stays :
       (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (s : ℕ) (m : S.Msg) (n : ℕ)
       → next_event S mb (least_slot S (S.watches w) sl) ≡ take_msg s m
       → Neat S n mb sl
@@ -585,7 +585,7 @@ mod _ (S : Spec) where
         i
 
   -- the Down is taken: what stays was pending, and is above its number
-  down-stays :
+  pub down-stays :
       (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (s g : ℕ)
       (r : Reason S.Code) (n : ℕ)
       → next_event S mb (least_slot S (S.watches w) sl) ≡ take_slot x

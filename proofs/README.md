@@ -37,6 +37,7 @@ on the Rattle implementation.
     src/Uar/Exits.antt     proof of S-6
     src/Uar/Restarts.antt  proof of S-7 and S-9
     src/Uar/Waiting.antt   proof of BW-1
+    src/Uar/Handing.antt   proof of BW-2
     src/Uar/Host.antt      host operations; none of their inputs is refused
     src/Uar/Example.antt   a small tree, and runs of the model on it
     src/Uar/Nested.antt    a tree of two levels, and runs of the model on it

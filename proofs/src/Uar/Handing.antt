@@ -1,0 +1,1094 @@
+-- BW-2 (docs/semantics.md, section 9): bounded waiting for an event.
+--
+-- In a state between steps let the number `s` be pending at the generation
+-- `g` of `w`, with at most `j` pending numbers of that generation below it,
+-- and let `g` be live there and after every operation of a row. If more than
+-- `j` ticks of the row begin a step of `w`, the step that one of the first
+-- `j + 1` of them begins takes `s`.
+--
+-- The grounds are those of the document. nextEvent takes the least pending
+-- number of the worker (Uar/Began.antt), so a step that does not take `s`
+-- takes a number below it. A new number is above every number that was given
+-- out (I-2), so nothing comes to stand below `s`.
+--
+-- The proof follows the number of the pending numbers below `s` through
+-- every change of the model (Uar/Moves.antt): no change makes it greater
+-- while the generation is the same, and a step of `w` that does not take `s`
+-- makes it one less.
+--
+-- The document says "the (j + 1)-th step" for exactly `j` numbers below `s`.
+-- Proved here is the bound: one of the first `j + 1` steps, for at most `j`.
+-- (A1), that the runtime is active, is not asked, and (A2) is asked only
+-- between operations, as for BW-1 (Uar/Waiting.antt).
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], tail, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ite, ⊎_elim, ◌⊎◌
+from std.Nat use pred, suc, suc-ne-zero, zero, ℕ
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Began use
+    Began, HeadIs, KindHas, Link, Took, Watching, down-stays, link-moves, msg-stays, msg-taken,
+    reachable-link
+from uar.Uar.Cases use
+    clash, either, ltb-asym, ltb-chain, ltb-irrefl, ltb-self, ltb-step, ltb-zero, never
+from uar.Uar.Host use
+    Actors, Op, flatten, inputs, op_host, op_tick, perform, perform-taken, play, play-run,
+    reachable-rest, reply, tick_begin-begun
+from uar.Uar.Io use
+    Input, decided, done, emit_result, exited, invalid, no_step, of_down, of_init, of_msg, of_step,
+    outcome, restarted, runtime_stopped, send_result, start_init, start_step, step_began,
+    step_ended, sup_exited, sup_restarted, tick_begin_in
+from uar.Uar.Moves use MovesAt, apply-moves-at, run-moves-at
+from uar.Uar.Numbers use Has, InMail, Neat, NeatLife, SlotHas, has-lt
+from uar.Uar.Progress use begins
+from uar.Uar.Queue use bump, count
+from uar.Uar.Running use Calm
+from uar.Uar.Step use
+    Acc, LifeOf, Mailbox, Next, Ob, Out, Result, Slots, WS, apply, begin_life, begin_pick,
+    begin_ready, begin_slot, decision, fresh, idle, least_slot, lower, next_event, nothing,
+    put_life, put_slot, put_worker, raise, run, step, take_msg, take_slot, tick_begin, with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Reason, Slot, Spec, Stage, State, created, empty, front, init, initializing, is_live, is_none,
+    is_stopped, live, ltb, no_gen, pending, ready, running
+from uar.Uar.Update use upd, upd-other, upd_cases
+from uar.Uar.Waiting use Alive, Throughout, begun-busy, first
+
+-- One more if the test says yes.
+unfoldable pub more : Bool → ℕ → ℕ
+more true n = suc n
+more false n = n
+
+more-suc : (b : Bool) (n : ℕ) → more b (suc n) ≡ suc (more b n)
+unfolding more
+more-suc true n = refl
+more-suc false n = refl
+
+-- The decision is yes.
+unfoldable pub agreed : {P : Type 0} → Dec P → Bool
+agreed (yes p) = true
+agreed (no np) = false
+
+agreed-yes : {P : Type 0} (d : Dec P) → agreed d ≡ true → P
+unfolding agreed
+agreed-yes (yes p) e = p
+agreed-yes (no np) e = never e
+
+bump-zero : {P : Type 0} (d : Dec P) (n : ℕ) → bump d n ≡ zero → (¬ P) × (n ≡ zero)
+unfolding bump
+bump-zero (yes p) n e = absurd (suc-ne-zero n e)
+bump-zero (no np) n e = (np, e)
+
+mod _ (S : Spec) (s : ℕ) where
+  -- ── The pending numbers below `s` ─────────────────────────────────────────
+
+  -- The slot is pending with a number below `s`.
+  unfoldable pub slot_low : Slot S.Code → Bool
+  slot_low empty = false
+  slot_low (pending t g r) = ltb t s
+
+  -- `k`, and one more for every number of the mailbox that is below `s`.
+  unfoldable pub lows : Mailbox S → ℕ → ℕ
+  lows [] k = k
+  lows (e ∷ mb) k = more (ltb e.0 s) (lows mb k)
+
+  -- The number of the workers of the list whose slot is pending with a
+  -- number below `s`.
+  unfoldable pub slows : Slots S → List S.Worker → ℕ
+  slows sl [] = zero
+  slows sl (x ∷ xs) = more (slot_low (sl x)) (slows sl xs)
+
+  -- The number of the pending numbers of a generation that are below `s`:
+  -- those of its mailbox and those of its slots. Every worker stands in
+  -- `workers` once, so every slot is counted once.
+  unfoldable pub rank : LifeOf S → ℕ
+  rank no_gen = zero
+  rank (live stg mb sl) = lows mb (slows sl S.workers)
+
+  lows-suc : (mb : Mailbox S) (k : ℕ) → lows mb (suc k) ≡ suc (lows mb k)
+  unfolding lows
+  lows-suc [] k = refl
+  lows-suc (e ∷ mb) k =
+      ap (λ (n : ℕ). more (ltb e.0 s) n) (lows-suc mb k) ∙ more-suc (ltb e.0 s) (lows mb k)
+
+  -- A number that is not below `s` goes to the end of the mailbox.
+  lows-snoc : (mb : Mailbox S) (e : ℕ × S.Msg) (k : ℕ)
+      → ltb e.0 s ≡ false
+      → lows (mb ++ [ e ]) k ≡ lows mb k
+  unfolding lows more
+  lows-snoc [] e k nl = ap (λ (b : Bool). more b k) nl
+  lows-snoc (x ∷ mb) e k nl = ap (λ (n : ℕ). more (ltb x.0 s) n) (lows-snoc mb e k nl)
+
+  -- The head of the mailbox, with a number below `s`, is taken.
+  lows-head : (mb : Mailbox S) (t k : ℕ)
+      → HeadIs S mb t
+      → ltb t s ≡ true
+      → lows mb k ≡ suc (lows (tail mb) k)
+  unfolding lows more HeadIs
+  lows-head [] t k hd lt = absurd hd
+  lows-head (e ∷ mb) t k hd lt =
+      ap (λ (b : Bool). more b (lows mb k)) (ap (λ (c : ℕ). ltb c s) hd ∙ lt)
+
+  -- A slot is written, and is below `s` or not as it was.
+  slows-same : (sl : Slots S) (x : S.Worker) (nw : Slot S.Code) (xs : List S.Worker)
+      → slot_low nw ≡ slot_low (sl x)
+      → slows (upd S.dec_worker sl x nw) xs ≡ slows sl xs
+  unfolding slows
+  slows-same sl x nw [] e = refl
+  slows-same sl x nw (y ∷ ys) e =
+      upd_cases S.dec_worker
+        (λ (v : Slot S.Code).
+          more (slot_low v) (slows (upd S.dec_worker sl x nw) ys)
+          ≡ more (slot_low (sl y)) (slows sl ys))
+        sl x nw y
+        (λ p.
+          ap (λ (b : Bool). more b (slows (upd S.dec_worker sl x nw) ys))
+            (e ∙ ap (λ (c : S.Worker). slot_low (sl c)) p)
+          ∙ ap (λ (n : ℕ). more (slot_low (sl y)) n) (slows-same sl x nw ys e))
+        (λ np. ap (λ (n : ℕ). more (slot_low (sl y)) n) (slows-same sl x nw ys e))
+
+  -- The slot of a worker that does not stand in the list is written.
+  slows-out : (sl : Slots S) (x : S.Worker) (nw : Slot S.Code) (xs : List S.Worker)
+      → count S.dec_worker x xs ≡ zero
+      → slows (upd S.dec_worker sl x nw) xs ≡ slows sl xs
+  unfolding slows count
+  slows-out sl x nw [] e = refl
+  slows-out sl x nw (y ∷ ys) e =
+      let z = bump-zero (S.dec_worker x y) (count S.dec_worker x ys) e in
+      ap (λ (v : Slot S.Code). more (slot_low v) (slows (upd S.dec_worker sl x nw) ys))
+        (upd-other S.dec_worker sl x nw y z.0)
+      ∙ ap (λ (n : ℕ). more (slot_low (sl y)) n) (slows-out sl x nw ys z.1)
+
+  -- One place of the list: the worker `x` whose slot is written stands here,
+  -- or in the rest.
+  clear-at : {P : Type 0} (d : Dec P) (n : ℕ) (old nw : Slot S.Code) (r r' : ℕ)
+      → bump d n ≡ suc zero
+      → (P → slot_low old ≡ true)
+      → slot_low nw ≡ false
+      → (n ≡ zero → r ≡ r')
+      → (n ≡ suc zero → r ≡ suc r')
+      → more (slot_low old) r ≡ suc (more (slot_low (ite d nw old)) r')
+  unfolding bump more
+  clear-at (yes p) n old nw r r' e low nl off ih =
+      ap (λ (b : Bool). more b r) (low p)
+      ∙ ap suc (off (ap pred e))
+      ∙ sym (ap (λ (b : Bool). suc (more b r')) nl)
+  clear-at (no np) n old nw r r' e low nl off ih =
+      ap (λ (k : ℕ). more (slot_low old) k) (ih e) ∙ more-suc (slot_low old) r'
+
+  -- A slot with a number below `s` gets a value that is not below `s`: one
+  -- fewer, if its worker stands in the list once.
+  slows-clear : (sl : Slots S) (x : S.Worker) (nw : Slot S.Code) (xs : List S.Worker)
+      → count S.dec_worker x xs ≡ suc zero
+      → slot_low (sl x) ≡ true
+      → slot_low nw ≡ false
+      → slows sl xs ≡ suc (slows (upd S.dec_worker sl x nw) xs)
+  unfolding slows count upd
+  slows-clear sl x nw [] e low nl = absurd (suc-ne-zero zero (sym e))
+  slows-clear sl x nw (y ∷ ys) e low nl =
+      clear-at (S.dec_worker x y) (count S.dec_worker x ys) (sl y) nw (slows sl ys)
+        (slows (upd S.dec_worker sl x nw) ys)
+        e
+        (λ p. ap (λ (c : S.Worker). slot_low (sl c)) (sym p) ∙ low)
+        nl
+        (λ z. sym (slows-out sl x nw ys z))
+        (λ o. slows-clear sl x nw ys o low nl)
+
+  -- ── Where `s` is pending after a change ───────────────────────────────────
+
+  inmail-more : (mb : Mailbox S) (e : ℕ × S.Msg) → InMail S s mb → InMail S s (mb ++ [ e ])
+  unfolding InMail
+  inmail-more [] e i = absurd i
+  inmail-more (x ∷ mb) e i = ⊎_elim (λ p. inl p) (λ j. inr (inmail-more mb e j)) i
+
+  -- The head of the mailbox is taken: it had the number `s`, or `s` is in
+  -- the rest.
+  mail-took : (mb : Mailbox S) (t : ℕ)
+      → HeadIs S mb t
+      → InMail S s mb
+      → (t ≡ s) ⊎ InMail S s (tail mb)
+  unfolding InMail HeadIs
+  mail-took [] t hd i = absurd i
+  mail-took (e ∷ mb) t hd i = ⊎_elim (λ q. inl (sym hd ∙ q)) (λ j. inr j) i
+
+  -- A slot is written with a value that has the number `s` if the old one had.
+  slot-keeps : (sl : Slots S) (x : S.Worker) (nw : Slot S.Code) (z : S.Worker)
+      → (SlotHas S (sl x) s → SlotHas S nw s)
+      → SlotHas S (sl z) s
+      → SlotHas S (upd S.dec_worker sl x nw z) s
+  slot-keeps sl x nw z f i =
+      upd_cases S.dec_worker (λ (v : Slot S.Code). SlotHas S v s) sl x nw z
+        (λ p. f (subst (λ (c : S.Worker). SlotHas S (sl c) s) (sym p) i))
+        (λ np. i)
+
+  -- A slot is emptied: it had the number `s`, or `s` is in a slot still.
+  slot-took :
+      (sl : Slots S) (y : S.Worker) (t g : ℕ) (r : Reason S.Code) (z : S.Worker)
+      → sl y ≡ pending t g r
+      → SlotHas S (sl z) s
+      → (t ≡ s) ⊎ SlotHas S (upd S.dec_worker sl y empty z) s
+  unfolding SlotHas
+  slot-took sl y t g r z pn i =
+      upd_cases S.dec_worker (λ (v : Slot S.Code). (t ≡ s) ⊎ SlotHas S v s) sl y empty z
+        (λ p.
+          inl
+            (subst (λ (v : Slot S.Code). SlotHas S v s) pn
+              (subst (λ (c : S.Worker). SlotHas S (sl c) s) (sym p) i)))
+        (λ np. inr i)
+
+mod _ (S : Spec) where
+  -- ── The observations, with one more at the end ────────────────────────────
+
+  began-keep : (lg : List (Ob S)) (o : Ob S) (v : S.Worker) (t : ℕ)
+      → Began S lg v t
+      → Began S (lg ++ [ o ]) v t
+  unfolding Began
+  began-keep [] o v t b = absurd b
+  began-keep (x ∷ lg) o v t b = ⊎_elim (λ k. inl k) (λ c. inr (began-keep lg o v t c)) b
+
+  began-new : (lg : List (Ob S)) (o : Ob S) (v : S.Worker) (t : ℕ)
+      → Took S o v t
+      → Began S (lg ++ [ o ]) v t
+  unfolding Began
+  began-new [] o v t k = inl k
+  began-new (x ∷ lg) o v t k = inr (began-new lg o v t k)
+
+  -- The generation has not begun init.
+  unfoldable is_new : LifeOf S → Bool
+  is_new no_gen = false
+  is_new (live created mb sl) = true
+  is_new (live initializing mb sl) = false
+  is_new (live (ready st) mb sl) = false
+  is_new (live running mb sl) = false
+
+mod _ (S : Spec) (w : S.Worker) where
+  -- ── The steps of `w` in a row of operations ───────────────────────────────
+
+  -- TickBegin answers with the start of a step of `w`. Init is not a step.
+  unfoldable pub starts : Out S → Bool
+  starts (start_init x k) = false
+  starts (start_step x st e) = agreed (S.dec_worker x w)
+  starts no_step = false
+  starts (send_result r) = false
+  starts (emit_result r) = false
+  starts done = false
+  starts invalid = false
+
+  -- The number of the ticks of a row that begin a step of `w`.
+  unfoldable pub wsteps : List (Op S) → Acc S → ℕ
+  wsteps [] a = zero
+  wsteps (op_tick act ∷ ops) a =
+      more (starts (tick_begin S front a.st).out) (wsteps ops (perform S front (op_tick act) a))
+  wsteps (op_host i ∷ ops) a = wsteps ops (perform S front (op_host i) a)
+
+  -- One of the first `n` ticks of the row that begin a step of `w` begins a
+  -- step that takes the number `s`: after that tick, the observations have
+  -- the start of a step of `w` with `s`.
+  unfoldable pub Hands : ℕ → ℕ → List (Op S) → Acc S → Type 0
+  Hands s zero ops a = ⊥
+  Hands s (suc n) [] a = ⊥
+  Hands s (suc n) (op_tick act ∷ ops) a =
+      ((starts (tick_begin S front a.st).out ≡ true)
+        × (Began S (perform S front (op_tick act) a).log w s
+            ⊎ Hands s n ops (perform S front (op_tick act) a)))
+      ⊎ ((starts (tick_begin S front a.st).out ≡ false)
+          × Hands s (suc n) ops (perform S front (op_tick act) a))
+  Hands s (suc n) (op_host i ∷ ops) a = Hands s (suc n) ops (perform S front (op_host i) a)
+
+  starts-begins : (o : Out S) → starts o ≡ true → begins o ≡ true
+  unfolding starts begins
+  starts-begins (start_init x k) e = refl
+  starts-begins (start_step x st ev) e = refl
+  starts-begins no_step e = e
+  starts-begins (send_result r) e = e
+  starts-begins (emit_result r) e = e
+  starts-begins done e = e
+  starts-begins invalid e = e
+
+  -- ── A tick that begins a step of `w` ──────────────────────────────────────
+
+  starts-slot :
+      (x : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S) (y : S.Worker)
+      (v : Slot S.Code)
+      → starts (begin_slot S x st mb sl σ y v).out ≡ true
+      → x ≡ w
+  unfolding starts begin_slot idle
+  starts-slot x st mb sl σ y empty e = never e
+  starts-slot x st mb sl σ y (pending t g r) e = agreed-yes (S.dec_worker x w) e
+
+  starts-ready :
+      (x : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
+      (n : Next S.Worker S.Msg)
+      → starts (begin_ready S x st mb sl σ n).out ≡ true
+      → x ≡ w
+  unfolding starts begin_ready idle
+  starts-ready x st mb sl σ nothing e = never e
+  starts-ready x st mb sl σ (take_msg t m) e = agreed-yes (S.dec_worker x w) e
+  starts-ready x st mb sl σ (take_slot y) e = starts-slot x st mb sl σ y (sl y) e
+
+  starts-life : (x : S.Worker) (σ : State S) (l : LifeOf S)
+      → starts (begin_life S x σ l).out ≡ true
+      → (x ≡ w) × (is_new S l ≡ false)
+  unfolding starts begin_life idle is_new
+  starts-life x σ no_gen e = never e
+  starts-life x σ (live created mb sl) e = never e
+  starts-life x σ (live initializing mb sl) e = never e
+  starts-life x σ (live (ready st) mb sl) e =
+      (starts-ready x st mb sl σ (next_event S mb (least_slot S (S.watches x) sl)) e, refl)
+  starts-life x σ (live running mb sl) e = never e
+
+  -- The scheduler took a worker: it is `w`, and it has begun init before.
+  abbrev Found : State S → Option S.Worker → Type 0
+  Found σ o =
+      (x : S.Worker) × ((o ≡ some x) × ((x ≡ w) × (is_new S (σ.worker x).life ≡ false)))
+
+  starts-pick : (σ : State S) (o : Option S.Worker)
+      → starts (begin_pick S σ o).out ≡ true
+      → Found σ o
+  unfolding starts begin_pick idle
+  starts-pick σ none e = never e
+  starts-pick σ (some x) e = (x, (refl, starts-life x σ (σ.worker x).life e))
+
+  -- TickBegin between steps, where the runtime has not stopped, answers what
+  -- it does with the worker that the scheduler took.
+  starts-tick : (b c : Bool) (p q r : Result S (Out S))
+      → starts (cond b (cond c p r) q).out ≡ true
+      → starts p.out ≡ false
+      → starts q.out ≡ false
+      → starts r.out ≡ true
+  starts-tick true true p q r e np nq = clash e np
+  starts-tick true false p q r e np nq = e
+  starts-tick false true p q r e np nq = clash e nq
+  starts-tick false false p q r e np nq = clash e nq
+
+  -- A tick that begins a step of `w` finds `w` at the head of the queue, in
+  -- a stage that is not Created.
+  starts-found : (σ : State S)
+      → starts (tick_begin S front σ).out ≡ true
+      → Found σ (front σ.queue)
+  unfolding starts tick_begin idle
+  starts-found σ e =
+      starts-pick σ (front σ.queue)
+        (starts-tick (is_none σ.running) (is_stopped σ.phase) (idle S no_step σ)
+          (idle S invalid σ) (begin_pick S σ (front σ.queue)) e refl refl)
+
+mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) (s : ℕ) where
+  -- ── What is known of `s` at `w` ───────────────────────────────────────────
+
+  -- Below `m`, so below `m'`.
+  abbrev Sink : ℕ → ℕ → Type 0
+  Sink m m' = (a : ℕ) → ltb a m ≡ true → ltb a m' ≡ true
+
+  -- One more is below `m`, so it is below `m'`.
+  abbrev Drop : ℕ → ℕ → Type 0
+  Drop m m' = (a : ℕ) → ltb (suc a) m ≡ true → ltb a m' ≡ true
+
+  -- `s` is pending in the generation, and fewer than `m` of its pending
+  -- numbers are below `s`.
+  abbrev Kept : LifeOf S → ℕ → Type 0
+  Kept l m = Has S l s × (ltb (rank S s l) m ≡ true)
+
+  -- A step of `w` has taken `s`, or `s` is pending still.
+  abbrev Near : LifeOf S → ℕ → List (Ob S) → Type 0
+  Near l m lg = Began S lg w s ⊎ Kept l m
+
+  -- What is known of `w` within a transition. The number of its generation
+  -- is `g` at least; and if it is `g` and the generation is live, the above.
+  abbrev Hold : WS S → ℕ → List (Ob S) → Type 0
+  Hold ws m lg =
+      (ltb g (suc ws.gen) ≡ true) × (ws.gen ≡ g → is_live ws.life ≡ true → Near ws.life m lg)
+
+  -- The bound: `hi` between steps, `lo` within a step.
+  abbrev gap : ℕ → ℕ → State S → ℕ
+  gap hi lo σ = cond (is_none σ.running) hi lo
+
+  -- The property that every change keeps. It holds together with what ties
+  -- the steps that began to the state (Uar/Began.antt).
+  abbrev Track : ℕ → ℕ → State S → List (Ob S) → Type 0
+  Track hi lo σ lg = Link S σ lg × Hold (σ.worker w) (gap hi lo σ) lg
+
+  -- What TickBegin may use: if it takes another worker than `w`, or begins
+  -- init, what is below `hi` is below `lo`.
+  abbrev Turn : ℕ → ℕ → State S → Type 0
+  Turn hi lo σ =
+      ((x : S.Worker) → front σ.queue ≡ some x → ¬ (x ≡ w) → Sink hi lo)
+      × ((x : S.Worker) (mb : Mailbox S) (sl : Slots S)
+          → front σ.queue ≡ some x
+          → (σ.worker x).life ≡ live created mb sl
+          → Sink hi lo)
+
+  -- ── One generation ────────────────────────────────────────────────────────
+
+  kept-bound : (l : LifeOf S) (m m' : ℕ) → Sink m m' → Kept l m → Kept l m'
+  kept-bound l m m' f kp = (kp.0, f (rank S s l) kp.1)
+
+  -- The stage does not matter.
+  kept-stage : (stg stg' : Stage S.St) (mb : Mailbox S) (sl : Slots S) (m : ℕ)
+      → Kept (live stg mb sl) m
+      → Kept (live stg' mb sl) m
+  unfolding Has rank
+  kept-stage stg stg' mb sl m kp = kp
+
+  -- deliver: the message takes a number that is not below `s`.
+  kept-accept :
+      (n : ℕ) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (m : S.Msg) (c : ℕ)
+      → ltb n s ≡ false
+      → Kept (live stg mb sl) c
+      → Kept (live stg (mb ++ [ (n, m) ]) sl) c
+  unfolding Has rank
+  kept-accept n stg mb sl m c nl kp =
+      ( ⊎_elim (λ i. inl (inmail-more S s mb (n, m) i)) (λ k. inr k) kp.0,
+        subst (λ (r : ℕ). ltb r c ≡ true)
+          (sym (lows-snoc S s mb (n, m) (slows S s sl S.workers) nl))
+          kp.1 )
+
+  -- notify: a slot is written, and is below `s` or not as it was.
+  kept-slot :
+      (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (nw : Slot S.Code)
+      (c : ℕ)
+      → (SlotHas S (sl x) s → SlotHas S nw s)
+      → slot_low S s nw ≡ slot_low S s (sl x)
+      → Kept (live stg mb sl) c
+      → Kept (live stg mb (upd S.dec_worker sl x nw)) c
+  unfolding Has rank
+  kept-slot stg mb sl x nw c f e kp =
+      ( ⊎_elim (λ i. inl i) (λ k. inr (k.0, slot-keeps S s sl x nw k.0 f k.1)) kp.0,
+        subst (λ (r : ℕ). ltb (lows S s mb r) c ≡ true)
+          (sym (slows-same S s sl x nw S.workers e))
+          kp.1 )
+
+  -- The slot of a generation is written.
+  on-slot :
+      (l : LifeOf S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker)
+      (nw : Slot S.Code) (c : ℕ)
+      → l ≡ live stg mb sl
+      → (Kept (live stg mb sl) c → Kept (live stg mb (upd S.dec_worker sl x nw)) c)
+      → Kept l c
+      → Kept (with_slot S l x nw) c
+  unfolding with_slot
+  on-slot l stg mb sl x nw c pl k kp =
+      subst (λ (y : LifeOf S). Kept y c → Kept (with_slot S y x nw) c) (sym pl) k kp
+
+  -- What is pending after the head of the mailbox is taken.
+  msg-after :
+      (mb : Mailbox S) (sl : Slots S) (stg stg' : Stage S.St) (t : ℕ)
+      → HeadIs S mb t
+      → Has S (live stg mb sl) s
+      → (t ≡ s) ⊎ Has S (live stg' (tail mb) sl) s
+  unfolding Has
+  msg-after mb sl stg stg' t hd h =
+      ⊎_elim
+        (λ i. ⊎_elim (λ q. inl q) (λ j. inr (inl j)) (mail-took S s mb t hd i))
+        (λ k. inr (inr k))
+        h
+
+  -- TickBegin takes the message with the number `t`: it is `s`, or it is
+  -- below `s` and `s` is pending still.
+  kept-msg :
+      (x : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (t : ℕ) (m : S.Msg) (n : ℕ)
+      (hi lo : ℕ)
+      → Drop hi lo
+      → next_event S mb (least_slot S (S.watches x) sl) ≡ take_msg t m
+      → Neat S n mb sl
+      → Watching S x (live (ready st) mb sl)
+      → Kept (live (ready st) mb sl) hi
+      → (t ≡ s) ⊎ Kept (live running (tail mb) sl) lo
+  unfolding rank
+  kept-msg x st mb sl t m n hi lo dr pe nt wt kp =
+      let hd = (msg-taken S mb (least_slot S (S.watches x) sl) t m pe).0 in
+      ⊎_elim (λ q. inl q)
+        (λ i.
+          inr
+            ( i,
+              dr (lows S s (tail mb) (slows S s sl S.workers))
+                (subst (λ (r : ℕ). ltb r hi ≡ true)
+                  (lows-head S s mb t (slows S s sl S.workers) hd
+                    (msg-stays S x st mb sl t m n pe nt wt s i).1)
+                  kp.1) ))
+        (msg-after mb sl (ready st) running t hd kp.0)
+
+  -- What is pending after a slot is emptied.
+  down-after :
+      (mb : Mailbox S) (sl : Slots S) (stg stg' : Stage S.St) (y : S.Worker) (t g' : ℕ)
+      (r : Reason S.Code)
+      → sl y ≡ pending t g' r
+      → Has S (live stg mb sl) s
+      → (t ≡ s) ⊎ Has S (live stg' mb (upd S.dec_worker sl y empty)) s
+  unfolding Has
+  down-after mb sl stg stg' y t g' r pn h =
+      ⊎_elim (λ i. inr (inl i))
+        (λ k.
+          ⊎_elim (λ q. inl q) (λ j. inr (inr (k.0, j)))
+            (slot-took S s sl y t g' r k.0 pn k.1))
+        h
+
+  -- TickBegin takes the Down with the number `t`: it is `s`, or it is below
+  -- `s` and `s` is pending still.
+  kept-down :
+      (x : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (y : S.Worker) (t g' : ℕ)
+      (r : Reason S.Code) (n : ℕ) (hi lo : ℕ)
+      → Drop hi lo
+      → next_event S mb (least_slot S (S.watches x) sl) ≡ take_slot y
+      → sl y ≡ pending t g' r
+      → Neat S n mb sl
+      → Watching S x (live (ready st) mb sl)
+      → Kept (live (ready st) mb sl) hi
+      → (t ≡ s) ⊎ Kept (live running mb (upd S.dec_worker sl y empty)) lo
+  unfolding rank slot_low
+  kept-down x st mb sl y t g' r n hi lo dr pe pn nt wt kp =
+      ⊎_elim (λ q. inl q)
+        (λ i.
+          inr
+            ( i,
+              dr (lows S s mb (slows S s (upd S.dec_worker sl y empty) S.workers))
+                (subst (λ (c : ℕ). ltb c hi ≡ true)
+                  (ap (λ (k : ℕ). lows S s mb k)
+                      (slows-clear S s sl y empty S.workers (wf.every_worker y)
+                        (ap (λ (v : Slot S.Code). slot_low S s v) pn
+                          ∙ (down-stays S x st mb sl y t g' r n pe pn nt wt s i).1)
+                        refl)
+                    ∙ lows-suc S s mb (slows S s (upd S.dec_worker sl y empty) S.workers))
+                  kp.1) ))
+        (down-after mb sl (ready st) running y t g' r pn kp.0)
+
+  -- ── The observations and the bound ────────────────────────────────────────
+
+  -- One more observation.
+  grow : (l : LifeOf S) (m : ℕ) (lg : List (Ob S)) (o : Ob S)
+      → Near l m lg
+      → Near l m (lg ++ [ o ])
+  grow l m lg o d = ⊎_elim (λ b. inl (began-keep S lg o w s b)) (λ kp. inr kp) d
+
+  -- The generation is written.
+  recast : (l l' : LifeOf S) (m m' : ℕ) (lg : List (Ob S))
+      → (Kept l m → Kept l' m')
+      → Near l m lg
+      → Near l' m' lg
+  recast l l' m m' lg k d = ⊎_elim (λ b. inl b) (λ kp. inr (k kp)) d
+
+  -- A step begins.
+  onward : (l l' : LifeOf S) (m m' : ℕ) (lg : List (Ob S)) (o : Ob S)
+      → (Kept l m → Near l' m' (lg ++ [ o ]))
+      → Near l m lg
+      → Near l' m' (lg ++ [ o ])
+  onward l l' m m' lg o k d = ⊎_elim (λ b. inl (began-keep S lg o w s b)) (λ kp. k kp) d
+
+  -- TickEnd: the bound is `hi` again.
+  rise : (b : Bool) (hi lo : ℕ)
+      → Sink lo hi
+      → (a : ℕ)
+      → ltb a (cond b hi lo) ≡ true
+      → ltb a hi ≡ true
+  rise true hi lo up a h = h
+  rise false hi lo up a h = up a h
+
+  -- ── One worker ────────────────────────────────────────────────────────────
+
+  -- Only the observations and the bound differ.
+  moved : (ws : WS S) (m m' : ℕ) (lg lg' : List (Ob S))
+      → (Near ws.life m lg → Near ws.life m' lg')
+      → Hold ws m lg
+      → Hold ws m' lg'
+  moved ws m m' lg lg' k h = (h.0, (λ e l. k (h.1 e l)))
+
+  -- One worker is written. Its generation has the same number, and is live
+  -- only if it was.
+  point :
+      (x : S.Worker) (ws : WS S) (f : S.Worker → WS S) (m m' : ℕ) (lg lg' : List (Ob S))
+      → ws.gen ≡ (f x).gen
+      → (is_live ws.life ≡ true → is_live (f x).life ≡ true)
+      → (x ≡ w → Near (f x).life m lg → Near ws.life m' lg')
+      → (¬ (x ≡ w) → Near (f w).life m lg → Near (f w).life m' lg')
+      → Hold (f w) m lg
+      → Hold (upd S.dec_worker f x ws w) m' lg'
+  point x ws f m m' lg lg' pg lv k1 k2 h =
+      upd_cases S.dec_worker (λ (y : WS S). Hold y m' lg') f x ws w
+        (λ p.
+          ( subst (λ (c : ℕ). ltb g (suc c) ≡ true) (sym pg)
+              (subst (λ (c : S.Worker). ltb g (suc (f c).gen) ≡ true) (sym p) h.0),
+            (λ e l.
+              k1 p
+                ((subst (λ (c : S.Worker). Hold (f c) m lg) (sym p) h).1 (sym pg ∙ e) (lv l))) ))
+        (λ np. moved (f w) m m' lg lg' (k2 np) h)
+
+  -- One worker is written, and has no generation after it.
+  gone :
+      (x : S.Worker) (ws : WS S) (f : S.Worker → WS S) (m : ℕ) (lg lg' : List (Ob S))
+      → ws.gen ≡ (f x).gen
+      → is_live ws.life ≡ false
+      → (Near (f w).life m lg → Near (f w).life m lg')
+      → Hold (f w) m lg
+      → Hold (upd S.dec_worker f x ws w) m lg'
+  gone x ws f m lg lg' pg dd k h =
+      upd_cases S.dec_worker (λ (y : WS S). Hold y m lg') f x ws w
+        (λ p.
+          ( subst (λ (c : ℕ). ltb g (suc c) ≡ true) (sym pg)
+              (subst (λ (c : S.Worker). ltb g (suc (f c).gen) ≡ true) (sym p) h.0),
+            (λ e l. clash l dd) ))
+        (λ np. moved (f w) m m lg lg' k h)
+
+  -- startWorker: the new generation has the next number, which is not `g`.
+  renewed :
+      (x : S.Worker) (ws : WS S) (f : S.Worker → WS S) (m : ℕ) (lg lg' : List (Ob S))
+      → ws.gen ≡ suc (f x).gen
+      → (Near (f w).life m lg → Near (f w).life m lg')
+      → Hold (f w) m lg
+      → Hold (upd S.dec_worker f x ws w) m lg'
+  renewed x ws f m lg lg' pg k h =
+      upd_cases S.dec_worker (λ (y : WS S). Hold y m lg') f x ws w
+        (λ p.
+          ( subst (λ (c : ℕ). ltb g (suc c) ≡ true) (sym pg)
+              (ltb-step g (suc (f x).gen)
+                (subst (λ (c : S.Worker). ltb g (suc (f c).gen) ≡ true) (sym p) h.0)),
+            (λ e l.
+              clash
+                (subst (λ (c : ℕ). ltb c (suc (f x).gen) ≡ true) (sym e ∙ pg)
+                  (subst (λ (c : S.Worker). ltb g (suc (f c).gen) ≡ true) (sym p) h.0))
+                (ltb-irrefl (suc (f x).gen))) ))
+        (λ np. moved (f w) m m lg lg' k h)
+
+  -- ── Every change of the model ─────────────────────────────────────────────
+
+  -- Every change keeps what is known of `s` at `w`. `up` says that `lo` is at
+  -- most `hi`; `dr` says what the bound is after a step of `w` has taken a
+  -- number below `s`.
+  track-moves : (hi lo : ℕ)
+      → Sink lo hi
+      → Drop hi lo
+      → MovesAt S front (Turn hi lo) (Track hi lo)
+  unfolding
+      put_life put_worker put_slot raise lower is_live is_none NeatLife SlotHas Took KindHas
+      slot_low
+  track-moves hi lo up dr = record {
+    accepted = λ x m stg mb sl σ lg ha pp pl lt ne h.
+      ( (link-moves S front).accepted x m stg mb sl σ lg ha pp pl lt ne h.0,
+        point x (record (σ.worker x) { life = live stg (mb ++ [ (σ.seq, m) ]) sl }) σ.worker
+          (gap hi lo σ) (gap hi lo σ) lg lg
+          refl
+          (λ u. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+          (λ p d.
+            recast (σ.worker x).life (live stg (mb ++ [ (σ.seq, m) ]) sl) (gap hi lo σ)
+              (gap hi lo σ) lg
+              (λ kp.
+                kept-accept σ.seq stg mb sl m (gap hi lo σ)
+                  (ltb-asym s σ.seq
+                    (has-lt S σ.seq (σ.worker x).life s (h.0.numbered.each x) kp.0))
+                  (subst (λ (c : LifeOf S). Kept c (gap hi lo σ)) pl kp))
+              d)
+          (λ np d. d)
+          h.1 );
+    exhausted = λ σ lg pp e h. ((link-moves S front).exhausted σ lg pp e h.0, h.1);
+    ended = λ x r σ lg h.
+      ( (link-moves S front).ended x r σ lg h.0,
+        gone x (record (σ.worker x) { life = no_gen; last_reason = some r }) σ.worker
+          (gap hi lo σ) lg (lg ++ [ exited x (σ.worker x).gen r ])
+          refl refl
+          (grow (σ.worker w).life (gap hi lo σ) lg (exited x (σ.worker x).gen r))
+          h.1 );
+    halted = λ r σ lg dead h.
+      ( (link-moves S front).halted r σ lg dead h.0,
+        moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg (lg ++ [ runtime_stopped r ])
+          (grow (σ.worker w).life (gap hi lo σ) lg (runtime_stopped r))
+          h.1 );
+    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne h.
+      ( (link-moves S front).slot_set v x g' r stg mb sl k σ lg ns px pl pn ne h.0,
+        point v
+          (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending σ.seq g' r) })
+          σ.worker (gap hi lo σ) (gap hi lo σ) lg lg
+          refl
+          (λ u. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+          (λ p d.
+            recast (σ.worker v).life (with_slot S (σ.worker v).life x (pending σ.seq g' r))
+              (gap hi lo σ) (gap hi lo σ) lg
+              (λ kp.
+                on-slot (σ.worker v).life stg mb sl x (pending σ.seq g' r) (gap hi lo σ) pl
+                  (kept-slot stg mb sl x (pending σ.seq g' r) (gap hi lo σ)
+                    (λ i. absurd (subst (λ (n : Slot S.Code). SlotHas S n s) pn i))
+                    (ltb-asym s σ.seq
+                        (has-lt S σ.seq (σ.worker v).life s (h.0.numbered.each v) kp.0)
+                      ∙ sym (ap (λ (n : Slot S.Code). slot_low S s n) pn)))
+                  kp)
+              d)
+          (λ np d. d)
+          h.1 );
+    slot_kept = λ v x g' r stg mb sl k t g'' r' σ lg ns px pl pn h.
+      ( (link-moves S front).slot_kept v x g' r stg mb sl k t g'' r' σ lg ns px pl pn h.0,
+        point v
+          (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending t g' r) })
+          σ.worker (gap hi lo σ) (gap hi lo σ) lg lg
+          refl
+          (λ u. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+          (λ p d.
+            recast (σ.worker v).life (with_slot S (σ.worker v).life x (pending t g' r))
+              (gap hi lo σ) (gap hi lo σ) lg
+              (λ kp.
+                on-slot (σ.worker v).life stg mb sl x (pending t g' r) (gap hi lo σ) pl
+                  (kept-slot stg mb sl x (pending t g' r) (gap hi lo σ)
+                    (λ i. subst (λ (n : Slot S.Code). SlotHas S n s) pn i)
+                    (sym (ap (λ (n : Slot S.Code). slot_low S s n) pn)))
+                  kp)
+              d)
+          (λ np d. d)
+          h.1 );
+    started = λ x σ lg ns ne dd h.
+      ( (link-moves S front).started x σ lg ns ne dd h.0,
+        renewed x
+          (record {
+            gen = suc (σ.worker x).gen;
+            life = live created [] (λ y. empty);
+            last_reason = (σ.worker x).last_reason
+          })
+          σ.worker (gap hi lo σ) lg (lg ++ [ restarted x (suc (σ.worker x).gen) ])
+          refl
+          (grow (σ.worker w).life (gap hi lo σ) lg (restarted x (suc (σ.worker x).gen)))
+          h.1 );
+    raised = λ t σ lg h. ((link-moves S front).raised t σ lg h.0, h.1);
+    sup_started = λ t σ lg ns h.
+      ( (link-moves S front).sup_started t σ lg ns h.0,
+        moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg (lg ++ [ sup_restarted t ])
+          (grow (σ.worker w).life (gap hi lo σ) lg (sup_restarted t))
+          h.1 );
+    lowered = λ t σ lg ns h.
+      ( (link-moves S front).lowered t σ lg ns h.0,
+        moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg (lg ++ [ sup_exited t ])
+          (grow (σ.worker w).life (gap hi lo σ) lg (sup_exited t))
+          h.1 );
+    judged = λ t c r σ lg cs h.
+      ( (link-moves S front).judged t c r σ lg cs h.0,
+        moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg
+          (lg ++ [ decided t c (decision S t c r σ) ])
+          (grow (σ.worker w).life (gap hi lo σ) lg (decided t c (decision S t c r σ)))
+          h.1 );
+    noted = λ t c r σ lg e h. ((link-moves S front).noted t c r σ lg e h.0, h.1);
+    init_begun = λ x mb sl σ lg e ns pk pl bd h.
+      ( (link-moves S front).init_begun x mb sl σ lg e ns pk pl tt h.0,
+        point x (record (σ.worker x) { life = live initializing mb sl }) σ.worker hi lo lg
+          (lg ++ [ step_began x (σ.worker x).gen of_init ])
+          refl
+          (λ u. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+          (λ p d.
+            onward (σ.worker x).life (live initializing mb sl) hi lo lg
+              (step_began x (σ.worker x).gen of_init)
+              (λ kp.
+                inr
+                  (kept-bound (live initializing mb sl) hi lo (bd.1 x mb sl pk pl)
+                    (kept-stage created initializing mb sl hi
+                      (subst (λ (c : LifeOf S). Kept c hi) pl kp))))
+              d)
+          (λ np d.
+            onward (σ.worker w).life (σ.worker w).life hi lo lg
+              (step_began x (σ.worker x).gen of_init)
+              (λ kp. inr (kept-bound (σ.worker w).life hi lo (bd.1 x mb sl pk pl) kp))
+              d)
+          (subst (λ (b : Bool). Hold (σ.worker w) (cond b hi lo) lg) e h.1) );
+    msg_begun = λ x st mb sl t m σ lg e ns pk pl pe bd h.
+      ( (link-moves S front).msg_begun x st mb sl t m σ lg e ns pk pl pe tt h.0,
+        point x (record (σ.worker x) { life = live running (tail mb) sl }) σ.worker hi lo lg
+          (lg ++ [ step_began x (σ.worker x).gen (of_msg t) ])
+          refl
+          (λ u. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+          (λ p d.
+            onward (σ.worker x).life (live running (tail mb) sl) hi lo lg
+              (step_began x (σ.worker x).gen (of_msg t))
+              (λ kp.
+                ⊎_elim
+                  (λ q.
+                    inl
+                      (began-new S lg (step_began x (σ.worker x).gen (of_msg t)) w s (p, q)))
+                  (λ kq. inr kq)
+                  (kept-msg x st mb sl t m σ.seq hi lo dr pe
+                    (subst (λ (c : LifeOf S). NeatLife S σ.seq c) pl (h.0.numbered.each x))
+                    (subst (λ (c : LifeOf S). Watching S x c) pl (h.0.watched x))
+                    (subst (λ (c : LifeOf S). Kept c hi) pl kp)))
+              d)
+          (λ np d.
+            onward (σ.worker w).life (σ.worker w).life hi lo lg
+              (step_began x (σ.worker x).gen (of_msg t))
+              (λ kp. inr (kept-bound (σ.worker w).life hi lo (bd.0 x pk np) kp))
+              d)
+          (subst (λ (b : Bool). Hold (σ.worker w) (cond b hi lo) lg) e h.1) );
+    down_begun = λ x st mb sl y t g' r σ lg e ns pk pl pe pn bd h.
+      ( (link-moves S front).down_begun x st mb sl y t g' r σ lg e ns pk pl pe pn tt h.0,
+        point x (record (σ.worker x) { life = live running mb (upd S.dec_worker sl y empty) })
+          σ.worker hi lo lg (lg ++ [ step_began x (σ.worker x).gen (of_down t y g' r) ])
+          refl
+          (λ u. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+          (λ p d.
+            onward (σ.worker x).life (live running mb (upd S.dec_worker sl y empty)) hi lo lg
+              (step_began x (σ.worker x).gen (of_down t y g' r))
+              (λ kp.
+                ⊎_elim
+                  (λ q.
+                    inl
+                      (began-new S lg (step_began x (σ.worker x).gen (of_down t y g' r)) w s
+                        (p, q)))
+                  (λ kq. inr kq)
+                  (kept-down x st mb sl y t g' r σ.seq hi lo dr pe pn
+                    (subst (λ (c : LifeOf S). NeatLife S σ.seq c) pl (h.0.numbered.each x))
+                    (subst (λ (c : LifeOf S). Watching S x c) pl (h.0.watched x))
+                    (subst (λ (c : LifeOf S). Kept c hi) pl kp)))
+              d)
+          (λ np d.
+            onward (σ.worker w).life (σ.worker w).life hi lo lg
+              (step_began x (σ.worker x).gen (of_down t y g' r))
+              (λ kp. inr (kept-bound (σ.worker w).life hi lo (bd.0 x pk np) kp))
+              d)
+          (subst (λ (b : Bool). Hold (σ.worker w) (cond b hi lo) lg) e h.1) );
+    out_added = λ o σ lg ig lt h. ((link-moves S front).out_added o σ lg ig lt h.0, h.1);
+    step_done = λ x r σ lg pr al h.
+      ( (link-moves S front).step_done x r σ lg pr al h.0,
+        moved (σ.worker w) (gap hi lo σ) hi lg
+          (lg ++ [ step_ended x (σ.worker x).gen (outcome r) ])
+          (λ d.
+            grow (σ.worker w).life hi lg (step_ended x (σ.worker x).gen (outcome r))
+              (recast (σ.worker w).life (σ.worker w).life (gap hi lo σ) hi lg
+                (kept-bound (σ.worker w).life (gap hi lo σ) hi
+                  (rise (is_none σ.running) hi lo up))
+                d))
+          h.1 );
+    settled = λ x st act stg mb sl σ lg pl h.
+      ( (link-moves S front).settled x st act stg mb sl σ lg pl h.0,
+        point x (record (σ.worker x) { life = live (ready st) mb sl }) σ.worker (gap hi lo σ)
+          (gap hi lo σ) lg lg
+          refl
+          (λ u. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+          (λ p d.
+            recast (σ.worker x).life (live (ready st) mb sl) (gap hi lo σ) (gap hi lo σ) lg
+              (λ kp.
+                kept-stage stg (ready st) mb sl (gap hi lo σ)
+                  (subst (λ (c : LifeOf S). Kept c (gap hi lo σ)) pl kp))
+              d)
+          (λ np d. d)
+          h.1 );
+    advanced = λ dt σ lg e ns nlt h. ((link-moves S front).advanced dt σ lg e ns nlt h.0, h.1);
+    out_drained = λ σ lg e h. ((link-moves S front).out_drained σ lg e h.0, h.1)
+  }
+
+  -- ── One operation ─────────────────────────────────────────────────────────
+
+  -- With one bound, nothing is asked of TickBegin.
+  same-turn : (c : ℕ) (σ : State S) → Turn c c σ
+  same-turn c σ = ((λ x pk ne a h. h), (λ x mb sl pk pl a h. h))
+
+  -- No change brings a number below `s` to the generation.
+  weak : (c : ℕ) → MovesAt S front (Turn c c) (Track c c)
+  weak c =
+      track-moves c c (λ a h. h)
+        (λ a h. ltb-chain a (suc a) c (ltb-step a (suc a) (ltb-self a)) h)
+
+  -- A step of `w` that does not take `s` takes a number below it.
+  strict : (n : ℕ) → MovesAt S front (Turn (suc n) n) (Track (suc n) n)
+  unfolding ltb
+  strict n = track-moves (suc n) n (λ a h. ltb-step a n h) (λ a h. h)
+
+  -- to and from the property with one bound
+  flat : (b : Bool) (ws : WS S) (c : ℕ) (lg : List (Ob S))
+      → Hold ws c lg
+      → Hold ws (cond b c c) lg
+  flat true ws c lg h = h
+  flat false ws c lg h = h
+
+  unflat : (b : Bool) (ws : WS S) (c : ℕ) (lg : List (Ob S))
+      → Hold ws (cond b c c) lg
+      → Hold ws c lg
+  unflat true ws c lg h = h
+  unflat false ws c lg h = h
+
+  -- Any inputs.
+  keep : (ins : List (Input S)) (a : Acc S) (c : ℕ)
+      → Link S a.st a.log
+      → Hold (a.st.worker w) c a.log
+      → Link S (run S front ins a).st (run S front ins a).log
+        × Hold ((run S front ins a).st.worker w) c (run S front ins a).log
+  keep ins a c lk h =
+      let r =
+        run-moves-at S wf front (Turn c c) (Track c c) (weak c) ins a
+          (λ inp b u. same-turn c (apply S front inp b).st)
+          (same-turn c a.st)
+          (lk, flat (is_none a.st.running) (a.st.worker w) c a.log h)
+      in
+      ( r.0,
+        unflat (is_none (run S front ins a).st.running) ((run S front ins a).st.worker w) c
+          (run S front ins a).log r.1 )
+
+  -- A tick that begins a step of `w` takes `w`, which has begun init before.
+  step-turn : (σ : State S) (n : ℕ)
+      → starts S w (tick_begin S front σ).out ≡ true
+      → Turn (suc n) n σ
+  unfolding is_new
+  step-turn σ n e =
+      let f = starts-found S w σ e in
+      ( (λ x pk ne a h. absurd (ne (some-injective x f.0 (sym pk ∙ f.1.0) ∙ f.1.1.0))),
+        (λ x mb sl pk pl a h.
+          clash (ap (λ (l : LifeOf S). is_new S l) pl)
+            (subst (λ (c : S.Worker). is_new S (σ.worker c).life ≡ false)
+              (some-injective f.0 x (sym f.1.0 ∙ pk))
+              f.1.1.1)) )
+
+  -- A tick that begins a step of `w`: TickBegin with the bound one less, and
+  -- the rest of the tick.
+  tick-step : (act : Actors S) (a : Acc S) (n : ℕ)
+      → Calm S a.st
+      → starts S w (tick_begin S front a.st).out ≡ true
+      → Link S a.st a.log
+      → Hold (a.st.worker w) (suc n) a.log
+      → Link S (perform S front (op_tick act) a).st (perform S front (op_tick act) a).log
+        × Hold ((perform S front (op_tick act) a).st.worker w) n
+            (perform S front (op_tick act) a).log
+  unfolding perform inputs run apply step is_none
+  tick-step act a n cm e lk h =
+      let r =
+        apply-moves-at S wf front (Turn (suc n) n) (Track (suc n) n) (strict n)
+          (of_step tick_begin_in) a
+          (step-turn a.st n e)
+          ( lk,
+            subst
+              (λ (o : Option S.Worker). Hold (a.st.worker w) (cond (is_none o) (suc n) n) a.log)
+              (sym cm.at_rest) h )
+      in
+      keep (reply S act (tick_begin S front a.st).out) (apply S front (of_step tick_begin_in) a)
+        n r.0
+        (subst
+          (λ (b : Bool).
+            Hold ((tick_begin S front a.st).state.worker w) (cond b (suc n) n)
+              (a.log ++ (tick_begin S front a.st).obs))
+          (begun-busy S a.st (tick_begin S front a.st).state (tick_begin S front a.st).out
+            (tick_begin-begun S front a.st cm.at_rest)
+            (starts-begins S w (tick_begin S front a.st).out e))
+          r.1)
+
+  -- Where (A2) holds, what is known of `w` is what is known of `s`.
+  hold : (σ : State S) (c : ℕ) (lg : List (Ob S))
+      → Alive S w g σ
+      → Near (σ.worker w).life c lg
+      → Hold (σ.worker w) c lg
+  hold σ c lg al d =
+      ( subst (λ (k : ℕ). ltb k (suc (σ.worker w).gen) ≡ true) al.0
+          (ltb-self (σ.worker w).gen),
+        (λ e l. d) )
+
+  -- An operation of the host, or a tick that begins no step of `w`.
+  other : (op : Op S) (a : Acc S) (c : ℕ)
+      → Link S a.st a.log
+      → Alive S w g a.st
+      → Near (a.st.worker w).life c a.log
+      → Alive S w g (perform S front op a).st
+      → Link S (perform S front op a).st (perform S front op a).log
+        × Near ((perform S front op a).st.worker w).life c (perform S front op a).log
+  unfolding perform
+  other op a c lk al d al' =
+      let r = keep (inputs S front op a.st) a c lk (hold a.st c a.log al d) in
+      (r.0, r.1.1 al'.0 al'.1)
+
+  -- A tick that begins a step of `w`.
+  stepped : (act : Actors S) (a : Acc S) (n : ℕ)
+      → Calm S a.st
+      → starts S w (tick_begin S front a.st).out ≡ true
+      → Link S a.st a.log
+      → Alive S w g a.st
+      → Near (a.st.worker w).life (suc n) a.log
+      → Alive S w g (perform S front (op_tick act) a).st
+      → Link S (perform S front (op_tick act) a).st (perform S front (op_tick act) a).log
+        × Near ((perform S front (op_tick act) a).st.worker w).life n
+            (perform S front (op_tick act) a).log
+  stepped act a n cm e lk al d al' =
+      let r = tick-step act a n cm e lk (hold a.st (suc n) a.log al d) in
+      (r.0, r.1.1 al'.0 al'.1)
+
+  -- ── A row of operations ───────────────────────────────────────────────────
+
+  -- BW-2, from any state between steps where the steps that began are tied
+  -- to the state.
+  hands : (ops : List (Op S)) (a : Acc S) (n : ℕ)
+      → Calm S a.st
+      → Link S a.st a.log
+      → Throughout S w g ops a
+      → Near (a.st.worker w).life (suc n) a.log
+      → ltb n (wsteps S w ops a) ≡ true
+      → Hands S w s (suc n) ops a
+  unfolding Hands Throughout wsteps ltb more
+  hands [] a n cm lk th d lt = clash lt (ltb-zero n)
+  hands (op_host i ∷ ops) a n cm lk th d lt =
+      let r =
+        other (op_host i) a (suc n) lk th.0 d
+          (first S w g ops (perform S front (op_host i) a) th.1)
+      in
+      hands ops (perform S front (op_host i) a) n
+        (perform-taken S wf front (op_host i) a cm).1 r.0 th.1 r.1 lt
+  hands (op_tick act ∷ ops) a zero cm lk th d lt =
+      either (starts S w (tick_begin S front a.st).out)
+        (λ e.
+          inl
+            ( e,
+              ⊎_elim (λ b. inl b)
+                (λ kp.
+                  clash kp.1
+                    (ltb-zero (rank S s ((perform S front (op_tick act) a).st.worker w).life)))
+                (stepped act a zero cm e lk th.0 d
+                  (first S w g ops (perform S front (op_tick act) a) th.1)).1 ))
+        (λ e.
+          inr
+            ( e,
+              (let r =
+                 other (op_tick act) a (suc zero) lk th.0 d
+                   (first S w g ops (perform S front (op_tick act) a) th.1)
+               in
+               hands ops (perform S front (op_tick act) a) zero
+                 (perform-taken S wf front (op_tick act) a cm).1 r.0 th.1 r.1
+                 (subst
+                   (λ (c : Bool).
+                     ltb zero (more c (wsteps S w ops (perform S front (op_tick act) a))) ≡ true)
+                   e lt)) ))
+  hands (op_tick act ∷ ops) a (suc n) cm lk th d lt =
+      either (starts S w (tick_begin S front a.st).out)
+        (λ e.
+          inl
+            ( e,
+              (let r =
+                 stepped act a (suc n) cm e lk th.0 d
+                   (first S w g ops (perform S front (op_tick act) a) th.1)
+               in
+               inr
+                 (hands ops (perform S front (op_tick act) a) n
+                   (perform-taken S wf front (op_tick act) a cm).1 r.0 th.1 r.1
+                   (subst
+                     (λ (c : Bool).
+                       ltb (suc n) (more c (wsteps S w ops (perform S front (op_tick act) a)))
+                       ≡ true)
+                     e lt))) ))
+        (λ e.
+          inr
+            ( e,
+              (let r =
+                 other (op_tick act) a (suc (suc n)) lk th.0 d
+                   (first S w g ops (perform S front (op_tick act) a) th.1)
+               in
+               hands ops (perform S front (op_tick act) a) (suc n)
+                 (perform-taken S wf front (op_tick act) a cm).1 r.0 th.1 r.1
+                 (subst
+                   (λ (c : Bool).
+                     ltb (suc n) (more c (wsteps S w ops (perform S front (op_tick act) a)))
+                     ≡ true)
+                   e lt)) ))
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- BW-2. After any row of operations from the initial state, let the number
+  -- `s` be pending at `w`, with at most `j` pending numbers of `w` below it,
+  -- and let the generation `g` of `w` be live there and after every operation
+  -- of the row `ops`. If more than `j` ticks of `ops` begin a step of `w`,
+  -- the step that one of the first `j + 1` of them begins takes `s`.
+  pub bw2 : (before ops : List (Op S)) (w : S.Worker) (g s j : ℕ)
+      → Has S ((play S front before (fresh S (init S))).st.worker w).life s
+      → ltb (rank S s ((play S front before (fresh S (init S))).st.worker w).life) (suc j) ≡ true
+      → Throughout S w g ops (play S front before (fresh S (init S)))
+      → ltb j (wsteps S w ops (play S front before (fresh S (init S)))) ≡ true
+      → Hands S w s (suc j) ops (play S front before (fresh S (init S)))
+  bw2 before ops w g s j hs rk th lt =
+      hands S wf w g s ops (play S front before (fresh S (init S))) j
+        (reachable-rest S wf front before)
+        (subst (λ (a : Acc S). Link S a.st a.log)
+          (sym (play-run S front before (fresh S (init S))))
+          (reachable-link S wf front (flatten S front before (fresh S (init S)))))
+        th
+        (inr (hs, rk))
+        lt
