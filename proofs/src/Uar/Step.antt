@@ -8,7 +8,7 @@
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], length, reverse, tail, ◌++◌, ◌∷◌
 from std.Logic use ite
-from std.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from std.Nat use suc, ℕ, ◌+◌, ◌-◌
 from std.Option use Option, none, some
 from uar.Uar.Io use
     Dest, EmitResult, Event, HostInput, HostOut, Input, Internal, Kind, Node, Obs, Outcome,

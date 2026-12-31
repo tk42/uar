@@ -5,11 +5,15 @@ from std.List use List, [], ◌∷◌
 from std.Nat use ℕ
 from std.Path use refl, subst, sym, ◌≡◌
 from uar.Uar.Io use
-    Input, Obs, advance_in, ctx_emit_in, ctx_send_in, drain_in, fail, init_ok, inject_in, next,
-    of_host, of_step, shutdown_in, tick_begin_in, tick_end_in, to_addr
+    Input, Obs, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided, drain_in, ended_fail,
+    ended_init_ok, ended_next, exited, fail, init_ok, inject_in, next, of_down, of_host, of_init,
+    of_msg, of_step, restarted, runtime_stopped, shutdown_in, step_began, step_ended, sup_exited,
+    tick_begin_in, tick_end_in, to_addr
 from uar.Uar.Model use model
 from uar.Uar.Step use Acc, fresh, run
-from uar.Uar.Types use Phase, Spec, front, init, permanent
+from uar.Uar.Types use
+    Phase, Spec, escalate, failed, front, init, permanent, restart, root_restart_limit, shutdown,
+    stopped
 
 pub data W : Type 0 where
   wa wb : W
@@ -127,3 +131,49 @@ scenario-phase = scenario-end.st.phase
 scenario-drained : List ℕ
 unfolding model scenario scenario-end
 scenario-drained = scenario-end.st.drained
+
+-- What the run shows, each line against docs/semantics.md:
+--   the message to `wa` (number 1) is handed over before the Down (number 2);
+--   the Down names the generation that ended and its reason;
+--   the second failure, inside the window, makes the root give up;
+--   the subtree is ended before the runtime stops.
+scenario-log-is : scenario-end.log ≡ [
+    step_began wa 0 of_init,
+    step_ended wa 0 ended_init_ok,
+    step_began wb 0 of_init,
+    step_ended wb 0 ended_init_ok,
+    step_began wb 0 (of_msg 0),
+    step_ended wb 0 (ended_fail 9),
+    exited wb 0 (failed 9),
+    decided tt (a_worker wb) restart,
+    restarted wb 1,
+    step_began wa 0 (of_msg 1),
+    step_ended wa 0 ended_next,
+    step_began wb 1 of_init,
+    step_ended wb 1 ended_init_ok,
+    step_began wa 0 (of_down 2 wb 0 (failed 9)),
+    step_ended wa 0 ended_next,
+    step_began wb 1 (of_msg 3),
+    step_ended wb 1 (ended_fail 4),
+    exited wb 1 (failed 4),
+    decided tt (a_worker wb) escalate,
+    exited wa 0 shutdown,
+    sup_exited tt,
+    runtime_stopped root_restart_limit
+  ]
+unfolding model scenario scenario-end
+scenario-log-is = refl
+
+-- The first stop reason is kept: the later shutdown does not replace it.
+scenario-phase-is : scenario-end.st.phase ≡ stopped root_restart_limit
+unfolding model scenario scenario-end
+scenario-phase-is = refl
+
+-- The accepted output is still handed out after the runtime has stopped.
+scenario-drained-is : scenario-end.st.drained ≡ [ 7 ]
+unfolding model scenario scenario-end
+scenario-drained-is = refl
+
+scenario-outbox-is : scenario-end.st.outbox ≡ []
+unfolding model scenario scenario-end
+scenario-outbox-is = refl
