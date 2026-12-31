@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの1つ(deliver、Core Semantics §4.2)について、その層とモデルの一致を証明した。Rattle のコードはまだ書いていない。
+**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)について、その層とモデルの一致を証明した。Rattle のコードはまだ書いていない。
 
 ## 1. 決めたこと
 
@@ -32,23 +32,34 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 
 ## 2. 証明したこと
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52937951755](https://github.com/tk42/uar/actions/runs/52937951755) で、`refine/` の 68 宣言がすべて受理された。同じ実行で `proofs/` の 1576 宣言も受理されている。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [RUNID](https://github.com/tk42/uar/actions/runs/RUNID) で、`refine/` の 110 宣言がすべて受理された。同じ実行で `proofs/` の 1576 宣言も受理されている。
 
 | モジュール | 内容 | 宣言 |
 | --- | --- | --- |
 | `Numbers.antt` | `unary` と、数の判定と演算の一致 | 9 |
-| `Kernel.antt` | 状態(`CState`)、設定(`Config`)、enqueue(§4.1)、deliver(§4.2) | 19 |
-| `Deliver.antt` | 状態の対応 `Sim` と、deliver がそれを保つこと | 27 |
-| `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver の評価 | 13 |
+| `Kernel.antt` | 状態(`CState`)、設定(`Config`)、観測イベント(`CObs`)、enqueue(§4.1)、deliver(§4.2)、endGeneration(§4.3)、halt(§4.7) | 34 |
+| `Sim.antt` | 番号付け `Frame`、状態の対応 `Sim`、実行キューについての補題 | 34 |
+| `Deliver.antt` | deliver が `Sim` を保ち、同じ答えを返すこと | 7 |
+| `Halt.antt` | endGeneration と halt が `Sim` を保ち、同じ観測イベントを出すこと | 9 |
+| `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver と halt の評価 | 17 |
 
 **状態の対応。** `Sim c σ` は、Kernel の状態 `c` がモデルの状態 `σ` を表すことを言う。
 
-- `σ` の数(時刻、通し番号、世代、Mailbox の中の通し番号)は、`c` の数を `unary` で写したものである。
-- `σ` のワーカー `w` の状態は、`c` の列 `workers` の位置 `ix w` にある。`ix w` は列の長さより小さい。
-- `σ` の実行キューの各ワーカーを位置に写すと、`c` の実行キューになる。
+- `σ` の数(時刻、通し番号、世代、Mailbox の中の通し番号、再起動の履歴の時刻)は、`c` の数を `unary` で写したものである。
+- `σ` のワーカー `w` の状態は、`c` の列 `workers` の位置 `ix w` にある。Supervisor `t` の状態は、列 `sups` の位置 `sx t` にある。どちらの位置も列の長さより小さい。`workers` の長さは、ワーカーの数である。
+- `σ` の実行キューの各ワーカーを位置に写すと、`c` の実行キューになる。実行中のワーカーも同じである。
 - フェーズと Outbox は同じである。
 
-**番号付けの仮定。** 定理は、モデルの `Spec` と、その番号付け `Frame` を引数に取る。`Frame` は次を仮定する。ワーカーに位置を与える関数 `ix` が単射であること。runtime 識別子に数を与える関数 `rx` が単射で、自分の識別子が設定の値に写ること。Mailbox の容量と通し番号の上限が、設定の値を `unary` で写したものであること。ワーカーの型を特定の型に固定していないので、番号を付けられる `Spec` なら何にでも使える。
+観測イベントの列は、モデルの列の各イベントを Kernel の形に写したもの(ワーカーと Supervisor を位置に、数をネイティブな数に)と等しい、という形で対応させる。
+
+**番号付けの仮定。** 定理は、モデルの `Spec` と、その番号付け `Frame` を引数に取る。`Frame` は次を仮定する。
+
+- ワーカーに位置を与える関数 `ix` と、Supervisor に位置を与える関数 `sx` が単射であること。
+- ワーカーの位置が宣言の順に 0 から並ぶこと。正確には、宣言の逆順に読んだ位置の列が、ワーカーの数から 1 ずつ減る列であること(`order`)。halt はワーカーを宣言の逆順に終了させ、Kernel は位置を上から数え下ろすので、これが要る。
+- runtime 識別子に数を与える関数 `rx` が単射で、自分の識別子が設定の値に写ること。
+- Mailbox の容量、通し番号の上限、時刻の上限が、設定の値を `unary` で写したものであること。
+
+ワーカーの型を特定の型に固定していないので、番号を付けられる `Spec` なら何にでも使える。
 
 **定理。**
 
@@ -56,27 +67,39 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
         → Sim S F c σ
         → Agree (c_deliver F.cfg (dest_down S F d) m c) (deliver S d m σ)
 
-`Agree p q` は、2つの結果の状態がまた `Sim` で対応し、2つの返り値(`Accepted`、`Full` など)が等しいことである。つまり、対応する状態から deliver を行うと、対応する状態に移り、同じ答えを返す。
+    ended-sim : (w : S.Worker) (r : Reason S.Code) (ca : KA S) (a : Acc S)
+        → ASim S F ca a
+        → ASim S F (c_end_generation (F.ix w) r ca) (end_generation S w r a)
+
+    halt-sim : (sr : StopReason) (ca : KA S) (a : Acc S)
+        → ASim S F ca a
+        → ASim S F (c_halt sr ca) (halt S sr a)
+
+`Agree p q` は、2つの結果の状態がまた `Sim` で対応し、2つの返り値(`Accepted`、`Full` など)が等しいことである。`ASim` は、状態が `Sim` で対応し、そこまでの観測イベントの列が対応することである。つまり、対応する状態から同じ手続きを行うと、対応する状態に移り、同じ答えを返し、同じ観測イベントを出す。
 
 **空虚でないことの確認。**
 
 - `Sample.antt` で、モデルの例(`proofs/src/Uar/Example.antt` の、Supervisor 1つとワーカー2つの木)に番号を付け、`Frame` の仮定をすべて満たした。初期状態どうしが `Sim` で対応することも示した(`first-sim`)。定理の仮定は満たせる。
-- 同じモジュールで、Kernel の deliver を具体的な状態で評価した。`wa` へ `ping` を送ると、返り値は `Accepted`、メッセージは通し番号 0 で位置 0 の Mailbox に入り、次の通し番号は 1 になり、実行キューは変わらない。4つとも `refl` で通る。
-- Kernel の定義を1か所ずつ誤らせた13通りを、すべて拒否した(`tests/negative/antt/refine.mutants`)。どれも、名指しした証明の中で拒否されている。通し番号を進めない、容量を1つ多く見る、メッセージに次の番号を付ける、隣の位置に書く、created のワーカーをキューに入れる、キューに二重に入れる、Pid の世代を見ない、Addr 宛てに Gone を返す、停止後に受理する、別の runtime 宛てを配送する、満杯なのに受理する、`unary` が1つ数え落とす、例の2つのワーカーを同じ位置に置く。
+- 同じモジュールで、Kernel の手続きを具体的な状態で評価した。どれも `refl` で通る。
+  - deliver。`wa` へ `ping` を送ると、返り値は `Accepted`、メッセージは通し番号 0 で位置 0 の Mailbox に入り、次の通し番号は 1 になり、実行キューは変わらない。
+  - halt。初期状態で行うと、観測イベントは「位置 1 のワーカーの終了、位置 0 のワーカーの終了、runtime の停止」の順になり、フェーズは Stopped、Supervisor は稼働していない状態になる。
+- Kernel の定義を1か所ずつ誤らせた20通りを、すべて拒否した(`tests/negative/antt/refine.mutants`)。どれも、名指しした証明の中で拒否されている。
+  - deliver(11通り): 通し番号を進めない、容量を1つ多く見る、メッセージに次の番号を付ける、隣の位置に書く、created のワーカーをキューに入れる、キューに二重に入れる、Pid の世代を見ない、Addr 宛てに Gone を返す、停止後に受理する、別の runtime 宛てを配送する、満杯なのに受理する。
+  - endGeneration と halt(7通り): 終了したワーカーをキューに残す、終了の観測イベントに次の世代を書く、生存していないワーカーを終了させる、ワーカーを宣言の順に終了させる、Supervisor を稼働中のままにする、キューを空にしない、停止の観測イベントを出さない。
+  - その他(2通り): `unary` が1つ数え落とす、例の2つのワーカーを同じ位置に置く。
 
-**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`first-sim`、`sample-agrees` を遅いカーネルで再検査した。3つとも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1487 項目に依存し、そのうち 154 項目がネイティブコードの答えを使っている。
+**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`first-sim`、`sample-agrees` を遅いカーネルで再検査した。4つとも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` の値は、上の実行の出力にある。
 
 ## 3. まだ確かめていないこと
 
 - **Rattle の側。** Rattle のコードは書いていない。次のことは未確認である。`refine/` を Rattle の論理にライブラリとして取り込めるか(`nat` 拡張を使うライブラリである)。Rattle の構造体の契約上の値を `CState` にできるか。Kernel の関数に対して述べた契約を既定のタクティクが解くか。Kernel の関数は `unfoldable` で書いてあり、既定のタクティクからは中身が見えない。`abbrev` にする必要があるかもしれない。
-- **ほかの手続き。** 証明したのは deliver だけである。endGeneration、notify、startWorker、halt、decide、TickBegin、TickEnd、ホスト操作は、Kernel の側の定義もまだ無い。
-- **`Sim` が持たないもの。** 実行中のワーカー(`running`)と Supervisor の状態は、`Sim` にまだ入っていない。それらを使う手続きを書くときに足す。
-- **watch slot の対応。** deliver は slot に触れない。slot の列がモデルの slot をどう表すかは、`Frame` の引数(`Slots`)にしてあり、まだ定義していない。notify を書くときに決める。
+- **ほかの手続き。** 証明したのは deliver、endGeneration、halt である。notify、startWorker、startSubtree、decide、terminate、TickBegin、TickEnd、ホスト操作は、Kernel の側の定義もまだ無い。
+- **watch slot の対応。** ここまでの手続きは slot に触れない。slot の列がモデルの slot をどう表すかは、`Frame` の引数(`Slots`)にしてあり、まだ定義していない。notify を書くときに決める。
 - **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
 - **モデルの性質を実装へ移すこと。** Phase 1 の定理(I-1〜I-12 など)はモデルの状態について述べてある。`Sim` を通して Kernel の状態についての言明にすることは、まだしていない。
 
 ## 4. 次の作業
 
 1. Rattle の側で、同じ deliver を1つ書く。構造体の契約上の値を `CState` にし、`c_deliver` に対して契約を述べ、VM でビルドする。§3 の最初の項目がここで分かる。
-2. Kernel の残りの手続きを、モデルの順(§4.1〜§4.7、§5)に書き、それぞれの一致を証明する。`Sim` に `running` と Supervisor を足す。
+2. Kernel の残りの手続きを書き、それぞれの一致を証明する。次は、halt だけを使うホスト操作(advance、inject、drain、shutdown)である。
 3. 設定から `Spec` と `Frame` を作る。

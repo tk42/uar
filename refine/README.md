@@ -19,10 +19,15 @@ The contracts of the Rattle code are to be stated against the functions of
     src/Numbers.antt     a native number as a unary one; the model's tests
                          and operations on numbers agree with the native ones
     src/Kernel.antt      the state and the procedures over native numbers
-    src/Deliver.antt     how a state of the kernel stands for a state of the
-                         model (`Sim`); deliver keeps it (`deliver-sim`)
-    src/Sample.antt      the tree of the model's example, numbered; one
-                         deliver on it, evaluated
+    src/Sim.antt         how a specification of the model is numbered
+                         (`Frame`), and how a state of the kernel stands for
+                         a state of the model (`Sim`)
+    src/Deliver.antt     deliver keeps `Sim` and answers the same
+                         (`deliver-sim`)
+    src/Halt.antt        endGeneration and halt keep `Sim` and observe the
+                         same (`ended-sim`, `halt-sim`)
+    src/Sample.antt      the tree of the model's example, numbered; deliver
+                         and halt on it, evaluated
 
 ## Checking
 
