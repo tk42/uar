@@ -41,3 +41,13 @@ inject-does-not-halt|src/Ops.antt|s/^  c_halt_if_stopping (stopping sr) a = c_ha
 drain-keeps-outbox|src/Ops.antt|s/(record { state = record c { outbox = \[\] }; out/(record { state = c; out/|drain-sim
 shutdown-twice|src/Ops.antt|s/^c_shut_out (stopped r) = shut_down r$/c_shut_out (stopped r) = host_invalid/|shut-out-same
 shutdown-other-reason|src/Ops.antt|s/(c_shut_result (c_halt host_shutdown (c_fresh c))))/(c_shut_result (c_halt counter_exhausted (c_fresh c))))/|shutdown-sim
+
+# notify
+notify-keeps-number|src/Watch.antt|s/^            seq = suc a\.st\.seq;$/            seq = a.st.seq;/|slot-sim
+notify-does-not-wake|src/Watch.antt|s/^            queue = c_wake stg v a\.st\.queue$/            queue = a.st.queue/|slot-sim
+notify-renumbers-old-entry|src/Watch.antt|s/record { st = c_put_slot v x (c_pending s g r) a\.st; log = a\.log }/record { st = c_put_slot v x (c_pending a.st.seq g r) a.st; log = a.log }/|slot-sim
+notify-keeps-old-generation|src/Watch.antt|s/record { st = c_put_slot v x (c_pending s g r) a\.st; log = a\.log }/record { st = c_put_slot v x (c_pending s g' r) a.st; log = a.log }/|slot-sim
+notify-reads-watchers-slot|src/Watch.antt|s/c_notify_slot v x g r stg (get_or sl x c_empty) a$/c_notify_slot v x g r stg (get_or sl v c_empty) a/|life-sim
+notify-writes-next-slot|src/Watch.antt|s/^  c_with_slot (c_live stg mb sl) x n = c_live stg mb (set sl x n)$/  c_with_slot (c_live stg mb sl) x n = c_live stg mb (set sl (suc x) n)/|life-set
+notify-ignores-watches|src/Watch.antt|s/(cond (c_has x (get_or sh\.watches v \[\]))/(cond (c_has x (get_or sh.watches x []))/|one-sim
+notify-last-place-first|src/Watch.antt|s/^upto (suc k) = upto k ++ \[ k \]$/upto (suc k) = k ∷ upto k/|up-down

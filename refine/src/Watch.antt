@@ -1,0 +1,84 @@
+-- notify (docs/semantics.md, section 4.4) in the kernel over native numbers.
+--
+-- The model's procedure (proofs/src/Uar/Step.antt) written over what a
+-- Rattle contract sees. The slots of a watcher are a list with one entry for
+-- each worker, at the place of that worker (Sim.antt, `SlotSim`). That this
+-- agrees with the model is proved in Notify.antt.
+--
+-- `Shape` is what the kernel reads of the tree besides `Config`: whom each
+-- worker watches, by places, and the bound of the generations.
+from Prim.Native.Nat use suc, zero, ℕ
+from native.Bool use eqb
+from native.List use get_or, length, set
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from uar.Uar.Types use Reason, Stage, counter_exhausted, is_stopped
+from uar_refine.Kernel use
+    CAcc, CLife, CSlot, CState, Config, c_dead, c_empty, c_halt, c_has, c_live, c_none,
+    c_pending, c_wake
+
+pub record Shape : Type 0 where
+  pub watches : List (List ℕ)
+  pub gen_max : ℕ
+
+-- the places below `n`, the first first
+unfoldable pub upto : ℕ → List ℕ
+upto zero = []
+upto (suc k) = upto k ++ [ k ]
+
+mod _ {Msg St Code : Type 0} where
+  unfoldable pub c_with_slot : CLife Msg St Code → ℕ → CSlot Code → CLife Msg St Code
+  c_with_slot c_none x n = c_none
+  c_with_slot (c_live stg mb sl) x n = c_live stg mb (set sl x n)
+
+mod _ {Msg Out St Code : Type 0} where
+  -- the slot of the watcher `v` for `x`
+  unfoldable pub c_put_slot :
+      ℕ → ℕ → CSlot Code → CState Msg Out St Code → CState Msg Out St Code
+  c_put_slot v x n c = record c {
+    workers = set c.workers v (record {
+      gen = (get_or c.workers v c_dead).gen;
+      life = c_with_slot (get_or c.workers v c_dead).life x n
+    })
+  }
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) where
+  -- a new entry takes a sequence number, an old one keeps its own
+  unfoldable pub c_notify_slot :
+      ℕ → ℕ → ℕ → Reason Code → Stage St → CSlot Code → CAcc Msg Out St Code
+      → CAcc Msg Out St Code
+  c_notify_slot v x g r stg c_empty a =
+      cond (eqb a.st.seq cfg.seq_max) (c_halt counter_exhausted a)
+        (record {
+          st = record (c_put_slot v x (c_pending a.st.seq g r) a.st) {
+            seq = suc a.st.seq;
+            queue = c_wake stg v a.st.queue
+          };
+          log = a.log
+        })
+  c_notify_slot v x g r stg (c_pending s g' r') a =
+      record { st = c_put_slot v x (c_pending s g r) a.st; log = a.log }
+
+  unfoldable pub c_notify_life :
+      ℕ → ℕ → ℕ → Reason Code → CLife Msg St Code → CAcc Msg Out St Code
+      → CAcc Msg Out St Code
+  c_notify_life v x g r c_none a = a
+  c_notify_life v x g r (c_live stg mb sl) a = c_notify_slot v x g r stg (get_or sl x c_empty) a
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) where
+  unfoldable pub c_notify_one :
+      ℕ → ℕ → ℕ → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_notify_one v x g r a =
+      cond (is_stopped a.st.phase) a
+        (cond (c_has x (get_or sh.watches v []))
+          (c_notify_life cfg v x g r (get_or a.st.workers v c_dead).life a)
+          a)
+
+  unfoldable pub c_notify_each :
+      List ℕ → ℕ → ℕ → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_notify_each [] x g r a = a
+  c_notify_each (v ∷ vs) x g r a = c_notify_each vs x g r (c_notify_one v x g r a)
+
+  -- the watchers of `x`, the first place first
+  unfoldable pub c_notify : ℕ → ℕ → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_notify x g r a = c_notify_each (upto (length a.st.workers)) x g r a
