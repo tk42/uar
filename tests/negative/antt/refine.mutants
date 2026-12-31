@@ -31,3 +31,13 @@ unary-forgets-one|src/Numbers.antt|s/^unary (suc n) = M\.suc (unary n)$/unary (s
 # the sample: what the kernel computes on a concrete state
 sample-is-full|src/Kernel.antt|s/^        (c, full m)$/        (c, accepted)/|live-sim
 sample-second-mailbox|src/Sample.antt|s/^ix_w E\.wa = zero$/ix_w E.wa = suc zero/|ix-apart
+
+# the host operations
+advance-ignores-clock|src/Ops.antt|s/(cond (ltb (cfg\.time_max - c\.now) dt)/(cond (ltb cfg.time_max dt)/|advance-sim
+advance-keeps-clock|src/Ops.antt|s/(c_adv_result (c_fresh (record c { now = c\.now + dt })))))/(c_adv_result (c_fresh c))))/|advance-sim
+advance-stopped-is-ok|src/Ops.antt|s/^c_adv_out (stopped r) = adv_stopped r$/c_adv_out (stopped r) = adv_ok/|adv-out-same
+inject-swaps-address|src/Ops.antt|s/(c_injected (c_deliver cfg (c_addr r w) m c))/(c_injected (c_deliver cfg (c_addr w r) m c))/|inject-sim
+inject-does-not-halt|src/Ops.antt|s/^  c_halt_if_stopping (stopping sr) a = c_halt sr a$/  c_halt_if_stopping (stopping sr) a = a/|ifs-sim
+drain-keeps-outbox|src/Ops.antt|s/(record { state = record c { outbox = \[\] }; out/(record { state = c; out/|drain-sim
+shutdown-twice|src/Ops.antt|s/^c_shut_out (stopped r) = shut_down r$/c_shut_out (stopped r) = host_invalid/|shut-out-same
+shutdown-other-reason|src/Ops.antt|s/(c_shut_result (c_halt host_shutdown (c_fresh c))))/(c_shut_result (c_halt counter_exhausted (c_fresh c))))/|shutdown-sim
