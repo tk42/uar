@@ -3,7 +3,6 @@
 -- stand for each other (Sim.antt), the end of a step gives states that
 -- stand for each other, the same answer, and the same observations.
 from Prim.Native.Nat use ℕ
-from native.Bridge use from_ℕ
 from native.List use get_or
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
@@ -54,7 +53,7 @@ mod _ (S : Spec) (F : Frame S) where
       (sl' : Slots S) (hs : SlotSim S F sl sl')
       → Sim S F (c_settle_life F.shape (F.ix w) st act (c_live stg mb sl) c)
           (settle_life S w st act (live stg (mb_up S mb) sl') σ)
-  unfolding c_settle_life settle_life
+  unfolding c_settle_life settle_life LSim
   live-settle-sim w st act c σ h stg mb sl sl' hs =
       queue-sim S F (c_put_life (F.ix w) (c_live (ready st) mb sl) c)
         (put_life S w (live (ready st) (mb_up S mb) sl') σ)

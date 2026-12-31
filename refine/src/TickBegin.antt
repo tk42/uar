@@ -265,7 +265,7 @@ mod _ (S : Spec) (F : Frame S) where
       (c : KS S) (σ : State S) (h : Sim S F c σ) (x : S.Worker) (cs : CSlot S.Code)
       → TSim (c_begin_slot (F.ix w) st mb sl c (F.ix x) cs)
           (begin_slot S w st (mb_up S mb) sl' σ x (slot_up S cs))
-  unfolding c_begin_slot begin_slot slot_up out_down event_down kind_down
+  unfolding c_begin_slot begin_slot slot_up out_down event_down kind_down LSim
   slot-begin-sim w st mb sl sl' hs c σ h x c_empty = sidle-sim c_no_step no_step c σ refl h
   slot-begin-sim w st mb sl sl' hs c σ h x (c_pending s g r) =
       (begun-sim c σ h w (c_live running mb (set sl (F.ix x) c_empty))
@@ -282,7 +282,7 @@ mod _ (S : Spec) (F : Frame S) where
       (c : KS S) (σ : State S) (h : Sim S F c σ) (n : Next S.Worker S.Msg)
       → TSim (c_begin_ready (F.ix w) st mb sl c (next_down n))
           (begin_ready S w st (mb_up S mb) sl' σ n)
-  unfolding c_begin_ready begin_ready next_down out_down event_down kind_down
+  unfolding c_begin_ready begin_ready next_down out_down event_down kind_down LSim
   ready-begin-sim w st mb sl sl' hs c σ h nothing = sidle-sim c_no_step no_step c σ refl h
   ready-begin-sim w st mb sl sl' hs c σ h (take_msg s m) =
       (begun-sim c σ h w (c_live running (tail mb) sl) (live running (tail (mb_up S mb)) sl')
@@ -303,7 +303,7 @@ mod _ (S : Spec) (F : Frame S) where
       (hs : SlotSim S F sl sl')
       → TSim (c_begin_life F.shape (F.ix w) c (c_live stg mb sl))
           (begin_life S w σ (live stg (mb_up S mb) sl'))
-  unfolding c_begin_life begin_life out_down kind_down
+  unfolding c_begin_life begin_life out_down kind_down LSim
   stage-begin-sim w c σ h created mb sl sl' hs =
       (begun-sim c σ h w (c_live initializing mb sl) (live initializing (mb_up S mb) sl')
          (refl, (refl, hs)),

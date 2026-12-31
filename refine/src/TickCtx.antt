@@ -6,7 +6,7 @@ from Prim.Native.Nat use ℕ
 from native.Bool use ltb
 from native.List use get_or, length
 from std.Bool use Bool
-from std.List use List, [], ◌++◌
+from std.List use List, [], ◌++◌, ◌∷◌
 use std.List as L
 use std.Nat as M
 from std.Option use Option, none, some
