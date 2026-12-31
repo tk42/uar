@@ -108,7 +108,8 @@ frame = record {
     worker_modes = [ permanent, permanent ];
     sup_modes = [ permanent ];
     max_restarts = [ 1 ];
-    windows = [ 5 ]
+    windows = [ 5 ];
+    k_out = 2
   };
   same_watches = watches-same;
   same_gen_max = refl;
@@ -118,6 +119,7 @@ frame = record {
   same_sup_mode = λ t. refl;
   same_max_restarts = λ t. refl;
   same_window = λ t. refl;
+  same_k_out = refl;
 }
 
 -- The first state of the kernel: both workers created, both in the queue.

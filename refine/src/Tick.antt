@@ -1,0 +1,270 @@
+-- A tick (docs/semantics.md, section 5) in the kernel over native numbers.
+--
+-- TickBegin, CtxSend, CtxEmit and TickEnd of the model
+-- (proofs/src/Uar/Step.antt) written over what a Rattle contract sees. The
+-- worker that runs next is chosen by `cp`, which reads the queue by places,
+-- as the model's `pick` reads it by workers. That this agrees with the model
+-- is proved in TickBegin.antt, TickCtx.antt and TickEnd.antt.
+--
+-- A name here is the model's name with `c_` before it.
+from Prim.Native.Nat use ℕ
+from native.Bool use ltb
+from native.List use get_or, length, set
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], tail, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from uar.Uar.Io use
+    EmitResult, SendResult, StepResult, emit_accepted, emit_full, fail, fits, fits_step, init_err,
+    init_ok, next, outcome, stop_self
+from uar.Uar.Types use
+    Phase, Reason, Stage, StopReason, active, created, failed, initializing, is_none,
+    is_running_stage, is_stopped, normal, ready, running, stopped, stopping
+from uar_refine.Escalate use c_terminate
+from uar_refine.Kernel use
+    CAcc, CDest, CLife, CObs, CSlot, CState, Config, c_dead, c_deliver, c_empty,
+    c_end_generation, c_enqueue, c_halt, c_live, c_none, c_of_down, c_of_init, c_of_msg,
+    c_pending, c_remove, c_step_began, c_step_ended
+from uar_refine.Watch use Shape
+
+-- ── Outputs ─────────────────────────────────────────────────────────────────
+
+pub data CEvent (Msg Code : Type 0) : Type 0 where
+  c_message : Msg → CEvent Msg Code
+  c_down : ℕ → ℕ → Reason Code → CEvent Msg Code
+
+-- c_start_init w g stands for StartInit(w, Pid(rid, w, g)).
+pub data CInternal (Msg Out St Code : Type 0) : Type 0 where
+  c_start_init : ℕ → ℕ → CInternal Msg Out St Code
+  c_start_step : ℕ → St → CEvent Msg Code → CInternal Msg Out St Code
+  c_no_step : CInternal Msg Out St Code
+  c_send_result : SendResult Msg → CInternal Msg Out St Code
+  c_emit_result : EmitResult Out → CInternal Msg Out St Code
+  c_done : CInternal Msg Out St Code
+  c_invalid : CInternal Msg Out St Code
+
+-- What an input of a tick gives: the state after it, its answer, and what
+-- was observed.
+pub record CStep (Msg Out St Code : Type 0) : Type 0 where
+  pub state : CState Msg Out St Code
+  pub out : CInternal Msg Out St Code
+  pub obs : List (CObs Code)
+
+-- The inputs of a tick. A send carries no proof that the target accepts the
+-- message: the kernel does not look at it.
+pub data CStepInput (Msg Out St Code : Type 0) : Type 0 where
+  c_tick_begin_in : CStepInput Msg Out St Code
+  c_ctx_send_in : CDest → Msg → CStepInput Msg Out St Code
+  c_ctx_emit_in : Out → CStepInput Msg Out St Code
+  c_tick_end_in : StepResult St Code → CStepInput Msg Out St Code
+
+-- The event that a ready worker takes next.
+pub data CNext (Msg : Type 0) : Type 0 where
+  c_nothing : CNext Msg
+  c_take_msg : ℕ → Msg → CNext Msg
+  c_take_slot : ℕ → CNext Msg
+
+mod _ {Msg Out St Code : Type 0} where
+  unfoldable pub c_sidle : CInternal Msg Out St Code → CState Msg Out St Code → CStep Msg Out St Code
+  c_sidle o c = record { state = c; out = o; obs = [] }
+
+  -- the life of the worker `w`, its generation kept
+  unfoldable pub c_put_life : ℕ → CLife Msg St Code → CState Msg Out St Code → CState Msg Out St Code
+  c_put_life w l c = record c {
+    workers = set c.workers w (record { gen = (get_or c.workers w c_dead).gen; life = l })
+  }
+
+-- ── 5.1 TickBegin ───────────────────────────────────────────────────────────
+
+unfoldable pub c_better : {Code : Type 0} → ℕ → CSlot Code → Option (ℕ × ℕ) → Option (ℕ × ℕ)
+c_better x c_empty o = o
+c_better x (c_pending s g r) none = some (x, s)
+c_better x (c_pending s g r) (some t) = cond (ltb s t.1) (some (x, s)) (some t)
+
+-- the pending slot with the least sequence number, among the watched places
+unfoldable pub c_least_slot : {Code : Type 0} → List ℕ → List (CSlot Code) → Option (ℕ × ℕ)
+c_least_slot [] sl = none
+c_least_slot (x ∷ xs) sl = c_better x (get_or sl x c_empty) (c_least_slot xs sl)
+
+-- the mailbox is in the order of its numbers, so its head is its least
+unfoldable pub c_next_event : {Msg : Type 0} → List (ℕ × Msg) → Option (ℕ × ℕ) → CNext Msg
+c_next_event [] none = c_nothing
+c_next_event [] (some t) = c_take_slot t.0
+c_next_event (e ∷ mb) none = c_take_msg e.0 e.1
+c_next_event (e ∷ mb) (some t) = cond (ltb e.0 t.1) (c_take_msg e.0 e.1) (c_take_slot t.0)
+
+mod _ {Msg Out St Code : Type 0} where
+  unfoldable pub c_begin_slot :
+      ℕ → St → List (ℕ × Msg) → List (CSlot Code) → CState Msg Out St Code → ℕ → CSlot Code
+      → CStep Msg Out St Code
+  c_begin_slot w st mb sl c x c_empty = c_sidle c_no_step c
+  c_begin_slot w st mb sl c x (c_pending s g r) = record {
+    state = record (c_put_life w (c_live running mb (set sl x c_empty)) c) {
+        running = some w;
+        queue = c_remove w c.queue
+      };
+    out = c_start_step w st (c_down x g r);
+    obs = [ c_step_began w (get_or c.workers w c_dead).gen (c_of_down s x g r) ];
+  }
+
+  unfoldable pub c_begin_ready :
+      ℕ → St → List (ℕ × Msg) → List (CSlot Code) → CState Msg Out St Code → CNext Msg
+      → CStep Msg Out St Code
+  c_begin_ready w st mb sl c c_nothing = c_sidle c_no_step c
+  c_begin_ready w st mb sl c (c_take_msg s m) = record {
+    state = record (c_put_life w (c_live running (tail mb) sl) c) {
+        running = some w;
+        queue = c_remove w c.queue
+      };
+    out = c_start_step w st (c_message m);
+    obs = [ c_step_began w (get_or c.workers w c_dead).gen (c_of_msg s) ];
+  }
+  c_begin_ready w st mb sl c (c_take_slot x) = c_begin_slot w st mb sl c x (get_or sl x c_empty)
+
+mod _ {Msg Out St Code : Type 0} (sh : Shape) where
+  -- the invariants rule out the cases that answer c_no_step here (I-6)
+  unfoldable pub c_begin_life : ℕ → CState Msg Out St Code → CLife Msg St Code → CStep Msg Out St Code
+  c_begin_life w c c_none = c_sidle c_no_step c
+  c_begin_life w c (c_live created mb sl) = record {
+    state = record (c_put_life w (c_live initializing mb sl) c) {
+        running = some w;
+        queue = c_remove w c.queue
+      };
+    out = c_start_init w (get_or c.workers w c_dead).gen;
+    obs = [ c_step_began w (get_or c.workers w c_dead).gen c_of_init ];
+  }
+  c_begin_life w c (c_live initializing mb sl) = c_sidle c_no_step c
+  c_begin_life w c (c_live (ready st) mb sl) =
+      c_begin_ready w st mb sl c (c_next_event mb (c_least_slot (get_or sh.watches w []) sl))
+  c_begin_life w c (c_live running mb sl) = c_sidle c_no_step c
+
+  unfoldable pub c_begin_pick : CState Msg Out St Code → Option ℕ → CStep Msg Out St Code
+  c_begin_pick c none = c_sidle c_no_step c
+  c_begin_pick c (some w) = c_begin_life w c (get_or c.workers w c_dead).life
+
+  unfoldable pub c_tick_begin : (List ℕ → Option ℕ) → CState Msg Out St Code → CStep Msg Out St Code
+  c_tick_begin cp c =
+      cond (is_none c.running)
+        (cond (is_stopped c.phase) (c_sidle c_no_step c) (c_begin_pick c (cp c.queue)))
+        (c_sidle c_invalid c)
+
+-- ── 5.2 CtxSend and CtxEmit ─────────────────────────────────────────────────
+
+unfoldable pub c_is_running : {Msg St Code : Type 0} → CLife Msg St Code → Bool
+c_is_running c_none = false
+c_is_running (c_live stg mb sl) = is_running_stage stg
+
+mod _ {Msg Out St Code : Type 0} where
+  unfoldable pub c_in_step_of : CState Msg Out St Code → Option ℕ → Bool
+  c_in_step_of c none = false
+  c_in_step_of c (some w) = c_is_running (get_or c.workers w c_dead).life
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) where
+  unfoldable pub c_ctx_send : CDest → Msg → CState Msg Out St Code → CStep Msg Out St Code
+  c_ctx_send d m c =
+      cond (c_in_step_of c c.running)
+        (let p = c_deliver cfg d m c in record { state = p.0; out = c_send_result p.1; obs = [] })
+        (c_sidle c_invalid c)
+
+mod _ {Msg Out St Code : Type 0} (sh : Shape) where
+  unfoldable pub c_ctx_emit : Out → CState Msg Out St Code → CStep Msg Out St Code
+  c_ctx_emit o c =
+      cond (c_in_step_of c c.running)
+        (cond (ltb (length c.outbox) sh.k_out)
+          (record {
+            state = record c { outbox = c.outbox ++ [ o ] };
+            out = c_emit_result emit_accepted;
+            obs = [];
+          })
+          (c_sidle (c_emit_result (emit_full o)) c))
+        (c_sidle c_invalid c)
+
+-- ── 5.3 TickEnd ─────────────────────────────────────────────────────────────
+
+unfoldable pub c_has_pending : {Msg : Type 0} → List (ℕ × Msg) → Option (ℕ × ℕ) → Bool
+c_has_pending [] none = false
+c_has_pending [] (some t) = true
+c_has_pending (e ∷ mb) o = true
+
+mod _ {Msg Out St Code : Type 0} (sh : Shape) where
+  -- the generation goes on in the state `st`; it is due again if it has
+  -- pending events and the runtime is active
+  unfoldable pub c_settle_life :
+      ℕ → St → Bool → CLife Msg St Code → CState Msg Out St Code → CState Msg Out St Code
+  c_settle_life w st act c_none c = c
+  c_settle_life w st act (c_live stg mb sl) c =
+      record (c_put_life w (c_live (ready st) mb sl) c) {
+        queue =
+          cond (act && c_has_pending mb (c_least_slot (get_or sh.watches w []) sl))
+            (c_enqueue w c.queue)
+            c.queue
+      }
+
+  unfoldable pub c_settle : ℕ → St → Bool → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_settle w st act a = record {
+    st = c_settle_life w st act (get_or a.st.workers w c_dead).life a.st;
+    log = a.log
+  }
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) where
+  unfoldable pub c_end_active : ℕ → StepResult St Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_end_active w (init_ok st) a = c_settle sh w st true a
+  c_end_active w (init_err e) a = c_terminate cfg sh w (failed e) a
+  c_end_active w (next st) a = c_settle sh w st true a
+  c_end_active w stop_self a = c_terminate cfg sh w normal a
+  c_end_active w (fail e) a = c_terminate cfg sh w (failed e) a
+
+  -- while stopping: the result is recorded as it is, and then the runtime halts
+  unfoldable pub c_end_stopping :
+      ℕ → StopReason → StepResult St Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_end_stopping w sr (init_ok st) a = a
+  c_end_stopping w sr (init_err e) a = a
+  c_end_stopping w sr (next st) a = c_halt sr (c_settle sh w st false a)
+  c_end_stopping w sr stop_self a = c_halt sr (c_end_generation w normal a)
+  c_end_stopping w sr (fail e) a = c_halt sr (c_end_generation w (failed e) a)
+
+  unfoldable pub c_end_phase :
+      ℕ → StepResult St Code → Phase → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_end_phase w r active a = c_end_active w r a
+  c_end_phase w r (stopping sr) a = c_end_stopping w sr r a
+  c_end_phase w r (stopped sr) a = a
+
+unfoldable pub c_allowed : {St Code : Type 0} → Phase → Stage St → StepResult St Code → Bool
+c_allowed active stg r = fits stg r
+c_allowed (stopping sr) stg r = fits_step stg r
+c_allowed (stopped sr) stg r = false
+
+unfoldable pub c_allowed_life :
+    {Msg St Code : Type 0} → Phase → CLife Msg St Code → StepResult St Code → Bool
+c_allowed_life ph c_none r = false
+c_allowed_life ph (c_live stg mb sl) r = c_allowed ph stg r
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) where
+  unfoldable pub c_tick_end_at : ℕ → StepResult St Code → CState Msg Out St Code → CStep Msg Out St Code
+  c_tick_end_at w r c =
+      cond (c_allowed_life c.phase (get_or c.workers w c_dead).life r)
+        (let a =
+           c_end_phase cfg sh w r c.phase
+             (record {
+               st = record c { running = none };
+               log = [ c_step_ended w (get_or c.workers w c_dead).gen (outcome r) ]
+             }) in
+         record { state = a.st; out = c_done; obs = a.log })
+        (c_sidle c_invalid c)
+
+  unfoldable pub c_tick_end_of :
+      StepResult St Code → CState Msg Out St Code → Option ℕ → CStep Msg Out St Code
+  c_tick_end_of r c none = c_sidle c_invalid c
+  c_tick_end_of r c (some w) = c_tick_end_at w r c
+
+  unfoldable pub c_tick_end : StepResult St Code → CState Msg Out St Code → CStep Msg Out St Code
+  c_tick_end r c = c_tick_end_of r c c.running
+
+  -- ── The inputs of a tick ──────────────────────────────────────────────────
+
+  unfoldable pub c_step :
+      (List ℕ → Option ℕ) → CStepInput Msg Out St Code → CState Msg Out St Code
+      → CStep Msg Out St Code
+  c_step cp c_tick_begin_in c = c_tick_begin sh cp c
+  c_step cp (c_ctx_send_in d m) c = c_ctx_send cfg d m c
+  c_step cp (c_ctx_emit_in o) c = c_ctx_emit sh o c
+  c_step cp (c_tick_end_in r) c = c_tick_end r c

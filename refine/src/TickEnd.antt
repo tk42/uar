@@ -1,0 +1,274 @@
+-- TickEnd (docs/semantics.md, section 5.3), and the inputs of a tick: the
+-- kernel over native numbers does what the model does. From states that
+-- stand for each other (Sim.antt), the end of a step gives states that
+-- stand for each other, the same answer, and the same observations.
+from Prim.Native.Nat use ℕ
+from native.Bridge use from_ℕ
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+use std.Nat as M
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use
+    Outcome, StepInput, StepResult, ctx_emit_in, ctx_send_in, done, fail, init_err, init_ok,
+    invalid, next, outcome, step_ended, stop_self, tick_begin_in, tick_end_in
+from uar.Uar.Queue use enqueue
+from uar.Uar.Step use
+    Acc, LifeOf, Mailbox, Pick, Slots, allowed, allowed_life, end_active, end_generation, end_phase,
+    end_stopping, has_pending, least_slot, on_state, put_life, settle, settle_life, step,
+    tick_end, tick_end_at, tick_end_of
+from uar.Uar.Types use
+    Phase, Stage, State, StopReason, Spec, active, failed, live, no_gen, normal, ready, stopped,
+    stopping
+from uar_refine.Decide use terminate-sim
+from uar_refine.Halt use ended-sim, halt-sim
+from uar_refine.Kernel use CLife, CSlot, c_dead, c_end_generation, c_enqueue, c_live, c_none, c_step_ended
+from uar_refine.Numbers use unary
+from uar_refine.Sim use
+    ASim, Frame, KA, KS, LSim, Sim, SlotSim, cond-sim, dest_down, enqueue-sim, logs, mb_up,
+    obs_down, opt_ix, places
+from uar_refine.Tick use
+    CStepInput, c_allowed, c_allowed_life, c_ctx_emit_in, c_ctx_send_in, c_done, c_end_active,
+    c_end_phase, c_end_stopping, c_has_pending, c_invalid, c_least_slot, c_put_life, c_settle,
+    c_settle_life, c_step, c_tick_begin_in, c_tick_end, c_tick_end_at, c_tick_end_of,
+    c_tick_end_in
+from uar_refine.TickBegin use
+    PickSim, TSim, gen-eq, least_down, out_down, put-life-sim, queue-sim, sidle-sim,
+    tick-begin-sim, watched-sim
+from uar_refine.TickCtx use ctx-emit-sim, ctx-send-sim
+
+mod _ (S : Spec) (F : Frame S) where
+  -- ── settle ────────────────────────────────────────────────────────────────
+
+  pending-same : (mb : List (ℕ × S.Msg)) (o : Option (S.Worker × M.ℕ))
+      → c_has_pending mb (least_down S F o) ≡ has_pending S (mb_up S mb) o
+  unfolding c_has_pending has_pending least_down mb_up
+  pending-same [] none = refl
+  pending-same [] (some t) = refl
+  pending-same (e ∷ mb) o = refl
+
+  -- the generation of `w` goes on in the state `st`
+  live-settle-sim : (w : S.Worker) (st : S.St) (act : Bool) (c : KS S) (σ : State S)
+      (h : Sim S F c σ) (stg : Stage S.St) (mb : List (ℕ × S.Msg)) (sl : List (CSlot S.Code))
+      (sl' : Slots S) (hs : SlotSim S F sl sl')
+      → Sim S F (c_settle_life F.shape (F.ix w) st act (c_live stg mb sl) c)
+          (settle_life S w st act (live stg (mb_up S mb) sl') σ)
+  unfolding c_settle_life settle_life
+  live-settle-sim w st act c σ h stg mb sl sl' hs =
+      queue-sim S F (c_put_life (F.ix w) (c_live (ready st) mb sl) c)
+        (put_life S w (live (ready st) (mb_up S mb) sl') σ)
+        (put-life-sim S F c σ h w (c_live (ready st) mb sl) (live (ready st) (mb_up S mb) sl')
+          (refl, (refl, hs)))
+        (cond (act && has_pending S (mb_up S mb) (least_slot S (S.watches w) sl'))
+          (enqueue S.dec_worker w σ.queue) σ.queue)
+        (cond (act && c_has_pending mb (c_least_slot (get_or F.shape.watches (F.ix w) []) sl))
+          (c_enqueue (F.ix w) c.queue) c.queue)
+        (cond-sim (λ (a : List ℕ). λ (b : List S.Worker). places F.ix b ≡ a)
+          (act && c_has_pending mb (c_least_slot (get_or F.shape.watches (F.ix w) []) sl))
+          (act && has_pending S (mb_up S mb) (least_slot S (S.watches w) sl'))
+          (ap (λ (b : Bool). act && b)
+            (sym (pending-same mb (least_slot S (S.watches w) sl'))
+              ∙ ap (λ (o : Option (ℕ × ℕ)). c_has_pending mb o) (sym (watched-sim S F w sl sl' hs))))
+          (enqueue-sim S F w σ.queue ∙ ap (λ (q : List ℕ). c_enqueue (F.ix w) q) h.queue)
+          h.queue)
+
+  settle-life-sim : (w : S.Worker) (st : S.St) (act : Bool) (c : KS S) (σ : State S)
+      (h : Sim S F c σ) (cl : CLife S.Msg S.St S.Code) (l : LifeOf S)
+      → LSim S F w cl l
+      → Sim S F (c_settle_life F.shape (F.ix w) st act cl c) (settle_life S w st act l σ)
+  unfolding c_settle_life settle_life LSim
+  settle-life-sim w st act c σ h c_none no_gen hl = h
+  settle-life-sim w st act c σ h c_none (live stg' mb' sl') hl = absurd hl
+  settle-life-sim w st act c σ h (c_live stg mb sl) no_gen hl = absurd hl
+  settle-life-sim w st act c σ h (c_live stg mb sl) (live stg' mb' sl') hl =
+      subst
+        (λ (t : Mailbox S).
+          Sim S F (c_settle_life F.shape (F.ix w) st act (c_live stg mb sl) c)
+            (settle_life S w st act (live stg' t sl') σ))
+        (sym hl.1.0)
+        (live-settle-sim w st act c σ h stg mb sl sl' hl.1.1)
+
+  pub settle-sim : (w : S.Worker) (st : S.St) (act : Bool) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_settle F.shape (F.ix w) st act ca) (settle S w st act a)
+  unfolding c_settle settle on_state
+  settle-sim w st act ca a h =
+      (settle-life-sim w st act ca.st a.st h.0 (get_or ca.st.workers (F.ix w) c_dead).life
+         (a.st.worker w).life (h.0.worker w).1,
+       h.1)
+
+  -- ── The end of a step, by the phase ───────────────────────────────────────
+
+  active-sim : (w : S.Worker) (r : StepResult S.St S.Code) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_end_active F.cfg F.shape (F.ix w) r ca) (end_active S w r a)
+  unfolding c_end_active end_active
+  active-sim w (init_ok st) ca a h = settle-sim w st true ca a h
+  active-sim w (init_err e) ca a h = terminate-sim S F w (failed e) ca a h
+  active-sim w (next st) ca a h = settle-sim w st true ca a h
+  active-sim w stop_self ca a h = terminate-sim S F w normal ca a h
+  active-sim w (fail e) ca a h = terminate-sim S F w (failed e) ca a h
+
+  stopping-sim : (w : S.Worker) (sr : StopReason) (r : StepResult S.St S.Code) (ca : KA S)
+      (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_end_stopping F.cfg F.shape (F.ix w) sr r ca) (end_stopping S w sr r a)
+  unfolding c_end_stopping end_stopping
+  stopping-sim w sr (init_ok st) ca a h = h
+  stopping-sim w sr (init_err e) ca a h = h
+  stopping-sim w sr (next st) ca a h =
+      halt-sim S F sr (c_settle F.shape (F.ix w) st false ca) (settle S w st false a)
+        (settle-sim w st false ca a h)
+  stopping-sim w sr stop_self ca a h =
+      halt-sim S F sr (c_end_generation (F.ix w) normal ca) (end_generation S w normal a)
+        (ended-sim S F w normal ca a h)
+  stopping-sim w sr (fail e) ca a h =
+      halt-sim S F sr (c_end_generation (F.ix w) (failed e) ca) (end_generation S w (failed e) a)
+        (ended-sim S F w (failed e) ca a h)
+
+  pub end-phase-sim : (w : S.Worker) (r : StepResult S.St S.Code) (ph : Phase) (ca : KA S)
+      (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_end_phase F.cfg F.shape (F.ix w) r ph ca) (end_phase S w r ph a)
+  unfolding c_end_phase end_phase
+  end-phase-sim w r active ca a h = active-sim w r ca a h
+  end-phase-sim w r (stopping sr) ca a h = stopping-sim w sr r ca a h
+  end-phase-sim w r (stopped sr) ca a h = h
+
+  -- ── Whether the result fits ───────────────────────────────────────────────
+
+  allowed-same : (ph : Phase) (stg : Stage S.St) (r : StepResult S.St S.Code)
+      → c_allowed ph stg r ≡ allowed S ph stg r
+  unfolding c_allowed allowed
+  allowed-same active stg r = refl
+  allowed-same (stopping sr) stg r = refl
+  allowed-same (stopped sr) stg r = refl
+
+  allowed-life-same : (w : S.Worker) (ph : Phase) (cl : CLife S.Msg S.St S.Code) (l : LifeOf S)
+      → LSim S F w cl l
+      → (r : StepResult S.St S.Code)
+      → c_allowed_life ph cl r ≡ allowed_life S ph l r
+  unfolding c_allowed_life allowed_life LSim
+  allowed-life-same w ph c_none no_gen hl r = refl
+  allowed-life-same w ph c_none (live stg' mb' sl') hl r = absurd hl
+  allowed-life-same w ph (c_live stg mb sl) no_gen hl r = absurd hl
+  allowed-life-same w ph (c_live stg mb sl) (live stg' mb' sl') hl r =
+      allowed-same ph stg r ∙ ap (λ (t : Stage S.St). allowed S ph t r) (sym hl.0)
+
+  -- ── TickEnd ───────────────────────────────────────────────────────────────
+
+  -- the record of the end of a step
+  ended-log : (w : S.Worker) (cg : ℕ) (g : M.ℕ) → g ≡ unary cg → (o : Outcome S.Code)
+      → [ c_step_ended (F.ix w) cg o ] ≡ logs S F [ step_ended w g o ]
+  unfolding logs obs_down
+  ended-log w cg g e o =
+      subst (λ (k : ℕ). [ c_step_ended (F.ix w) k o ] ≡ logs S F [ step_ended w g o ])
+        (sym (gen-eq S F cg g e)) refl
+
+  -- what the procedures of section 4 leave is the answer
+  done-sim : (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → TSim S F (record { state = ca.st; out = c_done; obs = ca.log })
+          (record { state = a.st; out = done; obs = a.log })
+  unfolding out_down
+  done-sim ca a h = (h.0, (refl, h.1))
+
+  -- the procedures of section 4 that end the step
+  phase-done-sim : (w : S.Worker) (r : StepResult S.St S.Code) (c : KS S) (σ : State S)
+      (h : Sim S F c σ) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → TSim S F
+          (record {
+            state = (c_end_phase F.cfg F.shape (F.ix w) r c.phase ca).st;
+            out = c_done;
+            obs = (c_end_phase F.cfg F.shape (F.ix w) r c.phase ca).log
+          })
+          (record {
+            state = (end_phase S w r σ.phase a).st;
+            out = done;
+            obs = (end_phase S w r σ.phase a).log
+          })
+  phase-done-sim w r c σ h ca a h0 =
+      done-sim (c_end_phase F.cfg F.shape (F.ix w) r c.phase ca) (end_phase S w r σ.phase a)
+        (subst
+          (λ (p : Phase).
+            ASim S F (c_end_phase F.cfg F.shape (F.ix w) r c.phase ca) (end_phase S w r p a))
+          (sym h.phase)
+          (end-phase-sim w r c.phase ca a h0))
+
+  at-sim : (w : S.Worker) (r : StepResult S.St S.Code) (c : KS S) (σ : State S)
+      (h : Sim S F c σ)
+      → TSim S F (c_tick_end_at F.cfg F.shape (F.ix w) r c) (tick_end_at S w r σ)
+  unfolding c_tick_end_at tick_end_at out_down opt_ix
+  at-sim w r c σ h =
+      cond-sim (TSim S F)
+        (c_allowed_life c.phase (get_or c.workers (F.ix w) c_dead).life r)
+        (allowed_life S σ.phase (σ.worker w).life r)
+        (ap (λ (p : Phase). allowed_life S p (σ.worker w).life r) h.phase
+          ∙ sym (allowed-life-same w c.phase (get_or c.workers (F.ix w) c_dead).life
+              (σ.worker w).life (h.worker w).1 r))
+        (phase-done-sim w r c σ h
+          (record {
+            st = record c { running = none };
+            log = [ c_step_ended (F.ix w) (get_or c.workers (F.ix w) c_dead).gen (outcome r) ]
+          })
+          (record {
+            st = record σ { running = none };
+            log = [ step_ended w (σ.worker w).gen (outcome r) ]
+          })
+          (record {
+              phase = h.phase;
+              now = h.now;
+              seq = h.seq;
+              worker = h.worker;
+              inside = h.inside;
+              size = h.size;
+              sup = h.sup;
+              sup_inside = h.sup_inside;
+              queue = h.queue;
+              running = refl;
+              outbox = h.outbox
+            },
+           ended-log w (get_or c.workers (F.ix w) c_dead).gen (σ.worker w).gen (h.worker w).0
+             (outcome r)))
+        (sidle-sim S F c_invalid invalid c σ refl h)
+
+  of-sim : (r : StepResult S.St S.Code) (c : KS S) (σ : State S) (h : Sim S F c σ)
+      (o : Option S.Worker)
+      → TSim S F (c_tick_end_of F.cfg F.shape r c (opt_ix S F o)) (tick_end_of S r σ o)
+  unfolding c_tick_end_of tick_end_of opt_ix out_down
+  of-sim r c σ h none = sidle-sim S F c_invalid invalid c σ refl h
+  of-sim r c σ h (some w) = at-sim w r c σ h
+
+  -- TickEnd: the kernel and the model stay together, answer the same, and
+  -- observe the same.
+  pub tick-end-sim : (r : StepResult S.St S.Code) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → TSim S F (c_tick_end F.cfg F.shape r c) (tick_end S r σ)
+  unfolding c_tick_end tick_end
+  tick-end-sim r c σ h =
+      subst
+        (λ (o : Option ℕ). TSim S F (c_tick_end_of F.cfg F.shape r c o) (tick_end_of S r σ σ.running))
+        h.running
+        (of-sim r c σ h σ.running)
+
+  -- ── The inputs of a tick ──────────────────────────────────────────────────
+
+  unfoldable pub input_down : StepInput S → CStepInput S.Msg S.Out S.St S.Code
+  input_down tick_begin_in = c_tick_begin_in
+  input_down (ctx_send_in d m e) = c_ctx_send_in (dest_down S F d) m
+  input_down (ctx_emit_in o) = c_ctx_emit_in o
+  input_down (tick_end_in r) = c_tick_end_in r
+
+  -- An input of a tick: the kernel and the model stay together, answer the
+  -- same, and observe the same.
+  pub step-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (i : StepInput S) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → TSim S F (c_step F.cfg F.shape cp (input_down i) c) (step S pick i σ)
+  unfolding c_step step input_down
+  step-sim cp pick hp tick_begin_in c σ h = tick-begin-sim S F cp pick hp c σ h
+  step-sim cp pick hp (ctx_send_in d m e) c σ h = ctx-send-sim S F d m c σ h
+  step-sim cp pick hp (ctx_emit_in o) c σ h = ctx-emit-sim S F o c σ h
+  step-sim cp pick hp (tick_end_in r) c σ h = tick-end-sim r c σ h
