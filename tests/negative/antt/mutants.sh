@@ -50,7 +50,7 @@ mutants=(
   # I-12: each breaks drained ++ outbox = emitted
   "emit-without-record|src/Uar/Step.antt|s/outbox = σ.outbox ++ \[ o \]; emitted = σ.emitted ++ \[ o \] }/outbox = σ.outbox ++ [ o ] }/|ctx_emit-balanced"
   "drain-keeps-outbox|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.drained ++ σ.outbox }/|do_drain-balanced"
-  "halt-clears-outbox|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = []; outbox = [];/|halt-outs"
+  "halt-clears-outbox|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = []; outbox = [];/|halt-kept"
   # S-11: each breaks that Drained returns what Drain adds to `drained`
   "drain-answers-nothing|src/Uar/Step.antt|s/out = drained_out σ.outbox;/out = drained_out [];/|do_drain-drawn"
   "drain-drops-earlier|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.outbox; outbox = [] }/|do_drain-drawn"
