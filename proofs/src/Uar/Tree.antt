@@ -1,0 +1,11 @@
+-- What the declarations of a tree must satisfy (docs/semantics.md, section
+-- 2.2). The proofs of the invariants take it as a hypothesis; a tree that is
+-- used shows it (Uar/Example.antt).
+from std.Nat use suc, zero
+from std.Path use ◌≡◌
+from uar.Uar.Queue use count
+from uar.Uar.Types use Spec
+
+pub record WellFormed (S : Spec) : Type 0 where
+  -- every worker stands in `workers` once
+  pub every_worker : (w : S.Worker) → count S.dec_worker w S.workers ≡ suc zero

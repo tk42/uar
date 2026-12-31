@@ -1,0 +1,48 @@
+-- Case analysis on a test: a property of every branch holds of the choice.
+-- The `…_cases` forms also give each branch what the test answered.
+from std.Bool use Bool, cond, false, true, true≢false
+from std.Logic use ite
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Types use Decision, choose, escalate, restart, stop
+
+pub cond_holds {ℓ} : {A : Type ℓ} (P : A → Type 0) (b : Bool) {x y : A} → P x → P y → P (cond b x y)
+cond_holds P true p q = p
+cond_holds P false p q = q
+
+pub cond_cases {ℓ} : {A : Type ℓ} (P : A → Type 0) (b : Bool) {x y : A}
+    → (b ≡ true → P x)
+    → (b ≡ false → P y)
+    → P (cond b x y)
+cond_cases P true p q = p refl
+cond_cases P false p q = q refl
+
+pub choose_holds {ℓ} : {A : Type ℓ} (P : A → Type 0) (d : Decision) {x y z : A}
+    → P x
+    → P y
+    → P z
+    → P (choose d x y z)
+unfolding choose
+choose_holds P stop p q r = p
+choose_holds P restart p q r = q
+choose_holds P escalate p q r = r
+
+pub ite_holds {ℓ κ} : {Q : Type κ} {A : Type ℓ} (P : A → Type 0) (d : Dec Q) {x y : A}
+    → P x
+    → P y
+    → P (ite d x y)
+ite_holds P (yes h) p q = p
+ite_holds P (no h) p q = q
+
+pub ite_cases {ℓ κ} : {Q : Type κ} {A : Type ℓ} (P : A → Type 0) (d : Dec Q) {x y : A}
+    → (Q → P x)
+    → (¬ Q → P y)
+    → P (ite d x y)
+ite_cases P (yes h) p q = p h
+ite_cases P (no h) p q = q h
+
+-- A test does not answer both.
+pub clash {ℓ} : {A : Type ℓ} {b : Bool} → b ≡ true → b ≡ false → A
+clash p q = absurd (true≢false (sym p ∙ q))
+
+pub never {ℓ} : {A : Type ℓ} → false ≡ true → A
+never p = absurd (true≢false (sym p))

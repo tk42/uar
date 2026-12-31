@@ -5,10 +5,10 @@
 -- for each definition of Uar/Step.antt, in its order.
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, length, reverse, ◌++◌, ◌∷◌
-from std.Logic use ite
 from std.Nat use ℕ, ◌-◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use choose_holds, cond_holds, ite_holds
 from uar.Uar.Io use
     HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, drain_in,
     fail, init_err, init_ok, inject_in, next, of_host, of_step, shutdown_in, stop_self,
@@ -26,33 +26,10 @@ from uar.Uar.Step use
     tick_end_of, unless_stopped
 from uar.Uar.Queue use count
 from uar.Uar.Types use
-    Decision, Phase, Reason, Slot, Spec, Stage, State, StopReason, active, choose,
-    counter_exhausted, created, empty, eqb, escalate, failed, host_shutdown, init, initializing,
-    is_live, is_none, is_stopped, live, ltb, no_gen, normal, pending, pos, ready, restart,
-    restart_limit, root_restart_limit, running, shutdown, stop, stopped, stopping
-
--- ── A property of both branches holds of the choice ─────────────────────────
-
-pub cond_holds {ℓ} : {A : Type ℓ} (P : A → Type 0) (b : Bool) {x y : A} → P x → P y → P (cond b x y)
-cond_holds P true p q = p
-cond_holds P false p q = q
-
-pub choose_holds {ℓ} : {A : Type ℓ} (P : A → Type 0) (d : Decision) {x y z : A}
-    → P x
-    → P y
-    → P z
-    → P (choose d x y z)
-unfolding choose
-choose_holds P stop p q r = p
-choose_holds P restart p q r = q
-choose_holds P escalate p q r = r
-
-pub ite_holds {ℓ κ} : {Q : Type κ} {A : Type ℓ} (P : A → Type 0) (d : Dec Q) {x y : A}
-    → P x
-    → P y
-    → P (ite d x y)
-ite_holds P (yes h) p q = p
-ite_holds P (no h) p q = q
+    Phase, Reason, Slot, Spec, Stage, State, StopReason, active, counter_exhausted, created, empty,
+    eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped, live, ltb,
+    no_gen, normal, pending, pos, ready, restart_limit, root_restart_limit, running, shutdown,
+    stopped, stopping
 
 mod _ (S : Spec) where
   abbrev pub Outs : Type 0
