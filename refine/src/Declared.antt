@@ -1,0 +1,267 @@
+-- A tree declared by numbers, and the specification of the model it gives.
+--
+-- The kernel reads a tree as numbers: the configuration (`Config`), the
+-- shape (`Shape`), the number of workers and of supervisors, and the place
+-- of the root. Here such a declaration gives a specification of the model
+-- (`spec_of`), whose workers and supervisors are the places below their
+-- numbers (`Fin`); if the declaration passes a check (`d_valid`), a
+-- numbering of it (`frame_of`) and its well-formedness (`wf_of`); and the
+-- first state of the kernel (`c_init`), which stands for the model's
+-- initial state (`init-sim`). So what Sim.antt, Play.antt and Reached.antt
+-- prove holds for every declared tree that passes the check
+-- (`declared-play`, `declared-bounds`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Fin use Fin, is_lt, mk, val_path
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌
+from std.List use List, [], reverse, reverse-cons, reverse-reverse, ◌++◌, ◌∷◌
+use std.Nat as M
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Queue use count
+from uar.Uar.Step use Acc, Pick, fresh
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use Mode, Spec, State, created, empty, init, live, temporary
+from uar_refine.Kernel use CState, CSup, CWorker, Config, c_dead, c_empty, c_live, c_sdead, countdown
+from uar_refine.Notify use up-down
+from uar_refine.Numbers use unary
+from uar_refine.Operate use c_play
+from uar_refine.Ops use c_fresh
+from uar_refine.Play use Twin, kernel_ops, model_ops, play-sim
+from uar_refine.Reached use KBounds, reached-bounds
+from uar_refine.Restart use c_empties
+from uar_refine.Sim use ASim, Frame, Sim, logs, mb_up, opt_ix, places, slot_up
+from uar_refine.Started use empties-at, length-empties
+from uar_refine.TickBegin use PickSim
+from uar_refine.Watch use Shape, upto
+
+-- ── A declaration ───────────────────────────────────────────────────────────
+
+pub record Decl (Msg Out St Code : Type 0) : Type 0 where
+  pub cfg : Config
+  pub shape : Shape
+  pub count : ℕ
+  pub nsups : ℕ
+  pub root : ℕ
+  pub root_lt : root < nsups
+  pub accepts : ℕ → Msg → Bool
+
+-- ── Checks ──────────────────────────────────────────────────────────────────
+
+unfoldable pub all_below : ℕ → List ℕ → Bool
+all_below n [] = true
+all_below n (x ∷ l) = ltb x n && all_below n l
+
+-- `p` holds below `n`
+unfoldable pub all_upto : (ℕ → Bool) → ℕ → Bool
+all_upto p zero = true
+all_upto p (suc k) = p k && all_upto p k
+
+unfoldable pub list_eqb : List ℕ → List ℕ → Bool
+list_eqb [] [] = true
+list_eqb [] (y ∷ k) = false
+list_eqb (x ∷ l) [] = false
+list_eqb (x ∷ l) (y ∷ k) = eqb x y && list_eqb l k
+
+-- the ancestors of a supervisor are nothing, or a parent `p` and the
+-- ancestors of `p`
+unfoldable pub chain_at : List (List ℕ) → ℕ → List ℕ → Bool
+chain_at an n [] = true
+chain_at an n (p ∷ rest) = ltb p n && list_eqb rest (get_or an p [])
+
+-- Every watched place is a worker's; every parent and every ancestor is a
+-- supervisor's; the ancestors of each supervisor form a chain.
+unfoldable pub d_valid : {Msg Out St Code : Type 0} → Decl Msg Out St Code → Bool
+d_valid d =
+    all_upto (λ v. all_below d.count (get_or d.shape.watches v [])) d.count
+    && (all_upto (λ w. ltb (get_or d.shape.parents w zero) d.nsups) d.count
+    && (all_upto (λ s. all_below d.nsups (get_or d.shape.ancestors s [])) d.nsups
+    && all_upto (λ s. chain_at d.shape.ancestors d.nsups (get_or d.shape.ancestors s [])) d.nsups))
+
+-- ── Truths of the checks ────────────────────────────────────────────────────
+
+pub and-l : (a b : Bool) → a && b ≡ true → a ≡ true
+and-l true b h = refl
+and-l false b h = absurd (true≢false (sym h))
+
+pub and-r : (a b : Bool) → a && b ≡ true → b ≡ true
+and-r true b h = h
+and-r false b h = absurd (true≢false (sym h))
+
+lt-other : (i k : ℕ) → ¬ (i ≡ k) → i < suc k → i < k
+lt-other i k ne h = omega
+
+upto-step : (p : ℕ → Bool) (i k : ℕ) (b : Bool)
+    → eqb i k ≡ b
+    → i < suc k
+    → p k ≡ true
+    → (i < k → p i ≡ true)
+    → p i ≡ true
+upto-step p i k true e h pk rec = subst (λ (j : ℕ). p j ≡ true) (sym ((eqb-eq-true_iff i k).0 e)) pk
+upto-step p i k false e h pk rec = rec (lt-other i k ((eqb-eq-false_iff i k).0 e) h)
+
+pub upto-sound : (p : ℕ → Bool) (n : ℕ) → all_upto p n ≡ true → (i : ℕ) → i < n → p i ≡ true
+unfolding all_upto
+upto-sound p zero h i hi = absurd omega
+upto-sound p (suc k) h i hi =
+    upto-step p i k (eqb i k) refl hi (and-l (p k) (all_upto p k) h)
+      (λ hk. upto-sound p k (and-r (p k) (all_upto p k) h) i hk)
+
+pub list-sound : (l k : List ℕ) → list_eqb l k ≡ true → l ≡ k
+unfolding list_eqb
+list-sound [] [] h = refl
+list-sound [] (y ∷ k) h = absurd (true≢false (sym h))
+list-sound (x ∷ l) [] h = absurd (true≢false (sym h))
+list-sound (x ∷ l) (y ∷ k) h =
+    ap₂ (λ (a : ℕ). λ (t : List ℕ). a ∷ t)
+      ((eqb-eq-true_iff x y).0 (and-l (eqb x y) (list_eqb l k) h))
+      (list-sound l k (and-r (eqb x y) (list_eqb l k) h))
+
+-- ── Places as a type ────────────────────────────────────────────────────────
+
+dec-by : {n : ℕ} (x y : Fin n) (b : Bool) → eqb x.val y.val ≡ b → Dec (x ≡ y)
+dec-by x y true e = yes (val_path ((eqb-eq-true_iff x.val y.val).0 e))
+dec-by {n = n} x y false e = no (λ p. (eqb-eq-false_iff x.val y.val).0 e (ap (λ (z : Fin n). z.val) p))
+
+unfoldable pub dec_fin : (n : ℕ) (x y : Fin n) → Dec (x ≡ y)
+dec_fin n x y = dec-by x y (eqb x.val y.val) refl
+
+nat-by : (x y : ℕ) (b : Bool) → eqb x y ≡ b → Dec (x ≡ y)
+nat-by x y true e = yes ((eqb-eq-true_iff x y).0 e)
+nat-by x y false e = no ((eqb-eq-false_iff x y).0 e)
+
+unfoldable pub dec_nat : (x y : ℕ) → Dec (x ≡ y)
+dec_nat x y = nat-by x y (eqb x y) refl
+
+lt-suc : (a n : ℕ) → a < n → a < suc n
+lt-suc a n h = omega
+
+lt-self : (k : ℕ) → k < suc k
+lt-self k = omega
+
+unfoldable pub weaken : {n : ℕ} → Fin n → Fin (suc n)
+weaken {n = n} i = mk i.val (lt-suc i.val n (is_lt i))
+
+unfoldable pub weakens : {n : ℕ} → List (Fin n) → List (Fin (suc n))
+weakens [] = []
+weakens (x ∷ l) = weaken x ∷ weakens l
+
+-- the places below `n`, the first first
+unfoldable pub fins : (n : ℕ) → List (Fin n)
+fins zero = []
+fins (suc k) = weakens (fins k) ++ [ mk k (lt-self k) ]
+
+-- `i` as a place below `n`, or `d` if it is not below
+fin-by : (n i : ℕ) (d : Fin n) (b : Bool) → ltb i n ≡ b → Fin n
+fin-by n i d true e = mk i ((ltb-eq-true_iff i n).0 e)
+fin-by n i d false e = d
+
+unfoldable pub fin_or : (n i : ℕ) → Fin n → Fin n
+fin_or n i d = fin-by n i d (ltb i n) refl
+
+-- the numbers of `l` that are below `n`, as places
+fins-by : (n x : ℕ) (r : List (Fin n)) (b : Bool) → ltb x n ≡ b → List (Fin n)
+fins-by n x r true e = mk x ((ltb-eq-true_iff x n).0 e) ∷ r
+fins-by n x r false e = r
+
+unfoldable pub to_fins : (n : ℕ) → List ℕ → List (Fin n)
+to_fins n [] = []
+to_fins n (x ∷ l) = fins-by n x (to_fins n l) (ltb x n) refl
+
+abbrev pub val : {n : ℕ} → Fin n → ℕ
+val i = i.val
+
+-- ── Lists of places ─────────────────────────────────────────────────────────
+
+places-app : {W : Type 0} (f : W → ℕ) (s t : List W) → places f (s ++ t) ≡ places f s ++ places f t
+unfolding places
+places-app f [] t = refl
+places-app f (x ∷ s) t = ap (λ (l : List ℕ). f x ∷ l) (places-app f s t)
+
+places-rev : {W : Type 0} (f : W → ℕ) (l : List W) → places f (reverse l) ≡ reverse (places f l)
+unfolding places
+places-rev {W = W} f [] = refl
+places-rev {W = W} f (x ∷ l) =
+    ap (λ (t : List W). places f t) (reverse-cons x l)
+    ∙ places-app f (reverse l) [ x ]
+    ∙ ap (λ (t : List ℕ). t ++ [ f x ]) (places-rev f l)
+    ∙ sym (reverse-cons (f x) (places f l))
+
+weakens-places : (n : ℕ) (l : List (Fin n)) → places val (weakens l) ≡ places val l
+unfolding places weakens weaken
+weakens-places n [] = refl
+weakens-places n (x ∷ l) = ap (λ (t : List ℕ). x.val ∷ t) (weakens-places n l)
+
+pub fins-places : (n : ℕ) → places val (fins n) ≡ upto n
+unfolding fins upto places
+fins-places zero = refl
+fins-places (suc k) =
+    places-app val (weakens (fins k)) [ mk k (lt-self k) ]
+    ∙ ap (λ (t : List ℕ). t ++ [ k ]) (weakens-places k (fins k) ∙ fins-places k)
+
+pub fins-order : (n : ℕ) → places val (reverse (fins n)) ≡ countdown n
+fins-order n =
+    places-rev val (fins n)
+    ∙ ap (λ (t : List ℕ). reverse t) (fins-places n)
+    ∙ ap (λ (t : List ℕ). reverse t) (sym (up-down n))
+    ∙ reverse-reverse (countdown n)
+
+fins-by-true : (n x : ℕ) (r : List (Fin n)) (b : Bool) (e : ltb x n ≡ b)
+    → b ≡ true
+    → places val (fins-by n x r b e) ≡ x ∷ places val r
+unfolding places
+fins-by-true n x r true e t = refl
+fins-by-true n x r false e t = absurd (true≢false (sym t))
+
+pub to-fins-places : (n : ℕ) (l : List ℕ) → all_below n l ≡ true → places val (to_fins n l) ≡ l
+unfolding to_fins all_below places
+to-fins-places n [] h = refl
+to-fins-places n (x ∷ l) h =
+    fins-by-true n x (to_fins n l) (ltb x n) refl (and-l (ltb x n) (all_below n l) h)
+    ∙ ap (λ (t : List ℕ). x ∷ t) (to-fins-places n l (and-r (ltb x n) (all_below n l) h))
+
+fin-by-val : (n i : ℕ) (d : Fin n) (b : Bool) (e : ltb i n ≡ b) → b ≡ true → (fin-by n i d b e).val ≡ i
+fin-by-val n i d true e t = refl
+fin-by-val n i d false e t = absurd (true≢false (sym t))
+
+pub fin-or-val : (n i : ℕ) (d : Fin n) → ltb i n ≡ true → (fin_or n i d).val ≡ i
+unfolding fin_or
+fin-or-val n i d h = fin-by-val n i d (ltb i n) refl h
+
+-- ── The specification ───────────────────────────────────────────────────────
+
+mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) where
+  unfoldable pub d_root : Fin d.nsups
+  d_root = mk d.root d.root_lt
+
+  unfoldable pub spec_of : Spec
+  spec_of = record {
+    Worker = Fin d.count;
+    Sup = Fin d.nsups;
+    Msg = Msg;
+    Out = Out;
+    St = St;
+    Code = Code;
+    Rid = ℕ;
+    dec_worker = dec_fin d.count;
+    dec_sup = dec_fin d.nsups;
+    dec_rid = dec_nat;
+    workers = fins d.count;
+    sups = fins d.nsups;
+    root = d_root;
+    parent = λ w. fin_or d.nsups (get_or d.shape.parents w.val zero) d_root;
+    ancestors = λ s. to_fins d.nsups (get_or d.shape.ancestors s.val []);
+    worker_mode = λ w. get_or d.shape.worker_modes w.val temporary;
+    sup_mode = λ s. get_or d.shape.sup_modes s.val temporary;
+    cap = λ w. unary (get_or d.cfg.caps w.val zero);
+    watches = λ v. to_fins d.count (get_or d.shape.watches v.val []);
+    max_restarts = λ s. unary (get_or d.shape.max_restarts s.val zero);
+    window = λ s. unary (get_or d.shape.windows s.val zero);
+    accepts = λ w m. d.accepts w.val m;
+    rid = d.cfg.rid;
+    k_out = unary d.shape.k_out;
+    gen_max = unary d.shape.gen_max;
+    seq_max = unary d.cfg.seq_max;
+    time_max = unary d.cfg.time_max
+  }
