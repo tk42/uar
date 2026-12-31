@@ -111,7 +111,8 @@ jobs:
             uar.Uar.Due.reachable-queued \
             uar.Uar.Progress.tick_begin-begins \
             uar.Uar.Mailbox.reachable-good \
-            uar.Uar.Subtree.reachable-tidy
+            uar.Uar.Subtree.reachable-tidy \
+            uar.Uar.Nested.nested-log-is
           do
             rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
@@ -133,6 +134,8 @@ jobs:
             echo "== $name"
             ../../rattle/antt/target/release/antt nf src/Uar/Example.antt "$name"
           done
+          echo "== nested-log"
+          ../../rattle/antt/target/release/antt nf src/Uar/Nested.antt nested-log
 
       # Exit status 1 means "refused". 0 would mean a false statement was
       # accepted; 2 or 3 would mean the test itself is broken.

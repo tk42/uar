@@ -1,0 +1,354 @@
+-- A tree of two levels on which the model is evaluated. The supervisor `top`
+-- has the worker `wa` and the supervisor `mid`; `mid` has the workers `wb`
+-- and `wc`. The worker `wa` watches `wc`.
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Nat use ℕ
+from std.Path use ap, refl, subst, sym, ◌≡◌
+from uar.Uar.Io use
+    Input, Obs, a_sup, a_worker, decided, ended_fail, ended_init_err, ended_init_ok, ended_next,
+    exited, fail, init_err, init_ok, inject_in, next, of_down, of_host, of_init, of_msg, of_step,
+    restarted, runtime_stopped, step_began, step_ended, sup_exited, sup_restarted, tick_begin_in,
+    tick_end_in
+from uar.Uar.Due use Queued, reachable-queued
+from uar.Uar.Model use model
+from uar.Uar.Queue use count
+from uar.Uar.Running use Halted, Inv, reachable-inv, stopped-halted
+from uar.Uar.Step use Acc, fresh, run
+from uar.Uar.Subtree use Tidy, reachable-tidy
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Spec, escalate, failed, front, init, is_stopped, permanent, restart, root_restart_limit,
+    shutdown, stopped
+
+pub data W : Type 0 where
+  wa wb wc : W
+
+pub data T : Type 0 where
+  top mid : T
+
+IsWa : W → Type 0
+IsWa wa = Unit {0}
+IsWa wb = ⊥
+IsWa wc = ⊥
+
+IsWb : W → Type 0
+IsWb wa = ⊥
+IsWb wb = Unit {0}
+IsWb wc = ⊥
+
+IsTop : T → Type 0
+IsTop top = Unit {0}
+IsTop mid = ⊥
+
+pub wa≢wb : ¬ (wa ≡ wb)
+unfolding IsWa
+wa≢wb p = subst IsWa p tt
+
+pub wa≢wc : ¬ (wa ≡ wc)
+unfolding IsWa
+wa≢wc p = subst IsWa p tt
+
+pub wb≢wc : ¬ (wb ≡ wc)
+unfolding IsWb
+wb≢wc p = subst IsWb p tt
+
+pub top≢mid : ¬ (top ≡ mid)
+unfolding IsTop
+top≢mid p = subst IsTop p tt
+
+abbrev pub dec_w : (x y : W) → Dec (x ≡ y)
+dec_w wa wa = yes refl
+dec_w wa wb = no wa≢wb
+dec_w wa wc = no wa≢wc
+dec_w wb wa = no λ p. wa≢wb (sym p)
+dec_w wb wb = yes refl
+dec_w wb wc = no wb≢wc
+dec_w wc wa = no λ p. wa≢wc (sym p)
+dec_w wc wb = no λ p. wb≢wc (sym p)
+dec_w wc wc = yes refl
+
+abbrev pub dec_t : (x y : T) → Dec (x ≡ y)
+dec_t top top = yes refl
+dec_t top mid = no top≢mid
+dec_t mid top = no λ p. top≢mid (sym p)
+dec_t mid mid = yes refl
+
+abbrev pub dec_unit : (x y : Unit {0}) → Dec (x ≡ y)
+dec_unit x y = yes refl
+
+abbrev pub parent : W → T
+parent wa = top
+parent wb = mid
+parent wc = mid
+
+abbrev pub ancestors : T → List T
+ancestors top = []
+ancestors mid = [ top ]
+
+abbrev pub watches : W → List W
+watches wa = [ wc ]
+watches wb = []
+watches wc = []
+
+-- Messages, states, outputs and failure codes are numbers. Each supervisor
+-- allows one restart in a window of five.
+abbrev pub spec : Spec
+spec = record {
+  Worker = W;
+  Sup = T;
+  Msg = ℕ;
+  Out = ℕ;
+  St = ℕ;
+  Code = ℕ;
+  Rid = Unit {0};
+  dec_worker = dec_w;
+  dec_sup = dec_t;
+  dec_rid = dec_unit;
+  workers = [ wa, wb, wc ];
+  sups = [ top, mid ];
+  root = top;
+  parent = parent;
+  ancestors = ancestors;
+  worker_mode = λ w. permanent;
+  sup_mode = λ s. permanent;
+  cap = λ w. 2;
+  watches = watches;
+  max_restarts = λ s. 1;
+  window = λ s. 5;
+  accepts = λ w m. true;
+  rid = tt;
+  k_out = 2;
+  gen_max = 5;
+  seq_max = 20;
+  time_max = 20;
+}
+
+-- The tree is well formed: each worker is declared once; nothing is above
+-- `top`, and above `mid` is `top` and what is above `top`.
+spec-every : (w : W) → count dec_w w [ wa, wb, wc ] ≡ 1
+unfolding uar.Uar.Queue.count uar.Uar.Queue.bump
+spec-every wa = refl
+spec-every wb = refl
+spec-every wc = refl
+
+spec-chain : (s : T) → (ancestors s ≡ []) ⊎ ((p : T) × (ancestors s ≡ p ∷ ancestors p))
+spec-chain top = inl refl
+spec-chain mid = inr (top, refl)
+
+pub spec-wf : WellFormed spec
+spec-wf = record { every_worker = spec-every; chain = spec-chain }
+
+-- ── A run: the parent restarts a subtree, then gives up ─────────────────────
+-- All start. `wb` fails and `mid` restarts it. `wb` fails again inside the
+-- window: `mid` gives up, its subtree ends, and `top` restarts the subtree.
+
+pub opening : List (Input spec)
+opening = [
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_host (inject_in tt wb 7 refl),
+  of_step tick_begin_in,
+  of_step (tick_end_in (fail 1)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 2))
+]
+
+-- `wa` takes the Down for `wc`. The new `wb` fails twice more: `mid` restarts
+-- it once, then gives up again, and now `top` has used its one restart.
+
+pub closing : List (Input spec)
+closing = [
+  of_step tick_begin_in,
+  of_step (tick_end_in (next 1)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 3)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 4))
+]
+
+pub nested : List (Input spec)
+nested = opening ++ closing
+
+pub opening-end : Acc spec
+opening-end = run spec front opening (fresh spec (init spec))
+
+pub nested-end : Acc spec
+nested-end = run spec front nested (fresh spec (init spec))
+
+-- For `antt nf src/Uar/Nested.antt NAME`.
+nested-log : List (Obs W T ℕ)
+unfolding model opening closing nested nested-end
+nested-log = nested-end.log
+
+-- What the first part shows, each line against docs/semantics.md:
+--   the supervisor that gives up ends its subtree before its parent decides;
+--   the parent decides for the supervisor, with the reason RestartLimit;
+--   the restart of the subtree starts its workers in declaration order, each
+--   in a new generation, and `wa`, outside the subtree, is not restarted.
+opening-log-is : opening-end.log ≡ [
+    step_began wa 0 of_init,
+    step_ended wa 0 ended_init_ok,
+    step_began wb 0 of_init,
+    step_ended wb 0 ended_init_ok,
+    step_began wc 0 of_init,
+    step_ended wc 0 ended_init_ok,
+    step_began wb 0 (of_msg 0),
+    step_ended wb 0 (ended_fail 1),
+    exited wb 0 (failed 1),
+    decided mid (a_worker wb) restart,
+    restarted wb 1,
+    step_began wb 1 of_init,
+    step_ended wb 1 (ended_init_err 2),
+    exited wb 1 (failed 2),
+    decided mid (a_worker wb) escalate,
+    exited wc 0 shutdown,
+    sup_exited mid,
+    decided top (a_sup mid) restart,
+    restarted wb 2,
+    restarted wc 1,
+    sup_restarted mid
+  ]
+unfolding model opening opening-end
+opening-log-is = refl
+
+-- After the restart `mid` is up with no history: its attempts are counted
+-- anew. The attempt of `top` is in its history.
+opening-mid-up : (opening-end.st.sup mid).up ≡ true
+unfolding model opening opening-end
+opening-mid-up = refl
+
+opening-mid-history : (opening-end.st.sup mid).history ≡ []
+unfolding model opening opening-end
+opening-mid-history = refl
+
+opening-top-history : (opening-end.st.sup top).history ≡ [ 0 ]
+unfolding model opening opening-end
+opening-top-history = refl
+
+-- `wa` is due for the Down; the new generations are due for init.
+opening-queue : opening-end.st.queue ≡ [ wa, wb, wc ]
+unfolding model opening opening-end
+opening-queue = refl
+
+-- What the whole run shows:
+--   `wa` gets the Down for `wc`, with the generation that ended and Shutdown;
+--   the first failure of the new `wb` is answered by a restart, since the
+--   history of `mid` began anew;
+--   when `mid` gives up again, `top` has no restart left: escalate goes on to
+--   the root, which ends what is left and stops the runtime.
+nested-log-is : nested-end.log ≡ [
+    step_began wa 0 of_init,
+    step_ended wa 0 ended_init_ok,
+    step_began wb 0 of_init,
+    step_ended wb 0 ended_init_ok,
+    step_began wc 0 of_init,
+    step_ended wc 0 ended_init_ok,
+    step_began wb 0 (of_msg 0),
+    step_ended wb 0 (ended_fail 1),
+    exited wb 0 (failed 1),
+    decided mid (a_worker wb) restart,
+    restarted wb 1,
+    step_began wb 1 of_init,
+    step_ended wb 1 (ended_init_err 2),
+    exited wb 1 (failed 2),
+    decided mid (a_worker wb) escalate,
+    exited wc 0 shutdown,
+    sup_exited mid,
+    decided top (a_sup mid) restart,
+    restarted wb 2,
+    restarted wc 1,
+    sup_restarted mid,
+    step_began wa 0 (of_down 1 wc 0 shutdown),
+    step_ended wa 0 ended_next,
+    step_began wb 2 of_init,
+    step_ended wb 2 (ended_init_err 3),
+    exited wb 2 (failed 3),
+    decided mid (a_worker wb) restart,
+    restarted wb 3,
+    step_began wc 1 of_init,
+    step_ended wc 1 ended_init_ok,
+    step_began wb 3 of_init,
+    step_ended wb 3 (ended_init_err 4),
+    exited wb 3 (failed 4),
+    decided mid (a_worker wb) escalate,
+    exited wc 1 shutdown,
+    sup_exited mid,
+    decided top (a_sup mid) escalate,
+    exited wa 0 shutdown,
+    sup_exited top,
+    runtime_stopped root_restart_limit
+  ]
+unfolding model opening closing nested nested-end
+nested-log-is = refl
+
+nested-phase-is : nested-end.st.phase ≡ stopped root_restart_limit
+unfolding model opening closing nested nested-end
+nested-phase-is = refl
+
+-- I-5 and I-7, I-6 and I-9 at the end of this run, from the theorems for all
+-- runs: the run is not evaluated.
+nested-inv : Inv spec nested-end.st
+unfolding nested-end
+nested-inv = reachable-inv spec spec-wf front nested
+
+nested-queued : Queued spec nested-end.st
+unfolding nested-end
+nested-queued = reachable-queued spec spec-wf front nested
+
+nested-tidy : Tidy spec nested-end.st
+unfolding nested-end
+nested-tidy = reachable-tidy spec spec-wf front nested
+
+nested-halted : Halted spec nested-end.st
+unfolding is_stopped
+nested-halted =
+    (stopped-halted spec spec-wf nested-end.st nested-inv (ap is_stopped nested-phase-is)).1
+
+-- ── A second run: the root gives up ─────────────────────────────────────────
+-- `wa`, a child of the root, fails twice. The root ends its subtree, which is
+-- every worker: in the reverse of the declaration order.
+
+pub rootfail : List (Input spec)
+rootfail = [
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 1)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 2))
+]
+
+pub rootfail-end : Acc spec
+rootfail-end = run spec front rootfail (fresh spec (init spec))
+
+rootfail-log-is : rootfail-end.log ≡ [
+    step_began wa 0 of_init,
+    step_ended wa 0 (ended_init_err 1),
+    exited wa 0 (failed 1),
+    decided top (a_worker wa) restart,
+    restarted wa 1,
+    step_began wb 0 of_init,
+    step_ended wb 0 ended_init_ok,
+    step_began wc 0 of_init,
+    step_ended wc 0 ended_init_ok,
+    step_began wa 1 of_init,
+    step_ended wa 1 (ended_init_err 2),
+    exited wa 1 (failed 2),
+    decided top (a_worker wa) escalate,
+    exited wc 0 shutdown,
+    exited wb 0 shutdown,
+    sup_exited top,
+    runtime_stopped root_restart_limit
+  ]
+unfolding model rootfail rootfail-end
+rootfail-log-is = refl

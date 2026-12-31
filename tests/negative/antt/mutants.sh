@@ -38,6 +38,11 @@ mutants=(
   "forget-attempt|src/Uar/Step.antt|s/(σ.sup s).history ++ \[ σ.now \]/(σ.sup s).history/"
   "new-number-on-overwrite|src/Uar/Step.antt|s/a = on_state (put_slot v x (pending s g r)) a/a = on_state (put_slot v x (pending a.st.seq g r)) a/"
   "stale-down-generation|src/Uar/Step.antt|s/out = start_step w st (down x g r);/out = start_step w st (down x (suc g) r);/"
+  # the model: each changes what the runs of Uar/Nested.antt observe
+  "restart-all-workers|src/Uar/Step.antt|s/start_below s xs (cond (below s x) (start_worker x a) a)/start_below s xs (start_worker x a)/|opening-log-is"
+  "kill-all-workers|src/Uar/Step.antt|s/cond (below s x \&\& is_live (σ.worker x).life) (x ∷ live_below s σ xs)/cond (is_live (σ.worker x).life) (x ∷ live_below s σ xs)/|opening-log-is"
+  "kill-in-declaration-order|src/Uar/Step.antt|s/let k = live_below s a.st (reverse S.workers) in/let k = live_below s a.st S.workers in/|rootfail-log-is"
+  "restart-keeps-history|src/Uar/Step.antt|s/cond (covers s t) (record { up = false; history = \[\] }) (σ.sup t)/cond (covers s t) (record (σ.sup t) { up = false }) (σ.sup t)/|opening-mid-history"
   # I-12: each breaks drained ++ outbox = emitted
   "emit-without-record|src/Uar/Step.antt|s/outbox = σ.outbox ++ \[ o \]; emitted = σ.emitted ++ \[ o \] }/outbox = σ.outbox ++ [ o ] }/|ctx_emit-balanced"
   "drain-keeps-outbox|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.drained ++ σ.outbox }/|do_drain-balanced"
