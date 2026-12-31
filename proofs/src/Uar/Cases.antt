@@ -137,6 +137,18 @@ leb-antisym zero (suc b) h k = clash k (ltb-zero b)
 leb-antisym (suc a) zero h k = clash h (ltb-zero a)
 leb-antisym (suc a) (suc b) h k = ap suc (leb-antisym a b h k)
 
+-- a < b: not b < a.
+pub ltb-asym : (a b : ℕ) → ltb a b ≡ true → ltb b a ≡ false
+unfolding ltb
+ltb-asym a zero h = clash h (ltb-zero a)
+ltb-asym zero (suc b) h = refl
+ltb-asym (suc a) (suc b) h = ltb-asym a b h
+
+-- a ≤ b and a ≠ b: a < b.
+pub leb-ne : (a b : ℕ) → ltb a (suc b) ≡ true → ¬ (a ≡ b) → ltb a b ≡ true
+leb-ne a b h ne =
+    either (ltb a b) (λ e. e) (λ nlt. absurd (ne (leb-antisym a b h (not-ltb a b nlt))))
+
 -- a ≤ a + d.
 pub leb-plus : (a d : ℕ) → ltb a (suc (a + d)) ≡ true
 leb-plus a zero = ltb-self a

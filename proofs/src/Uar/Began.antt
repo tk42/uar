@@ -1,0 +1,1202 @@
+-- S-2, S-3 and S-4 (docs/semantics.md, section 8): the steps that begin.
+--
+-- S-2: no sequence number is taken by two steps. S-3: the numbers that the
+-- steps of one worker take go up, also from one generation to the next.
+-- S-4: no step of a generation begins after the generation has exited.
+--
+-- All three are said of the observations. They hold together with what ties
+-- the observations to the state. A number that a step has taken is pending
+-- nowhere, and is below every number that is pending at its worker: nextEvent
+-- takes the least of the pending numbers, and a new number is above all that
+-- were given out. A generation that has exited is not the live one.
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], tail, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Nat use suc, suc-ne-zero, zero, ℕ
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use
+    clash, either, leb-ne, ltb-asym, ltb-chain, ltb-irrefl, ltb-leb, ltb-self, ltb-step, never,
+    not-ltb
+from uar.Uar.Io use
+    Input, Kind, decided, exited, of_down, of_init, of_msg, outcome, restarted, runtime_stopped,
+    step_began, step_ended, sup_exited, sup_restarted
+from uar.Uar.Moves use Moves, reachable-moves
+from uar.Uar.Numbers use
+    Has, InMail, Neat, NeatLife, Numbered, Over, SlotHas, Sorted, accept-has, has-lt, has-upd,
+    init-numbered, inmail-tail, kept-slot, numbered-moves, set-has, shrink-has, slothas-upd
+from uar.Uar.Queue use bump, count, count-cons, count-nil
+from uar.Uar.Step use
+    LifeOf, Mailbox, Next, Ob, Pick, Slots, WS, better, decision, fresh, least_slot, lower,
+    next_event, nothing, put_life, put_slot, put_worker, raise, run, take_msg, take_slot,
+    with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Reason, Slot, Spec, Stage, State, created, empty, init, initializing, is_live, live, ltb,
+    no_gen, pending, ready, running
+from uar.Uar.Update use upd, upd_cases
+
+-- The event of the step has the number `s`. Init has none.
+unfoldable pub KindHas : {Worker Code : Type 0} → Kind Worker Code → ℕ → Type 0
+KindHas of_init s = ⊥
+KindHas (of_msg t) s = t ≡ s
+KindHas (of_down t x g r) s = t ≡ s
+
+mod _ (S : Spec) where
+  -- The observation is the start of a step of `w` that takes the number `s`.
+  unfoldable pub Took : Ob S → S.Worker → ℕ → Type 0
+  Took (step_began v g k) w s = (v ≡ w) × KindHas k s
+  Took (step_ended v g o) w s = ⊥
+  Took (exited v g r) w s = ⊥
+  Took (decided t c d) w s = ⊥
+  Took (sup_exited t) w s = ⊥
+  Took (restarted v g) w s = ⊥
+  Took (sup_restarted t) w s = ⊥
+  Took (runtime_stopped r) w s = ⊥
+
+  -- The observation is the start of a step of the generation `h` of `w`.
+  unfoldable pub IsStep : Ob S → S.Worker → ℕ → Type 0
+  IsStep (step_began v g k) w h = (v ≡ w) × (g ≡ h)
+  IsStep (step_ended v g o) w h = ⊥
+  IsStep (exited v g r) w h = ⊥
+  IsStep (decided t c d) w h = ⊥
+  IsStep (sup_exited t) w h = ⊥
+  IsStep (restarted v g) w h = ⊥
+  IsStep (sup_restarted t) w h = ⊥
+  IsStep (runtime_stopped r) w h = ⊥
+
+  -- The observation is the exit of the generation `h` of `w`.
+  unfoldable pub IsExit : Ob S → S.Worker → ℕ → Type 0
+  IsExit (step_began v g k) w h = ⊥
+  IsExit (step_ended v g o) w h = ⊥
+  IsExit (exited v g r) w h = (v ≡ w) × (g ≡ h)
+  IsExit (decided t c d) w h = ⊥
+  IsExit (sup_exited t) w h = ⊥
+  IsExit (restarted v g) w h = ⊥
+  IsExit (sup_restarted t) w h = ⊥
+  IsExit (runtime_stopped r) w h = ⊥
+
+  -- Among the observations, a step of `w` took the number `s`.
+  unfoldable pub Began : List (Ob S) → S.Worker → ℕ → Type 0
+  Began [] w s = ⊥
+  Began (o ∷ lg) w s = Took o w s ⊎ Began lg w s
+
+  -- Among the observations, a step of the generation `g` of `w` began.
+  unfoldable pub Stepped : List (Ob S) → S.Worker → ℕ → Type 0
+  Stepped [] w g = ⊥
+  Stepped (o ∷ lg) w g = IsStep o w g ⊎ Stepped lg w g
+
+  -- Among the observations, the generation `g` of `w` exited.
+  unfoldable pub Exited : List (Ob S) → S.Worker → ℕ → Type 0
+  Exited [] w g = ⊥
+  Exited (o ∷ lg) w g = IsExit o w g ⊎ Exited lg w g
+
+  -- S-2: a number that a step took is taken by no later step.
+  unfoldable pub Once : List (Ob S) → Type 0
+  Once [] = Unit {0}
+  Once (o ∷ lg) = ((w v : S.Worker) (s : ℕ) → Took o w s → Began lg v s → ⊥) × Once lg
+
+  -- S-3: a number that a step of `w` took is below the numbers that the later
+  -- steps of `w` take.
+  unfoldable pub Rising : S.Worker → List (Ob S) → Type 0
+  Rising w [] = Unit {0}
+  Rising w (o ∷ lg) = ((s t : ℕ) → Took o w s → Began lg w t → ltb s t ≡ true) × Rising w lg
+
+  -- S-4: after the exit of a generation, no step of it begins.
+  unfoldable pub Closed : List (Ob S) → Type 0
+  Closed [] = Unit {0}
+  Closed (o ∷ lg) = ((w : S.Worker) (g : ℕ) → IsExit o w g → Stepped lg w g → ⊥) × Closed lg
+
+  -- The pending slots of a generation of `v` are for workers that `v` watches.
+  unfoldable pub Watching : S.Worker → LifeOf S → Type 0
+  Watching v no_gen = Unit {0}
+  Watching v (live stg mb sl) =
+      (x : S.Worker) (s : ℕ)
+      → SlotHas S (sl x) s
+      → count S.dec_worker x (S.watches v) ≡ zero
+      → ⊥
+
+-- S-2 and S-3, with what ties the steps that began to the state.
+pub record Link (S : Spec) (σ : State S) (lg : List (Ob S)) : Type 0 where
+  -- I-2 and the order of I-3
+  pub numbered : Numbered S σ
+  pub watched : (v : S.Worker) → Watching S v (σ.worker v).life
+  -- a number that a step took was given out,
+  pub low : (w : S.Worker) (s : ℕ) → Began S lg w s → ltb s σ.seq ≡ true
+  -- is pending nowhere,
+  pub gone : (w v : S.Worker) (s : ℕ) → Began S lg w s → Has S (σ.worker v).life s → ⊥
+  -- and is below every number that is pending at its worker
+  pub ahead : (w : S.Worker) (s t : ℕ)
+      → Began S lg w s
+      → Has S (σ.worker w).life t
+      → ltb s t ≡ true
+  -- S-2
+  pub once : Once S lg
+  -- S-3
+  pub rising : (w : S.Worker) → Rising S w lg
+
+-- S-4, with what ties the exits to the state.
+pub record Past (S : Spec) (σ : State S) (lg : List (Ob S)) : Type 0 where
+  -- a generation that exited is not after the present one,
+  pub exit_le : (w : S.Worker) (g : ℕ) → Exited S lg w g → ltb g (suc (σ.worker w).gen) ≡ true
+  -- and is before it if the present one is live
+  pub exit_lt : (w : S.Worker) (g : ℕ)
+      → Exited S lg w g
+      → is_live (σ.worker w).life ≡ true
+      → ltb g (σ.worker w).gen ≡ true
+  -- S-4
+  pub shut : Closed S lg
+
+bump-in : {P : Type 0} (d : Dec P) (n : ℕ) → (bump d n ≡ zero → ⊥) → P ⊎ (n ≡ zero → ⊥)
+unfolding bump
+bump-in (yes p) n f = inl p
+bump-in (no np) n f = inr f
+
+mod _ (S : Spec) where
+  -- ── The observations, with one more at the end ────────────────────────────
+
+  began-snoc : (lg : List (Ob S)) (o : Ob S) (w : S.Worker) (s : ℕ)
+      → Began S (lg ++ [ o ]) w s
+      → Began S lg w s ⊎ Took S o w s
+  unfolding Began
+  began-snoc [] o w s b = ⊎_elim (λ k. inr k) (λ n. absurd n) b
+  began-snoc (x ∷ lg) o w s b =
+      ⊎_elim (λ k. inl (inl k))
+        (λ c. ⊎_elim (λ d. inl (inr d)) (λ k. inr k) (began-snoc lg o w s c))
+        b
+
+  stepped-snoc : (lg : List (Ob S)) (o : Ob S) (w : S.Worker) (g : ℕ)
+      → Stepped S (lg ++ [ o ]) w g
+      → Stepped S lg w g ⊎ IsStep S o w g
+  unfolding Stepped
+  stepped-snoc [] o w g b = ⊎_elim (λ k. inr k) (λ n. absurd n) b
+  stepped-snoc (x ∷ lg) o w g b =
+      ⊎_elim (λ k. inl (inl k))
+        (λ c. ⊎_elim (λ d. inl (inr d)) (λ k. inr k) (stepped-snoc lg o w g c))
+        b
+
+  exited-snoc : (lg : List (Ob S)) (o : Ob S) (w : S.Worker) (g : ℕ)
+      → Exited S (lg ++ [ o ]) w g
+      → Exited S lg w g ⊎ IsExit S o w g
+  unfolding Exited
+  exited-snoc [] o w g b = ⊎_elim (λ k. inr k) (λ n. absurd n) b
+  exited-snoc (x ∷ lg) o w g b =
+      ⊎_elim (λ k. inl (inl k))
+        (λ c. ⊎_elim (λ d. inl (inr d)) (λ k. inr k) (exited-snoc lg o w g c))
+        b
+
+  -- a step that takes a number that no step took
+  once-snoc : (lg : List (Ob S)) (o : Ob S)
+      → Once S lg
+      → ((w v : S.Worker) (s : ℕ) → Began S lg w s → Took S o v s → ⊥)
+      → Once S (lg ++ [ o ])
+  unfolding Once Began
+  once-snoc [] o h f = ((λ w v s k b. absurd b), tt)
+  once-snoc (x ∷ lg) o h f =
+      ((λ w v s k b.
+          ⊎_elim (λ c. h.0 w v s k c) (λ d. f w v s (inl k) d) (began-snoc lg o v s b)),
+        once-snoc lg o h.1 (λ w v s b k. f w v s (inr b) k))
+
+  -- a step of `w` that takes a number above those that the steps of `w` took
+  rising-snoc : (w : S.Worker) (lg : List (Ob S)) (o : Ob S)
+      → Rising S w lg
+      → ((s t : ℕ) → Began S lg w s → Took S o w t → ltb s t ≡ true)
+      → Rising S w (lg ++ [ o ])
+  unfolding Rising Began
+  rising-snoc w [] o h f = ((λ s t k b. absurd b), tt)
+  rising-snoc w (x ∷ lg) o h f =
+      ((λ s t k b.
+          ⊎_elim (λ c. h.0 s t k c) (λ d. f s t (inl k) d) (began-snoc lg o w t b)),
+        rising-snoc w lg o h.1 (λ s t b k. f s t (inr b) k))
+
+  -- an observation that is not a step of a generation that exited
+  closed-snoc : (lg : List (Ob S)) (o : Ob S)
+      → Closed S lg
+      → ((w : S.Worker) (g : ℕ) → Exited S lg w g → IsStep S o w g → ⊥)
+      → Closed S (lg ++ [ o ])
+  unfolding Closed Exited Stepped
+  closed-snoc [] o h f = ((λ w g k b. absurd b), tt)
+  closed-snoc (x ∷ lg) o h f =
+      ((λ w g k b.
+          ⊎_elim (λ c. h.0 w g k c) (λ d. f w g (inl k) d) (stepped-snoc lg o w g b)),
+        closed-snoc lg o h.1 (λ w g b k. f w g (inr b) k))
+
+  -- ── The head of a mailbox ─────────────────────────────────────────────────
+
+  unfoldable HeadIs : Mailbox S → ℕ → Type 0
+  HeadIs [] s = ⊥
+  HeadIs (e ∷ mb) s = e.0 ≡ s
+
+  head-in : (mb : Mailbox S) (s : ℕ) → HeadIs mb s → InMail S s mb
+  unfolding HeadIs InMail
+  head-in [] s hd = absurd hd
+  head-in (e ∷ mb) s hd = inl hd
+
+  over-lt : (n : ℕ) (mb : Mailbox S) (t : ℕ) → Over S n mb → InMail S t mb → ltb n t ≡ true
+  unfolding Over InMail
+  over-lt n [] t o i = absurd i
+  over-lt n (e ∷ mb) t o i =
+      ⊎_elim (λ p. subst (λ (k : ℕ). ltb n k ≡ true) p o.0) (λ j. over-lt n mb t o.1 j) i
+
+  -- the numbers behind the head are above it
+  head-first : (mb : Mailbox S) (s : ℕ)
+      → HeadIs mb s
+      → Sorted S mb
+      → (t : ℕ)
+      → InMail S t (tail mb)
+      → ltb s t ≡ true
+  unfolding HeadIs Sorted
+  head-first [] s hd so t i = absurd hd
+  head-first (e ∷ mb) s hd so t i =
+      subst (λ (k : ℕ). ltb k t ≡ true) hd (over-lt e.0 mb t so.0 i)
+
+  -- the head is not below `s`: `s` is at most every number of the mailbox
+  none-below : (mb : Mailbox S) (s : ℕ)
+      → Sorted S mb
+      → ((n0 : ℕ) → HeadIs mb n0 → ltb n0 s ≡ false)
+      → (t : ℕ)
+      → InMail S t mb
+      → ltb s (suc t) ≡ true
+  unfolding HeadIs Sorted InMail
+  none-below [] s so f t i = absurd i
+  none-below (e ∷ mb) s so f t i =
+      ⊎_elim
+        (λ p. subst (λ (k : ℕ). ltb s (suc k) ≡ true) p (not-ltb e.0 s (f e.0 refl)))
+        (λ j.
+          ltb-step s t
+            (ltb-chain s e.0 t (not-ltb e.0 s (f e.0 refl)) (over-lt e.0 mb t so.0 j)))
+        i
+
+  -- ── nextEvent ─────────────────────────────────────────────────────────────
+
+  unfoldable is_msg : Next S.Worker S.Msg → Bool
+  is_msg nothing = false
+  is_msg (take_msg s m) = true
+  is_msg (take_slot x) = false
+
+  unfoldable is_slot : Next S.Worker S.Msg → Bool
+  is_slot nothing = false
+  is_slot (take_msg s m) = false
+  is_slot (take_slot x) = true
+
+  unfoldable num_of : Next S.Worker S.Msg → ℕ → ℕ
+  num_of nothing d = d
+  num_of (take_msg s m) d = s
+  num_of (take_slot x) d = d
+
+  unfoldable slot_of : Next S.Worker S.Msg → S.Worker → S.Worker
+  slot_of nothing d = d
+  slot_of (take_msg s m) d = d
+  slot_of (take_slot x) d = x
+
+  -- what nextEvent takes of a head `e` and a least slot `u`
+  abbrev chosen : Bool → ℕ × S.Msg → S.Worker × ℕ → Next S.Worker S.Msg
+  chosen b e u = cond b (take_msg e.0 e.1) (take_slot u.0)
+
+  msg-won : (e : ℕ × S.Msg) (u : S.Worker × ℕ) (s : ℕ) (m : S.Msg) (mb : Mailbox S)
+      → ltb e.0 u.1 ≡ true
+      → chosen true e u ≡ take_msg s m
+      → HeadIs (e ∷ mb) s × ((u' : S.Worker × ℕ) → some u ≡ some u' → ltb s u'.1 ≡ true)
+  unfolding HeadIs num_of
+  msg-won e u s m mb lt q =
+      (ap (λ (n : Next S.Worker S.Msg). num_of n zero) q,
+        (λ u' p.
+          subst (λ (k : ℕ). ltb k u'.1 ≡ true)
+            (ap (λ (n : Next S.Worker S.Msg). num_of n zero) q)
+            (subst (λ (z : S.Worker × ℕ). ltb e.0 z.1 ≡ true) (some-injective u u' p) lt)))
+
+  -- nextEvent takes a message: it is the head of the mailbox, and its number
+  -- is below that of the slot that least_slot found
+  msg-taken : (mb : Mailbox S) (o : Option (S.Worker × ℕ)) (s : ℕ) (m : S.Msg)
+      → next_event S mb o ≡ take_msg s m
+      → HeadIs mb s × ((u : S.Worker × ℕ) → o ≡ some u → ltb s u.1 ≡ true)
+  unfolding next_event HeadIs is_msg num_of
+  msg-taken [] none s m pe = never (ap is_msg pe)
+  msg-taken [] (some u) s m pe = never (ap is_msg pe)
+  msg-taken (e ∷ mb) none s m pe =
+      (ap (λ (n : Next S.Worker S.Msg). num_of n zero) pe, (λ u q. absurd (none-ne-some u q)))
+  msg-taken (e ∷ mb) (some u) s m pe =
+      either (ltb e.0 u.1)
+        (λ lt. msg-won e u s m mb lt (subst (λ (b : Bool). chosen b e u ≡ take_msg s m) lt pe))
+        (λ nlt. never (ap is_msg (subst (λ (b : Bool). chosen b e u ≡ take_msg s m) nlt pe)))
+
+  -- nextEvent takes a slot: it is the one that least_slot found, and the head
+  -- of the mailbox is not below it
+  slot-taken : (mb : Mailbox S) (o : Option (S.Worker × ℕ)) (x : S.Worker)
+      → next_event S mb o ≡ take_slot x
+      → (u : S.Worker × ℕ)
+        × ((o ≡ some u) × ((u.0 ≡ x) × ((n0 : ℕ) → HeadIs mb n0 → ltb n0 u.1 ≡ false)))
+  unfolding next_event HeadIs is_slot slot_of
+  slot-taken [] none x pe = never (ap is_slot pe)
+  slot-taken [] (some u) x pe =
+      (u, (refl, (ap (λ (n : Next S.Worker S.Msg). slot_of n x) pe, (λ n0 hd. absurd hd))))
+  slot-taken (e ∷ mb) none x pe = never (ap is_slot pe)
+  slot-taken (e ∷ mb) (some u) x pe =
+      either (ltb e.0 u.1)
+        (λ lt. never (ap is_slot (subst (λ (b : Bool). chosen b e u ≡ take_slot x) lt pe)))
+        (λ nlt.
+          (u,
+            (refl,
+              (ap (λ (n : Next S.Worker S.Msg). slot_of n x)
+                  (subst (λ (b : Bool). chosen b e u ≡ take_slot x) nlt pe),
+                (λ n0 hd. subst (λ (k : ℕ). ltb k u.1 ≡ false) hd nlt)))))
+
+  -- ── least_slot ────────────────────────────────────────────────────────────
+
+  better-is :
+      (sl : Slots S) (y : S.Worker) (n : Slot S.Code) (o : Option (S.Worker × ℕ))
+      (u : S.Worker × ℕ)
+      → sl y ≡ n
+      → ((u' : S.Worker × ℕ) → o ≡ some u' → SlotHas S (sl u'.0) u'.1)
+      → better S y n o ≡ some u
+      → SlotHas S (sl u.0) u.1
+  unfolding better SlotHas
+  better-is sl y empty o u pn ih h = ih u h
+  better-is sl y (pending s g r) none u pn ih h =
+      subst (λ (z : S.Worker × ℕ). SlotHas S (sl z.0) z.1) (some-injective (y, s) u h)
+        (subst (λ (v : Slot S.Code). SlotHas S v s) (sym pn) refl)
+  better-is sl y (pending s g r) (some u') u pn ih h =
+      either (ltb s u'.1)
+        (λ lt.
+          subst (λ (z : S.Worker × ℕ). SlotHas S (sl z.0) z.1)
+            (some-injective (y, s) u
+              (subst (λ (b : Bool). cond b (some (y, s)) (some u') ≡ some u) lt h))
+            (subst (λ (v : Slot S.Code). SlotHas S v s) (sym pn) refl))
+        (λ nlt.
+          subst (λ (z : S.Worker × ℕ). SlotHas S (sl z.0) z.1)
+            (some-injective u' u
+              (subst (λ (b : Bool). cond b (some (y, s)) (some u') ≡ some u) nlt h))
+            (ih u' refl))
+
+  -- what least_slot finds is a pending slot with that number
+  least-is : (xs : List S.Worker) (sl : Slots S) (u : S.Worker × ℕ)
+      → least_slot S xs sl ≡ some u
+      → SlotHas S (sl u.0) u.1
+  unfolding least_slot
+  least-is [] sl u h = absurd (none-ne-some u h)
+  least-is (y ∷ ys) sl u h =
+      better-is sl y (sl y) (least_slot S ys sl) u refl (λ u' e. least-is ys sl u' e) h
+
+  better-none : (y : S.Worker) (n : Slot S.Code) (o : Option (S.Worker × ℕ))
+      → better S y n o ≡ none
+      → ((t : ℕ) → SlotHas S n t → ⊥) × (o ≡ none)
+  unfolding better SlotHas
+  better-none y empty o h = ((λ t i. i), h)
+  better-none y (pending s g r) none h = absurd (none-ne-some (y, s) (sym h))
+  better-none y (pending s g r) (some u') h =
+      either (ltb s u'.1)
+        (λ lt.
+          absurd
+            (none-ne-some (y, s)
+              (sym (subst (λ (b : Bool). cond b (some (y, s)) (some u') ≡ none) lt h))))
+        (λ nlt.
+          absurd
+            (none-ne-some u'
+              (sym (subst (λ (b : Bool). cond b (some (y, s)) (some u') ≡ none) nlt h))))
+
+  -- the slot of `x` itself is not below what `better` answers
+  better-self :
+      (x : S.Worker) (n : Slot S.Code) (o : Option (S.Worker × ℕ)) (u : S.Worker × ℕ) (t : ℕ)
+      → better S x n o ≡ some u
+      → SlotHas S n t
+      → ltb t u.1 ≡ false
+  unfolding better SlotHas
+  better-self x empty o u t h i = absurd i
+  better-self x (pending s g r) none u t h i =
+      subst (λ (z : S.Worker × ℕ). ltb t z.1 ≡ false) (some-injective (x, s) u h)
+        (subst (λ (k : ℕ). ltb k s ≡ false) i (ltb-irrefl s))
+  better-self x (pending s g r) (some u') u t h i =
+      either (ltb s u'.1)
+        (λ lt.
+          subst (λ (z : S.Worker × ℕ). ltb t z.1 ≡ false)
+            (some-injective (x, s) u
+              (subst (λ (b : Bool). cond b (some (x, s)) (some u') ≡ some u) lt h))
+            (subst (λ (k : ℕ). ltb k s ≡ false) i (ltb-irrefl s)))
+        (λ nlt.
+          subst (λ (z : S.Worker × ℕ). ltb t z.1 ≡ false)
+            (some-injective u' u
+              (subst (λ (b : Bool). cond b (some (x, s)) (some u') ≡ some u) nlt h))
+            (subst (λ (k : ℕ). ltb k u'.1 ≡ false) i nlt))
+
+  -- a number that is not below the least of the rest is not below what
+  -- `better` answers
+  better-rest :
+      (x : S.Worker) (n : Slot S.Code) (o : Option (S.Worker × ℕ)) (u : S.Worker × ℕ) (t : ℕ)
+      → better S x n o ≡ some u
+      → ((u' : S.Worker × ℕ) → o ≡ some u' → ltb t u'.1 ≡ false)
+      → (o ≡ none → ⊥)
+      → ltb t u.1 ≡ false
+  unfolding better
+  better-rest x empty o u t h f nn = f u h
+  better-rest x (pending s g r) none u t h f nn = absurd (nn refl)
+  better-rest x (pending s g r) (some u') u t h f nn =
+      either (ltb s u'.1)
+        (λ lt.
+          subst (λ (z : S.Worker × ℕ). ltb t z.1 ≡ false)
+            (some-injective (x, s) u
+              (subst (λ (b : Bool). cond b (some (x, s)) (some u') ≡ some u) lt h))
+            (ltb-asym s t (ltb-leb s u'.1 t lt (not-ltb t u'.1 (f u' refl)))))
+        (λ nlt.
+          subst (λ (z : S.Worker × ℕ). ltb t z.1 ≡ false)
+            (some-injective u' u
+              (subst (λ (b : Bool). cond b (some (x, s)) (some u') ≡ some u) nlt h))
+            (f u' refl))
+
+  in-cons : (y x : S.Worker) (ys : List S.Worker)
+      → (count S.dec_worker y (x ∷ ys) ≡ zero → ⊥)
+      → (y ≡ x) ⊎ (count S.dec_worker y ys ≡ zero → ⊥)
+  in-cons y x ys f =
+      bump-in (S.dec_worker y x) (count S.dec_worker y ys)
+        (λ e. f (count-cons S.dec_worker y x ys ∙ e))
+
+  -- least_slot finds nothing: no slot of the list is pending
+  least-none : (xs : List S.Worker) (sl : Slots S)
+      → least_slot S xs sl ≡ none
+      → (y : S.Worker) (t : ℕ)
+      → (count S.dec_worker y xs ≡ zero → ⊥)
+      → SlotHas S (sl y) t
+      → ⊥
+  unfolding least_slot
+  least-none [] sl h y t nz i = nz (count-nil S.dec_worker y)
+  least-none (x ∷ ys) sl h y t nz i =
+      ⊎_elim
+        (λ p.
+          (better-none x (sl x) (least_slot S ys sl) h).0 t
+            (subst (λ (k : S.Worker). SlotHas S (sl k) t) p i))
+        (λ nz'. least-none ys sl (better-none x (sl x) (least_slot S ys sl) h).1 y t nz' i)
+        (in-cons y x ys nz)
+
+  -- no pending slot of the list has a number below that of the least
+  least-low : (xs : List S.Worker) (sl : Slots S) (u : S.Worker × ℕ)
+      → least_slot S xs sl ≡ some u
+      → (y : S.Worker) (t : ℕ)
+      → (count S.dec_worker y xs ≡ zero → ⊥)
+      → SlotHas S (sl y) t
+      → ltb t u.1 ≡ false
+  unfolding least_slot
+  least-low [] sl u h y t nz i = absurd (none-ne-some u h)
+  least-low (x ∷ ys) sl u h y t nz i =
+      ⊎_elim
+        (λ p.
+          better-self x (sl x) (least_slot S ys sl) u t h
+            (subst (λ (k : S.Worker). SlotHas S (sl k) t) p i))
+        (λ nz'.
+          better-rest x (sl x) (least_slot S ys sl) u t h
+            (λ u' e. least-low ys sl u' e y t nz' i)
+            (λ e. least-none ys sl e y t nz' i))
+        (in-cons y x ys nz)
+
+  -- a number below that of the least slot is below every pending slot
+  below-slots : (xs : List S.Worker) (sl : Slots S) (o : Option (S.Worker × ℕ)) (s : ℕ)
+      → least_slot S xs sl ≡ o
+      → ((u : S.Worker × ℕ) → o ≡ some u → ltb s u.1 ≡ true)
+      → (y : S.Worker) (t : ℕ)
+      → (count S.dec_worker y xs ≡ zero → ⊥)
+      → SlotHas S (sl y) t
+      → ltb s t ≡ true
+  below-slots xs sl none s eo f y t nz i = absurd (least-none xs sl eo y t nz i)
+  below-slots xs sl (some u) s eo f y t nz i =
+      ltb-leb s u.1 t (f u refl) (not-ltb t u.1 (least-low xs sl u eo y t nz i))
+
+  -- the number of the slot that least_slot found
+  taken-num :
+      (sl : Slots S) (x : S.Worker) (s g : ℕ) (r : Reason S.Code) (xs : List S.Worker)
+      (u : S.Worker × ℕ)
+      → least_slot S xs sl ≡ some u
+      → u.0 ≡ x
+      → sl x ≡ pending s g r
+      → s ≡ u.1
+  unfolding SlotHas
+  taken-num sl x s g r xs u e p pn =
+      subst (λ (v : Slot S.Code). SlotHas S v u.1) pn
+        (subst (λ (k : S.Worker). SlotHas S (sl k) u.1) p (least-is xs sl u e))
+
+  -- ── What stays pending when an event is taken ─────────────────────────────
+
+  -- A slot read after one slot is written: the written one, or another.
+  slot-split : (sl : Slots S) (x : S.Worker) (nw : Slot S.Code) (y : S.Worker) (s : ℕ)
+      → SlotHas S (upd S.dec_worker sl x nw y) s
+      → ((x ≡ y) × SlotHas S nw s) ⊎ ((¬ (x ≡ y)) × SlotHas S (sl y) s)
+  slot-split sl x nw y s i =
+      upd_cases S.dec_worker
+        (λ (v : Slot S.Code).
+          SlotHas S v s → ((x ≡ y) × SlotHas S nw s) ⊎ ((¬ (x ≡ y)) × SlotHas S (sl y) s))
+        sl x nw y
+        (λ p j. inl (p, j))
+        (λ np j. inr (np, j))
+        i
+
+  -- the message is taken: what stays was pending, and is above its number
+  msg-stays :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (s : ℕ) (m : S.Msg) (n : ℕ)
+      → next_event S mb (least_slot S (S.watches w) sl) ≡ take_msg s m
+      → Neat S n mb sl
+      → Watching S w (live (ready st) mb sl)
+      → (t : ℕ)
+      → Has S (live running (tail mb) sl) t
+      → Has S (live (ready st) mb sl) t × (ltb s t ≡ true)
+  unfolding Has Watching
+  msg-stays w st mb sl s m n pe nt wt t i =
+      let mt = msg-taken mb (least_slot S (S.watches w) sl) s m pe in
+      ⊎_elim
+        (λ j. (inl (inmail-tail S t mb j), head-first mb s mt.0 nt.sorted t j))
+        (λ k.
+          (inr k,
+            below-slots (S.watches w) sl (least_slot S (S.watches w) sl) s refl mt.1 k.0 t
+              (wt k.0 t k.1) k.1))
+        i
+
+  -- the slot with the number `s` is taken, and neither the head of the
+  -- mailbox nor a watched slot is below `s`
+  down-above :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (s g : ℕ)
+      (r : Reason S.Code) (n : ℕ)
+      → ((n0 : ℕ) → HeadIs mb n0 → ltb n0 s ≡ false)
+      → ((y : S.Worker) (t : ℕ)
+          → (count S.dec_worker y (S.watches w) ≡ zero → ⊥)
+          → SlotHas S (sl y) t
+          → ltb t s ≡ false)
+      → sl x ≡ pending s g r
+      → Neat S n mb sl
+      → Watching S w (live (ready st) mb sl)
+      → (t : ℕ)
+      → Has S (live running mb (upd S.dec_worker sl x empty)) t
+      → Has S (live (ready st) mb sl) t × (ltb s t ≡ true)
+  unfolding Has Watching SlotHas
+  down-above w st mb sl x s g r n hf lf pn nt wt t i =
+      ⊎_elim
+        (λ j.
+          (inl j,
+            leb-ne s t (none-below mb s nt.sorted hf t j)
+              (λ q.
+                nt.slot_mail x s (subst (λ (v : Slot S.Code). SlotHas S v s) (sym pn) refl)
+                  (subst (λ (c : ℕ). InMail S c mb) (sym q) j))))
+        (λ k.
+          ⊎_elim
+            (λ a. absurd a.1)
+            (λ b.
+              (inr (k.0, b.1),
+                leb-ne s t (not-ltb t s (lf k.0 t (wt k.0 t b.1) b.1))
+                  (λ q.
+                    nt.slot_slot x k.0 s b.0
+                      (subst (λ (v : Slot S.Code). SlotHas S v s) (sym pn) refl)
+                      (subst (λ (c : ℕ). SlotHas S (sl k.0) c) (sym q) b.1))))
+            (slot-split sl x empty k.0 t k.1))
+        i
+
+  -- the Down is taken: what stays was pending, and is above its number
+  down-stays :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (s g : ℕ)
+      (r : Reason S.Code) (n : ℕ)
+      → next_event S mb (least_slot S (S.watches w) sl) ≡ take_slot x
+      → sl x ≡ pending s g r
+      → Neat S n mb sl
+      → Watching S w (live (ready st) mb sl)
+      → (t : ℕ)
+      → Has S (live running mb (upd S.dec_worker sl x empty)) t
+      → Has S (live (ready st) mb sl) t × (ltb s t ≡ true)
+  down-stays w st mb sl x s g r n pe pn nt wt =
+      let dt = slot-taken mb (least_slot S (S.watches w) sl) x pe in
+      let eq = taken-num sl x s g r (S.watches w) dt.0 dt.1.0 dt.1.1.0 pn in
+      down-above w st mb sl x s g r n
+        (λ n0 hd. subst (λ (k : ℕ). ltb n0 k ≡ false) (sym eq) (dt.1.1.1 n0 hd))
+        (λ y t nz i.
+          subst (λ (k : ℕ). ltb t k ≡ false) (sym eq)
+            (least-low (S.watches w) sl dt.0 dt.1.0 y t nz i))
+        pn nt wt
+
+  -- ── The slots of the watched ──────────────────────────────────────────────
+
+  -- the slot for a watched worker is written
+  watch-set :
+      (v : S.Worker) (stg stg' : Stage S.St) (mb mb' : Mailbox S) (sl : Slots S) (x : S.Worker)
+      (nw : Slot S.Code) (k : ℕ)
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → Watching S v (live stg mb sl)
+      → Watching S v (live stg' mb' (upd S.dec_worker sl x nw))
+  unfolding Watching
+  watch-set v stg stg' mb mb' sl x nw k px wt =
+      λ y t i z.
+        ⊎_elim
+          (λ a.
+            suc-ne-zero k
+              (sym px
+                ∙ subst (λ (c : S.Worker). count S.dec_worker c (S.watches v) ≡ zero) (sym a.0) z))
+          (λ j. wt y t j z)
+          (slothas-upd S sl x nw y t i)
+
+  -- a slot is emptied
+  watch-clear :
+      (v : S.Worker) (stg stg' : Stage S.St) (mb mb' : Mailbox S) (sl : Slots S) (x : S.Worker)
+      → Watching S v (live stg mb sl)
+      → Watching S v (live stg' mb' (upd S.dec_worker sl x empty))
+  unfolding Watching SlotHas
+  watch-clear v stg stg' mb mb' sl x wt =
+      λ y t i z. ⊎_elim (λ a. a.1) (λ j. wt y t j z) (slothas-upd S sl x empty y t i)
+
+  watch-written : (σ τ : State S) (w : S.Worker) (ws : WS S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → Watching S w ws.life
+      → ((v : S.Worker) → Watching S v (σ.worker v).life)
+      → (v : S.Worker)
+      → Watching S v (τ.worker v).life
+  watch-written σ τ w ws pw wn old v =
+      subst (λ (f : S.Worker → WS S). Watching S v (f v).life) (sym pw)
+        (upd_cases S.dec_worker (λ (y : WS S). Watching S v y.life) σ.worker w ws v
+          (λ p. subst (λ (k : S.Worker). Watching S k ws.life) p wn)
+          (λ np. old v))
+
+  -- ── S-2 and S-3: states ───────────────────────────────────────────────────
+
+  -- A pending number after one worker is written: of the written one, or of
+  -- another, where it was pending before.
+  written : (σ τ : State S) (w : S.Worker) (ws : WS S) (v : S.Worker) (s : ℕ)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → Has S (τ.worker v).life s
+      → ((w ≡ v) × Has S ws.life s) ⊎ ((¬ (w ≡ v)) × Has S (σ.worker v).life s)
+  written σ τ w ws v s pw i =
+      has-upd S σ.worker w ws v s (subst (λ (f : S.Worker → WS S). Has S (f v).life s) pw i)
+
+  -- The workers and the next number are the same.
+  same : (σ τ : State S) (lg : List (Ob S))
+      → τ.worker ≡ σ.worker
+      → τ.seq ≡ σ.seq
+      → Numbered S τ
+      → Link S σ lg
+      → Link S τ lg
+  same σ τ lg pw ps nm h = record {
+    numbered = nm;
+    watched = λ v.
+      subst (λ (f : S.Worker → WS S). Watching S v (f v).life) (sym pw) (h.watched v);
+    low = λ u s b. subst (λ (n : ℕ). ltb s n ≡ true) (sym ps) (h.low u s b);
+    gone = λ u v s b i.
+      h.gone u v s b (subst (λ (f : S.Worker → WS S). Has S (f v).life s) pw i);
+    ahead = λ u s t b i.
+      h.ahead u s t b (subst (λ (f : S.Worker → WS S). Has S (f u).life t) pw i);
+    once = h.once;
+    rising = h.rising
+  }
+
+  -- One worker is written. Each of its numbers was its own before, or is not
+  -- below the old `seq`.
+  point : (w : S.Worker) (ws : WS S) (σ τ : State S) (lg : List (Ob S))
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → Numbered S τ
+      → Watching S w ws.life
+      → ((s : ℕ) → Has S ws.life s → Has S (σ.worker w).life s ⊎ (ltb s σ.seq ≡ false))
+      → Link S σ lg
+      → Link S τ lg
+  point w ws σ τ lg pw le nm wn fh h = record {
+    numbered = nm;
+    watched = watch-written σ τ w ws pw wn h.watched;
+    low = λ u s b. ltb-leb s σ.seq τ.seq (h.low u s b) le;
+    gone = λ u v s b i.
+      ⊎_elim
+        (λ a. ⊎_elim (λ j. h.gone u w s b j) (λ nlt. clash (h.low u s b) nlt) (fh s a.1))
+        (λ a. h.gone u v s b a.1)
+        (written σ τ w ws v s pw i);
+    ahead = λ u s t b i.
+      ⊎_elim
+        (λ a.
+          ⊎_elim
+            (λ j. h.ahead u s t b (subst (λ (k : S.Worker). Has S (σ.worker k).life t) a.0 j))
+            (λ nlt. ltb-leb s σ.seq t (h.low u s b) (not-ltb t σ.seq nlt))
+            (fh t a.1))
+        (λ a. h.ahead u s t b a.1)
+        (written σ τ w ws u t pw i);
+    once = h.once;
+    rising = h.rising
+  }
+
+  -- A live worker gets another mailbox, other slots or another stage.
+  relive :
+      (w : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (l : LifeOf S)
+      (σ τ : State S) (lg : List (Ob S))
+      → (σ.worker w).life ≡ live stg mb sl
+      → τ.worker ≡ upd S.dec_worker σ.worker w (record (σ.worker w) { life = l })
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → Numbered S τ
+      → (Watching S w (live stg mb sl) → Watching S w l)
+      → ((s : ℕ) → Has S l s → Has S (live stg mb sl) s ⊎ (ltb s σ.seq ≡ false))
+      → Link S σ lg
+      → Link S τ lg
+  relive w stg mb sl l σ τ lg pl pw le nm fw fh h =
+      point w (record (σ.worker w) { life = l }) σ τ lg pw le nm
+        (fw (subst (λ (k : LifeOf S). Watching S w k) pl (h.watched w)))
+        (λ s i.
+          subst (λ (k : LifeOf S). Has S k s ⊎ (ltb s σ.seq ≡ false)) (sym pl) (fh s i))
+        h
+
+  -- An observation that takes no number.
+  said : (σ : State S) (lg : List (Ob S)) (o : Ob S)
+      → ((w : S.Worker) (s : ℕ) → Took S o w s → ⊥)
+      → Link S σ lg
+      → Link S σ (lg ++ [ o ])
+  said σ lg o nt h = record {
+    numbered = h.numbered;
+    watched = h.watched;
+    low = λ u s b.
+      ⊎_elim (λ c. h.low u s c) (λ k. absurd (nt u s k)) (began-snoc lg o u s b);
+    gone = λ u v s b i.
+      ⊎_elim (λ c. h.gone u v s c i) (λ k. nt u s k) (began-snoc lg o u s b);
+    ahead = λ u s t b i.
+      ⊎_elim (λ c. h.ahead u s t c i) (λ k. absurd (nt u s k)) (began-snoc lg o u s b);
+    once = once-snoc lg o h.once (λ u v s b k. nt v s k);
+    rising = λ u. rising-snoc u lg o (h.rising u) (λ s t b k. absurd (nt u t k))
+  }
+
+  -- A step of `w` begins and takes the number `s`, which was pending at `w`.
+  -- What stays pending at `w` was pending, and is above `s`.
+  took :
+      (w : S.Worker) (ws : WS S) (σ τ : State S) (lg : List (Ob S)) (o : Ob S) (s : ℕ)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → τ.seq ≡ σ.seq
+      → Numbered S τ
+      → Watching S w ws.life
+      → ((u : S.Worker) (t : ℕ) → Took S o u t → (w ≡ u) × (s ≡ t))
+      → Has S (σ.worker w).life s
+      → ((t : ℕ) → Has S ws.life t → Has S (σ.worker w).life t × (ltb s t ≡ true))
+      → Link S σ lg
+      → Link S τ (lg ++ [ o ])
+  took w ws σ τ lg o s pw ps nm wn tk hs st h = record {
+    numbered = nm;
+    watched = watch-written σ τ w ws pw wn h.watched;
+    low = λ u t b.
+      subst (λ (n : ℕ). ltb t n ≡ true) (sym ps)
+        (⊎_elim (λ c. h.low u t c)
+          (λ k.
+            subst (λ (c : ℕ). ltb c σ.seq ≡ true) (tk u t k).1
+              (has-lt S σ.seq (σ.worker w).life s (h.numbered.each w) hs))
+          (began-snoc lg o u t b));
+    gone = λ u v t b i.
+      ⊎_elim
+        (λ c.
+          ⊎_elim
+            (λ a.
+              h.gone u v t c
+                (subst (λ (k : S.Worker). Has S (σ.worker k).life t) a.0 (st t a.1).0))
+            (λ a. h.gone u v t c a.1)
+            (written σ τ w ws v t pw i))
+        (λ k.
+          ⊎_elim
+            (λ a.
+              clash (subst (λ (c : ℕ). ltb s c ≡ true) (sym (tk u t k).1) (st t a.1).1)
+                (ltb-irrefl s))
+            (λ a.
+              h.numbered.apart w v s a.0 hs
+                (subst (λ (c : ℕ). Has S (σ.worker v).life c) (sym (tk u t k).1) a.1))
+            (written σ τ w ws v t pw i))
+        (began-snoc lg o u t b);
+    ahead = λ u t0 t b i.
+      ⊎_elim
+        (λ c.
+          ⊎_elim
+            (λ a.
+              h.ahead u t0 t c
+                (subst (λ (k : S.Worker). Has S (σ.worker k).life t) a.0 (st t a.1).0))
+            (λ a. h.ahead u t0 t c a.1)
+            (written σ τ w ws u t pw i))
+        (λ k.
+          ⊎_elim
+            (λ a. subst (λ (c : ℕ). ltb c t ≡ true) (tk u t0 k).1 (st t a.1).1)
+            (λ a. absurd (a.0 (tk u t0 k).0))
+            (written σ τ w ws u t pw i))
+        (began-snoc lg o u t0 b);
+    once =
+      once-snoc lg o h.once
+        (λ a v t b k.
+          h.gone a w s (subst (λ (c : ℕ). Began S lg a c) (sym (tk v t k).1) b) hs);
+    rising = λ u.
+      rising-snoc u lg o (h.rising u)
+        (λ t0 t b k.
+          subst (λ (c : ℕ). ltb t0 c ≡ true) (tk u t k).1
+            (h.ahead u t0 s b
+              (subst (λ (c : S.Worker). Has S (σ.worker c).life s) (tk u t k).0 hs)))
+  }
+
+  pub link-moves : (pick : Pick S) → Moves S pick (Link S)
+  unfolding
+      put_life put_worker put_slot with_slot raise lower Watching Has SlotHas InMail Took KindHas
+      NeatLife
+  link-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h.
+      relive w stg mb sl (live stg (mb ++ [ (σ.seq, m) ]) sl) σ _ lg pl refl
+        (ltb-step σ.seq (suc σ.seq) (ltb-self σ.seq))
+        ((numbered-moves S pick).accepted w m stg mb sl σ lg ha pp pl lt ne h.numbered)
+        (λ wt. wt)
+        (accept-has S σ.seq stg stg mb sl m)
+        h;
+    exhausted = λ σ lg pp e h.
+      same σ _ lg refl refl ((numbered-moves S pick).exhausted σ lg pp e h.numbered) h;
+    ended = λ w r σ lg h.
+      point w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _
+        (lg ++ [ exited w (σ.worker w).gen r ])
+        refl (ltb-self σ.seq)
+        ((numbered-moves S pick).ended w r σ lg h.numbered)
+        tt
+        (λ s i. absurd i)
+        (said σ lg (exited w (σ.worker w).gen r) (λ u s k. k) h);
+    halted = λ r σ lg dead h.
+      same σ _ (lg ++ [ runtime_stopped r ]) refl refl
+        ((numbered-moves S pick).halted r σ lg dead h.numbered)
+        (said σ lg (runtime_stopped r) (λ u s k. k) h);
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+      relive v stg mb sl (live stg mb (upd S.dec_worker sl x (pending σ.seq g r))) σ _ lg pl
+        (ap
+          (λ (l : LifeOf S).
+            upd S.dec_worker σ.worker v
+              (record (σ.worker v) { life = with_slot S l x (pending σ.seq g r) }))
+          pl)
+        (ltb-step σ.seq (suc σ.seq) (ltb-self σ.seq))
+        ((numbered-moves S pick).slot_set v x g r stg mb sl k σ lg ns px pl pn ne h.numbered)
+        (watch-set v stg stg mb mb sl x (pending σ.seq g r) k px)
+        (λ s. set-has S σ.seq stg stg mb sl x (pending σ.seq g r) s (λ t p. p))
+        h;
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+      relive v stg mb sl (live stg mb (upd S.dec_worker sl x (pending s g r))) σ _ lg pl
+        (ap
+          (λ (l : LifeOf S).
+            upd S.dec_worker σ.worker v
+              (record (σ.worker v) { life = with_slot S l x (pending s g r) }))
+          pl)
+        (ltb-self σ.seq)
+        ((numbered-moves S pick).slot_kept v x g r stg mb sl k s g' r' σ lg ns px pl pn
+          h.numbered)
+        (watch-set v stg stg mb mb sl x (pending s g r) k px)
+        (λ t.
+          shrink-has S stg stg mb mb sl (upd S.dec_worker sl x (pending s g r)) σ.seq t
+            (λ u i. i)
+            (λ y u i. kept-slot S sl x (pending s g r) (pending s g' r') y u pn (λ z p. p) i))
+        h;
+    started = λ x σ lg ns ne h.
+      point x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ _ (lg ++ [ restarted x (suc (σ.worker x).gen) ]) refl (ltb-self σ.seq)
+        ((numbered-moves S pick).started x σ lg ns ne h.numbered)
+        (λ y t i z. i)
+        (λ s i. ⊎_elim (λ j. absurd j) (λ k. absurd k.1) i)
+        (said σ lg (restarted x (suc (σ.worker x).gen)) (λ u s k. k) h);
+    raised = λ s σ lg h.
+      same σ _ lg refl refl ((numbered-moves S pick).raised s σ lg h.numbered) h;
+    sup_started = λ s σ lg ns h. said σ lg (sup_restarted s) (λ u t k. k) h;
+    lowered = λ s σ lg ns h.
+      same σ _ (lg ++ [ sup_exited s ]) refl refl
+        ((numbered-moves S pick).lowered s σ lg ns h.numbered)
+        (said σ lg (sup_exited s) (λ u t k. k) h);
+    judged = λ s c r σ lg h. said σ lg (decided s c (decision S s c r σ)) (λ u t k. k) h;
+    noted = λ s c r σ lg e h.
+      same σ _ lg refl refl ((numbered-moves S pick).noted s c r σ lg e h.numbered) h;
+    init_begun = λ w mb sl σ lg e ns pk pl h.
+      relive w created mb sl (live initializing mb sl) σ _
+        (lg ++ [ step_began w (σ.worker w).gen of_init ])
+        pl refl (ltb-self σ.seq)
+        ((numbered-moves S pick).init_begun w mb sl σ lg e ns pk pl h.numbered)
+        (λ wt. wt)
+        (λ t. shrink-has S created initializing mb mb sl sl σ.seq t (λ u i. i) (λ y u i. i))
+        (said σ lg (step_began w (σ.worker w).gen of_init) (λ u t k. k.1) h);
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+      took w (record (σ.worker w) { life = live running (tail mb) sl }) σ _ lg
+        (step_began w (σ.worker w).gen (of_msg s)) s refl refl
+        ((numbered-moves S pick).msg_begun w st mb sl s m σ lg e ns pk pl pe h.numbered)
+        (subst (λ (k : LifeOf S). Watching S w k) pl (h.watched w))
+        (λ u t k. k)
+        (subst (λ (k : LifeOf S). Has S k s) (sym pl)
+          (inl (head-in mb s (msg-taken mb (least_slot S (S.watches w) sl) s m pe).0)))
+        (λ t i.
+          subst (λ (k : LifeOf S). Has S k t × (ltb s t ≡ true)) (sym pl)
+            (msg-stays w st mb sl s m σ.seq pe
+              (subst (λ (k : LifeOf S). NeatLife S σ.seq k) pl (h.numbered.each w))
+              (subst (λ (k : LifeOf S). Watching S w k) pl (h.watched w))
+              t i))
+        h;
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+      took w (record (σ.worker w) { life = live running mb (upd S.dec_worker sl x empty) }) σ _
+        lg (step_began w (σ.worker w).gen (of_down s x g r)) s refl refl
+        ((numbered-moves S pick).down_begun w st mb sl x s g r σ lg e ns pk pl pe pn h.numbered)
+        (watch-clear w (ready st) running mb mb sl x
+          (subst (λ (k : LifeOf S). Watching S w k) pl (h.watched w)))
+        (λ u t k. k)
+        (subst (λ (k : LifeOf S). Has S k s) (sym pl)
+          (inr (x, subst (λ (v : Slot S.Code). SlotHas S v s) (sym pn) refl)))
+        (λ t i.
+          subst (λ (k : LifeOf S). Has S k t × (ltb s t ≡ true)) (sym pl)
+            (down-stays w st mb sl x s g r σ.seq pe pn
+              (subst (λ (k : LifeOf S). NeatLife S σ.seq k) pl (h.numbered.each w))
+              (subst (λ (k : LifeOf S). Watching S w k) pl (h.watched w))
+              t i))
+        h;
+    out_added = λ o σ lg g lt h.
+      same σ _ lg refl refl ((numbered-moves S pick).out_added o σ lg g lt h.numbered) h;
+    step_done = λ w r σ lg pr al h.
+      same σ _ (lg ++ [ step_ended w (σ.worker w).gen (outcome r) ]) refl refl
+        ((numbered-moves S pick).step_done w r σ lg pr al h.numbered)
+        (said σ lg (step_ended w (σ.worker w).gen (outcome r)) (λ u t k. k) h);
+    settled = λ w st act stg mb sl σ lg pl h.
+      relive w stg mb sl (live (ready st) mb sl) σ _ lg pl refl (ltb-self σ.seq)
+        ((numbered-moves S pick).settled w st act stg mb sl σ lg pl h.numbered)
+        (λ wt. wt)
+        (λ t. shrink-has S stg (ready st) mb mb sl sl σ.seq t (λ u i. i) (λ y u i. i))
+        h;
+    advanced = λ dt σ lg e ns nlt h.
+      same σ _ lg refl refl ((numbered-moves S pick).advanced dt σ lg e ns nlt h.numbered) h;
+    out_drained = λ σ lg e h.
+      same σ _ lg refl refl ((numbered-moves S pick).out_drained σ lg e h.numbered) h
+  }
+
+  init-link : Link S (init S) []
+  unfolding init Watching SlotHas Began Once Rising
+  init-link = record {
+    numbered = init-numbered S;
+    watched = λ v. (λ y t i z. i);
+    low = λ u s b. absurd b;
+    gone = λ u v s b i. b;
+    ahead = λ u s t b i. absurd b;
+    once = tt;
+    rising = λ u. tt
+  }
+
+  -- ── S-4: states ───────────────────────────────────────────────────────────
+
+  -- The workers are the same.
+  past-same : (σ τ : State S) (lg : List (Ob S)) → τ.worker ≡ σ.worker → Past S σ lg → Past S τ lg
+  past-same σ τ lg pw h = record {
+    exit_le = λ u g ex.
+      subst (λ (f : S.Worker → WS S). ltb g (suc (f u).gen) ≡ true) (sym pw) (h.exit_le u g ex);
+    exit_lt = λ u g ex lv.
+      subst (λ (f : S.Worker → WS S). ltb g (f u).gen ≡ true) (sym pw)
+        (h.exit_lt u g ex (subst (λ (f : S.Worker → WS S). is_live (f u).life ≡ true) pw lv));
+    shut = h.shut
+  }
+
+  -- One worker is written. Its generation number is not lower, and if it is
+  -- live, the generations of it that exited are before the present one.
+  past-point : (w : S.Worker) (ws : WS S) (σ τ : State S) (lg : List (Ob S))
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ltb (σ.worker w).gen (suc ws.gen) ≡ true
+      → ((g : ℕ) → Exited S lg w g → is_live ws.life ≡ true → ltb g ws.gen ≡ true)
+      → Past S σ lg
+      → Past S τ lg
+  past-point w ws σ τ lg pw gl fw h = record {
+    exit_le = λ u g ex.
+      subst (λ (f : S.Worker → WS S). ltb g (suc (f u).gen) ≡ true) (sym pw)
+        (upd_cases S.dec_worker (λ (y : WS S). ltb g (suc y.gen) ≡ true) σ.worker w ws u
+          (λ p.
+            ltb-chain g (σ.worker w).gen (suc ws.gen)
+              (h.exit_le w g (subst (λ (c : S.Worker). Exited S lg c g) (sym p) ex))
+              gl)
+          (λ np. h.exit_le u g ex));
+    exit_lt = λ u g ex.
+      subst (λ (f : S.Worker → WS S). is_live (f u).life ≡ true → ltb g (f u).gen ≡ true)
+        (sym pw)
+        (upd_cases S.dec_worker (λ (y : WS S). is_live y.life ≡ true → ltb g y.gen ≡ true)
+          σ.worker w ws u
+          (λ p. fw g (subst (λ (c : S.Worker). Exited S lg c g) (sym p) ex))
+          (λ np. h.exit_lt u g ex));
+    shut = h.shut
+  }
+
+  -- A live worker gets another mailbox, other slots or another stage.
+  past-relive :
+      (w : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (l : LifeOf S)
+      (σ τ : State S) (lg : List (Ob S))
+      → (σ.worker w).life ≡ live stg mb sl
+      → τ.worker ≡ upd S.dec_worker σ.worker w (record (σ.worker w) { life = l })
+      → Past S σ lg
+      → Past S τ lg
+  unfolding is_live
+  past-relive w stg mb sl l σ τ lg pl pw h =
+      past-point w (record (σ.worker w) { life = l }) σ τ lg pw (ltb-self (σ.worker w).gen)
+        (λ g ex lv.
+          h.exit_lt w g ex (subst (λ (k : LifeOf S). is_live k ≡ true) (sym pl) refl))
+        h
+
+  -- An observation that is neither an exit nor the start of a step.
+  past-said : (σ : State S) (lg : List (Ob S)) (o : Ob S)
+      → ((w : S.Worker) (g : ℕ) → IsExit S o w g → ⊥)
+      → ((w : S.Worker) (g : ℕ) → IsStep S o w g → ⊥)
+      → Past S σ lg
+      → Past S σ (lg ++ [ o ])
+  past-said σ lg o ne ns h = record {
+    exit_le = λ u g ex.
+      ⊎_elim (λ c. h.exit_le u g c) (λ k. absurd (ne u g k)) (exited-snoc lg o u g ex);
+    exit_lt = λ u g ex lv.
+      ⊎_elim (λ c. h.exit_lt u g c lv) (λ k. absurd (ne u g k)) (exited-snoc lg o u g ex);
+    shut = closed-snoc lg o h.shut (λ u g ex k. ns u g k)
+  }
+
+  -- A step of the live generation of `w` begins.
+  past-step : (σ : State S) (lg : List (Ob S)) (w : S.Worker) (kd : Kind S.Worker S.Code)
+      → is_live (σ.worker w).life ≡ true
+      → Past S σ lg
+      → Past S σ (lg ++ [ step_began w (σ.worker w).gen kd ])
+  unfolding IsExit IsStep
+  past-step σ lg w kd lv h = record {
+    exit_le = λ u g ex.
+      ⊎_elim (λ c. h.exit_le u g c) (λ k. absurd k)
+        (exited-snoc lg (step_began w (σ.worker w).gen kd) u g ex);
+    exit_lt = λ u g ex l.
+      ⊎_elim (λ c. h.exit_lt u g c l) (λ k. absurd k)
+        (exited-snoc lg (step_began w (σ.worker w).gen kd) u g ex);
+    shut =
+      closed-snoc lg (step_began w (σ.worker w).gen kd) h.shut
+        (λ u g ex k.
+          clash
+            (h.exit_lt w (σ.worker w).gen
+              (subst (λ (c : ℕ). Exited S lg w c) (sym k.1)
+                (subst (λ (c : S.Worker). Exited S lg c g) (sym k.0) ex))
+              lv)
+            (ltb-irrefl (σ.worker w).gen))
+  }
+
+  -- The generation of `w` ends.
+  past-ended :
+      (w : S.Worker) (ws : WS S) (σ τ : State S) (lg : List (Ob S)) (r : Reason S.Code)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ws.gen ≡ (σ.worker w).gen
+      → is_live ws.life ≡ false
+      → Past S σ lg
+      → Past S τ (lg ++ [ exited w (σ.worker w).gen r ])
+  unfolding IsExit IsStep
+  past-ended w ws σ τ lg r pw pg dead h =
+      let h1 =
+        past-point w ws σ τ lg pw
+          (subst (λ (c : ℕ). ltb (σ.worker w).gen (suc c) ≡ true) (sym pg)
+            (ltb-self (σ.worker w).gen))
+          (λ g ex lv. clash lv dead)
+          h
+      in
+      record {
+        exit_le = λ u g ex.
+          ⊎_elim (λ c. h1.exit_le u g c)
+            (λ k.
+              subst (λ (f : S.Worker → WS S). ltb g (suc (f u).gen) ≡ true) (sym pw)
+                (upd_cases S.dec_worker (λ (y : WS S). ltb g (suc y.gen) ≡ true) σ.worker w ws u
+                  (λ p.
+                    subst (λ (c : ℕ). ltb c (suc ws.gen) ≡ true) k.1
+                      (subst (λ (c : ℕ). ltb (σ.worker w).gen (suc c) ≡ true) (sym pg)
+                        (ltb-self (σ.worker w).gen)))
+                  (λ np. absurd (np k.0))))
+            (exited-snoc lg (exited w (σ.worker w).gen r) u g ex);
+        exit_lt = λ u g ex.
+          ⊎_elim (λ c. h1.exit_lt u g c)
+            (λ k.
+              subst
+                (λ (f : S.Worker → WS S). is_live (f u).life ≡ true → ltb g (f u).gen ≡ true)
+                (sym pw)
+                (upd_cases S.dec_worker
+                  (λ (y : WS S). is_live y.life ≡ true → ltb g y.gen ≡ true)
+                  σ.worker w ws u
+                  (λ p lv. clash lv dead)
+                  (λ np lv. absurd (np k.0))))
+            (exited-snoc lg (exited w (σ.worker w).gen r) u g ex);
+        shut = closed-snoc lg (exited w (σ.worker w).gen r) h1.shut (λ u g ex k. k)
+      }
+
+  pub past-moves : (pick : Pick S) → Moves S pick (Past S)
+  unfolding put_life put_worker put_slot with_slot raise lower IsExit IsStep is_live
+  past-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h.
+      past-relive w stg mb sl (live stg (mb ++ [ (σ.seq, m) ]) sl) σ _ lg pl refl h;
+    exhausted = λ σ lg pp e h. past-same σ _ lg refl h;
+    ended = λ w r σ lg h.
+      past-ended w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _ lg r refl
+        refl refl h;
+    halted = λ r σ lg dead h.
+      past-same σ _ (lg ++ [ runtime_stopped r ]) refl
+        (past-said σ lg (runtime_stopped r) (λ u g k. k) (λ u g k. k) h);
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+      past-relive v stg mb sl (with_slot S (σ.worker v).life x (pending σ.seq g r)) σ _ lg pl
+        refl h;
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+      past-relive v stg mb sl (with_slot S (σ.worker v).life x (pending s g r)) σ _ lg pl refl
+        h;
+    started = λ x σ lg ns ne h.
+      let h' =
+        past-said σ lg (restarted x (suc (σ.worker x).gen)) (λ u g k. k) (λ u g k. k) h
+      in
+      past-point x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ _ (lg ++ [ restarted x (suc (σ.worker x).gen) ]) refl
+        (ltb-step (σ.worker x).gen (suc (σ.worker x).gen) (ltb-self (σ.worker x).gen))
+        (λ g ex lv. h'.exit_le x g ex)
+        h';
+    raised = λ s σ lg h. past-same σ _ lg refl h;
+    sup_started = λ s σ lg ns h.
+      past-said σ lg (sup_restarted s) (λ u g k. k) (λ u g k. k) h;
+    lowered = λ s σ lg ns h.
+      past-same σ _ (lg ++ [ sup_exited s ]) refl
+        (past-said σ lg (sup_exited s) (λ u g k. k) (λ u g k. k) h);
+    judged = λ s c r σ lg h.
+      past-said σ lg (decided s c (decision S s c r σ)) (λ u g k. k) (λ u g k. k) h;
+    noted = λ s c r σ lg e h. past-same σ _ lg refl h;
+    init_begun = λ w mb sl σ lg e ns pk pl h.
+      past-relive w created mb sl (live initializing mb sl) σ _
+        (lg ++ [ step_began w (σ.worker w).gen of_init ])
+        pl refl
+        (past-step σ lg w of_init
+          (subst (λ (k : LifeOf S). is_live k ≡ true) (sym pl) refl) h);
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+      past-relive w (ready st) mb sl (live running (tail mb) sl) σ _
+        (lg ++ [ step_began w (σ.worker w).gen (of_msg s) ])
+        pl refl
+        (past-step σ lg w (of_msg s)
+          (subst (λ (k : LifeOf S). is_live k ≡ true) (sym pl) refl) h);
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+      past-relive w (ready st) mb sl (live running mb (upd S.dec_worker sl x empty)) σ _
+        (lg ++ [ step_began w (σ.worker w).gen (of_down s x g r) ])
+        pl refl
+        (past-step σ lg w (of_down s x g r)
+          (subst (λ (k : LifeOf S). is_live k ≡ true) (sym pl) refl) h);
+    out_added = λ o σ lg g lt h. past-same σ _ lg refl h;
+    step_done = λ w r σ lg pr al h.
+      past-same σ _ (lg ++ [ step_ended w (σ.worker w).gen (outcome r) ]) refl
+        (past-said σ lg (step_ended w (σ.worker w).gen (outcome r)) (λ u g k. k) (λ u g k. k)
+          h);
+    settled = λ w st act stg mb sl σ lg pl h.
+      past-relive w stg mb sl (live (ready st) mb sl) σ _ lg pl refl h;
+    advanced = λ dt σ lg e ns nlt h. past-same σ _ lg refl h;
+    out_drained = λ σ lg e h. past-same σ _ lg refl h
+  }
+
+  init-past : Past S (init S) []
+  unfolding Exited Closed
+  init-past = record {
+    exit_le = λ w g ex. absurd ex;
+    exit_lt = λ w g ex lv. absurd ex;
+    shut = tt
+  }
+
+  -- ── Every reachable state ─────────────────────────────────────────────────
+
+  pub reachable-link : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Link S (run S pick ins (fresh S (init S))).st (run S pick ins (fresh S (init S))).log
+  reachable-link wf pick ins = reachable-moves S wf pick (Link S) (link-moves pick) init-link ins
+
+  pub reachable-past : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Past S (run S pick ins (fresh S (init S))).st (run S pick ins (fresh S (init S))).log
+  reachable-past wf pick ins = reachable-moves S wf pick (Past S) (past-moves pick) init-past ins
+
+  -- S-2: by any inputs and under any scheduler, no sequence number is taken
+  -- by two steps.
+  pub taken-once : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Once S (run S pick ins (fresh S (init S))).log
+  taken-once wf pick ins = (reachable-link wf pick ins).once
+
+  -- S-3: the numbers that the steps of one worker take go up.
+  pub taken-rising : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S)) (w : S.Worker)
+      → Rising S w (run S pick ins (fresh S (init S))).log
+  taken-rising wf pick ins w = (reachable-link wf pick ins).rising w
+
+  -- S-4: no step of a generation begins after the generation has exited.
+  pub none-after-exit : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Closed S (run S pick ins (fresh S (init S))).log
+  none-after-exit wf pick ins = (reachable-past wf pick ins).shut

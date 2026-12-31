@@ -145,7 +145,7 @@ mod _ (S : Spec) where
         (λ j. ⊎_elim (λ k. inl (inr k)) (λ p. inr p) (inmail-snoc s mb e j))
         i
 
-  inmail-tail : (s : ℕ) (mb : Mailbox S) → InMail S s (tail mb) → InMail S s mb
+  pub inmail-tail : (s : ℕ) (mb : Mailbox S) → InMail S s (tail mb) → InMail S s mb
   unfolding InMail
   inmail-tail s [] i = absurd i
   inmail-tail s (x ∷ mb) i = inr i
@@ -153,7 +153,7 @@ mod _ (S : Spec) where
   -- ── Slots ─────────────────────────────────────────────────────────────────
 
   -- A slot read after one slot is written: the written one, or an old one.
-  slothas-upd : (sl : Slots S) (x : S.Worker) (nw : Slot S.Code) (y : S.Worker) (s : ℕ)
+  pub slothas-upd : (sl : Slots S) (x : S.Worker) (nw : Slot S.Code) (y : S.Worker) (s : ℕ)
       → SlotHas S (upd S.dec_worker sl x nw y) s
       → ((x ≡ y) × SlotHas S nw s) ⊎ SlotHas S (sl y) s
   slothas-upd sl x nw y s i =
@@ -186,7 +186,7 @@ mod _ (S : Spec) where
   neatlife-up n n' no_gen le h = tt
   neatlife-up n n' (live stg mb sl) le h = neat-up n n' mb sl le h
 
-  has-lt : (n : ℕ) (l : LifeOf S) (s : ℕ) → NeatLife S n l → Has S l s → ltb s n ≡ true
+  pub has-lt : (n : ℕ) (l : LifeOf S) (s : ℕ) → NeatLife S n l → Has S l s → ltb s n ≡ true
   unfolding NeatLife Has
   has-lt n no_gen s h i = absurd i
   has-lt n (live stg mb sl) s h i =
@@ -276,7 +276,7 @@ mod _ (S : Spec) where
   }
 
   -- a pending slot is overwritten with its own number
-  kept-slot :
+  pub kept-slot :
       (sl : Slots S) (x : S.Worker) (nw old : Slot S.Code) (y : S.Worker) (s : ℕ)
       → sl x ≡ old
       → ((t : ℕ) → SlotHas S nw t → SlotHas S old t)
@@ -294,7 +294,7 @@ mod _ (S : Spec) where
 
   -- A number that is there after the change was there before, or it is not
   -- below `n`: it is the one that was taken.
-  accept-has :
+  pub accept-has :
       (n : ℕ) (stg stg' : Stage S.St) (mb : Mailbox S) (sl : Slots S) (m : S.Msg) (s : ℕ)
       → Has S (live stg' (mb ++ [ (n, m) ]) sl) s
       → Has S (live stg mb sl) s ⊎ (ltb s n ≡ false)
@@ -308,7 +308,7 @@ mod _ (S : Spec) where
         (λ k. inl (inr k))
         i
 
-  set-has :
+  pub set-has :
       (n : ℕ) (stg stg' : Stage S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker)
       (nw : Slot S.Code) (s : ℕ)
       → ((t : ℕ) → SlotHas S nw t → n ≡ t)
@@ -324,7 +324,7 @@ mod _ (S : Spec) where
             (slothas-upd sl x nw k.0 s k.1))
         i
 
-  shrink-has :
+  pub shrink-has :
       (stg stg' : Stage S.St) (mb mb' : Mailbox S) (sl sl' : Slots S) (n s : ℕ)
       → ((t : ℕ) → InMail S t mb' → InMail S t mb)
       → ((y : S.Worker) (t : ℕ) → SlotHas S (sl' y) t → SlotHas S (sl y) t)
@@ -349,7 +349,7 @@ mod _ (S : Spec) where
   }
 
   -- A worker read after one worker is written: the written one, or an old one.
-  has-upd : (f : S.Worker → WS S) (w : S.Worker) (ws : WS S) (a : S.Worker) (s : ℕ)
+  pub has-upd : (f : S.Worker → WS S) (w : S.Worker) (ws : WS S) (a : S.Worker) (s : ℕ)
       → Has S (upd S.dec_worker f w ws a).life s
       → ((w ≡ a) × Has S ws.life s) ⊎ ((¬ (w ≡ a)) × Has S (f a).life s)
   has-upd f w ws a s i =
@@ -521,7 +521,7 @@ mod _ (S : Spec) where
     out_drained = λ σ lg e h. same σ _ refl refl h
   }
 
-  init-numbered : Numbered S (init S)
+  pub init-numbered : Numbered S (init S)
   unfolding init NeatLife Has SlotHas InMail
   init-numbered = record {
     each = λ w. neat-empty zero;
