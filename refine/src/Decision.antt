@@ -9,13 +9,13 @@ from std.List use List, [], ◌++◌, ◌∷◌
 use std.List as L
 use std.Nat as M
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
-from uar.Uar.Io use Node, a_sup, a_worker
+from uar.Uar.Io use a_sup, a_worker
 from uar.Uar.Step use Acc, NodeOf, decision, do_restart, node_mode, on_state, start_node
 from uar.Uar.Types use
-    Class, Decision, Mode, Reason, SState, Spec, State, classify, escalate, ltb as model_ltb,
+    Class, Mode, Reason, SState, Spec, State, classify, escalate, ltb as model_ltb,
     policy, recent, restart, stop, wants
 from uar.Uar.Update use upd, upd-other, upd-same
-from uar_refine.Kernel use CNode, CSup, c_a_sup, c_a_worker, c_sdead
+from uar_refine.Kernel use CSup, c_sdead
 from uar_refine.Numbers use ltb-agrees, unary, unary-sub
 from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, c_recent, c_start_node
 from uar_refine.Sim use ASim, Frame, KA, KS, SSim, Sim, cond-sim, node_down, times_up
