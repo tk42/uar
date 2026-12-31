@@ -1,0 +1,55 @@
+-- A row of host operations (docs/semantics.md, section 3.3), in the kernel
+-- over native numbers.
+--
+-- The model's `play` and `answers` (proofs/src/Uar/Host.antt) written over
+-- what a Rattle contract sees: the host ticks, advances the clock, injects,
+-- drains and shuts down, one operation after another. That this agrees with
+-- the model is proved in Play.antt.
+--
+-- A name here is the model's name with `c_` before it.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option
+from uar.Uar.Io use HostOut
+from uar_refine.Actors use CActors, c_run, c_tick, c_tick_inputs
+from uar_refine.Kernel use CAcc, CState, Config
+from uar_refine.Ops use CResult, c_advance, c_drain, c_inject, c_shutdown
+from uar_refine.Watch use Shape
+
+pub data COp (Msg Out St Code : Type 0) : Type 0 where
+  c_op_tick : CActors Msg Out St Code → COp Msg Out St Code
+  c_op_advance : ℕ → COp Msg Out St Code
+  c_op_inject : ℕ → ℕ → Msg → COp Msg Out St Code
+  c_op_drain : COp Msg Out St Code
+  c_op_shutdown : COp Msg Out St Code
+
+mod _ {Msg Out St Code : Type 0} where
+  -- the state after an operation, with its observations added to the log
+  unfoldable pub c_after : CResult Msg Out St Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_after r a = record { st = r.state; log = a.log ++ r.obs }
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) where
+  -- one operation, started between steps in the state `c`
+  unfoldable pub c_operate : COp Msg Out St Code → CState Msg Out St Code → CResult Msg Out St Code
+  c_operate (c_op_tick act) c = c_tick cfg sh cp act c
+  c_operate (c_op_advance dt) c = c_advance cfg dt c
+  c_operate (c_op_inject r w m) c = c_inject cfg r w m c
+  c_operate c_op_drain c = c_drain c
+  c_operate c_op_shutdown c = c_shutdown c
+
+  -- an operation; its observations are those of its inputs, in order
+  unfoldable pub c_perform : COp Msg Out St Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_perform (c_op_tick act) a = c_run cfg sh cp (c_tick_inputs cfg sh cp act a.st) a
+  c_perform (c_op_advance dt) a = c_after (c_advance cfg dt a.st) a
+  c_perform (c_op_inject r w m) a = c_after (c_inject cfg r w m a.st) a
+  c_perform c_op_drain a = c_after (c_drain a.st) a
+  c_perform c_op_shutdown a = c_after (c_shutdown a.st) a
+
+  unfoldable pub c_play : List (COp Msg Out St Code) → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_play [] a = a
+  c_play (op ∷ ops) a = c_play ops (c_perform op a)
+
+  -- what the host is told, operation by operation
+  unfoldable pub c_answers : List (COp Msg Out St Code) → CAcc Msg Out St Code → List (HostOut Msg Out)
+  c_answers [] a = []
+  c_answers (op ∷ ops) a = (c_operate op a.st).out ∷ c_answers ops (c_perform op a)

@@ -14,7 +14,9 @@ pub mod HostTick
 pub mod Kernel
 pub mod Notify
 pub mod Numbers
+pub mod Operate
 pub mod Ops
+pub mod Play
 pub mod Policy
 pub mod Restart
 pub mod Sample
