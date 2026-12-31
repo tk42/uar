@@ -82,7 +82,7 @@ worker-decides-for-itself|src/Escalate.antt|s/c_unless_stopped sh (c_decide (get
 terminate-tells-no-watcher|src/Escalate.antt|s/(c_notify cfg sh w (get_or a\.st\.workers w c_dead)\.gen r (c_end_generation w r a))/(c_end_generation w r a)/|terminate-sim
 
 # a tick
-begin-keeps-queue|src/Tick.antt|s/^        queue = c_remove w c\.queue$/        queue = c.queue/|stage-begin-sim
+kernel-begin-keeps-queue|src/Tick.antt|s/^        queue = c_remove w c\.queue$/        queue = c.queue/|stage-begin-sim
 init-says-wrong-generation|src/Tick.antt|s/^    out = c_start_init w (get_or c\.workers w c_dead)\.gen;$/    out = c_start_init w w;/|stage-begin-sim
 slot-not-cleared|src/Tick.antt|s/(c_live running mb (set sl x c_empty))/(c_live running mb sl)/|slot-begin-sim
 message-not-taken|src/Tick.antt|s/(c_live running (tail mb) sl)/(c_live running mb sl)/|ready-begin-sim

@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)について、その層とモデルの一致を証明した。Rattle の側では deliver、endGeneration、halt と、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1、§2.2)。
+**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)について、その層とモデルの一致を証明した。Rattle の側では deliver、endGeneration、halt と、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1、§2.2)。
 
 ## 1. 決めたこと
 
@@ -32,26 +32,30 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 
 ## 2. 証明したこと
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52952004787](https://github.com/tk42/uar/actions/runs/52952004787) で、`refine/` の 260 宣言がすべて受理された。同じ実行で `proofs/` の 1576 宣言も受理されている。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52956142787](https://github.com/tk42/uar/actions/runs/52956142787) で、`refine/` の 352 宣言がすべて受理された。同じ実行で `proofs/` の 1576 宣言も受理されている。
 
 | モジュール | 内容 | 宣言 |
 | --- | --- | --- |
 | `Numbers.antt` | `unary` と、数の判定と演算の一致 | 9 |
 | `Kernel.antt` | 状態(`CState`)、設定(`Config`)、観測イベント(`CObs`)、enqueue(§4.1)、deliver(§4.2)、endGeneration(§4.3)、halt(§4.7) | 34 |
-| `Sim.antt` | 番号付け `Frame`、状態の対応 `Sim`、実行キューについての補題 | 34 |
+| `Sim.antt` | 番号付け `Frame`、状態の対応 `Sim`、実行キューについての補題 | 36 |
 | `Deliver.antt` | deliver が `Sim` を保ち、同じ答えを返すこと | 7 |
 | `Halt.antt` | endGeneration と halt が `Sim` を保ち、同じ観測イベントを出すこと | 9 |
 | `Ops.antt` | ホスト操作の結果(`CResult`)、advance、inject、drain、shutdown | 13 |
 | `Host.antt` | 4つのホスト操作が `Sim` を保ち、同じ答えと同じ観測イベントを出すこと | 21 |
-| `Watch.antt` | 木の形(`Shape`)、watch slot の書き込み、notify(§4.4) | 9 |
+| `Watch.antt` | 木の形と上限(`Shape`)、watch slot の書き込み、notify(§4.4) | 9 |
 | `Notify.antt` | notify が `Sim` を保ち、同じ観測イベントを出すこと | 14 |
-| `Restart.antt` | startWorker、startSubtree(§4.5)と、その部品(新しい世代の slot、`c_covers`、`c_raise`) | 12 |
-| `Started.antt` | startWorker と startSubtree が `Sim` を保ち、同じ観測イベントを出すこと | 16 |
+| `Restart.antt` | startWorker、startSubtree(§4.5)と、その部品(新しい世代の slot、`c_covers`、`c_raise`) | 10 |
+| `Started.antt` | startWorker と startSubtree が `Sim` を保ち、同じ観測イベントを出すこと | 15 |
 | `Policy.antt` | 方針関数(`c_recent`、`c_policy`)、decision、start_node、再起動の試み(do_restart) | 6 |
-| `Decision.antt` | 方針と decision が同じ答えを出すこと、再起動の試みが `Sim` を保つこと | 13 |
-| `Escalate.antt` | kill_subtree、climb(escalate)、decide、terminate | 13 |
-| `Decide.antt` | escalate、decide、terminate が `Sim` を保ち、同じ観測イベントを出すこと | 15 |
-| `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver、halt、ホスト操作、notify、startSubtree、terminate の評価 | 42 |
+| `Decision.antt` | 方針と decision が同じ答えを出すこと、再起動の試みが `Sim` を保つこと | 10 |
+| `Escalate.antt` | kill_subtree、climb(escalate)、decide、terminate | 11 |
+| `Decide.antt` | escalate、decide、terminate が `Sim` を保ち、同じ観測イベントを出すこと | 14 |
+| `Tick.antt` | tick の入力の答え(`CInternal`)、TickBegin、CtxSend、CtxEmit、TickEnd(§5.1〜§5.3)、入力ごとの振り分け(`c_step`)、キューの先頭を選ぶ `c_first` | 32 |
+| `TickBegin.antt` | 答えの対応(`TSim`)、TickBegin が `Sim` を保ち、同じ答えと同じ観測イベントを出すこと | 31 |
+| `TickCtx.antt` | CtxSend と CtxEmit について同じこと | 6 |
+| `TickEnd.antt` | TickEnd と、tick の入力のどれについても同じこと(`step-sim`) | 17 |
+| `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver、halt、ホスト操作、notify、startSubtree、terminate、TickBegin、TickEnd の評価 | 48 |
 
 **状態の対応。** `Sim c σ` は、Kernel の状態 `c` がモデルの状態 `σ` を表すことを言う。
 
@@ -71,6 +75,8 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 - 各ワーカーが watch するワーカーの位置の列が、木の形(`Shape`)の `watches` にあること。世代の上限が `Shape` の `gen_max` を `unary` で写したものであること。各ワーカーの親の位置が `Shape` の `parents` に、各 Supervisor の祖先の位置の列が `ancestors` にあること。各ワーカーと各 Supervisor の再起動の方針(`worker_modes`、`sup_modes`)と、各 Supervisor の再起動予算(`max_restarts` と `windows`。数は `unary` で写す)が `Shape` にあること。
 
 **watch slot。** watcher の slot は、ワーカー1つにつき1つの項目を持つ列で、ワーカー `x` の項目は位置 `ix x` にある。watch していないワーカーの項目は空のままである。`SlotSim` は、モデルの slot の関数が、各 `x` でこの列の項目を写したものに等しく、列の長さがワーカーの数であることを言う。メモリはワーカー1つにつきワーカーの数に比例する。静的な木の参照プロファイル(v0.1)では、これで足りると判断した。
+
+`Shape` は出力の上限(`k_out`)も持ち、`Frame` はそれがモデルの上限を `unary` で写したものであることも仮定する。
 
 ワーカーの型を特定の型に固定していないので、番号を付けられる `Spec` なら何にでも使える。
 
@@ -101,7 +107,33 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 
     shutdown-sim : (c : KS S) (σ : State S) → Sim S F c σ → RSim (c_shutdown c) (host S shutdown_in σ)
 
+    tick-begin-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+        (c : KS S) (σ : State S)
+        → Sim S F c σ
+        → TSim S F (c_tick_begin F.shape cp c) (tick_begin S pick σ)
+
+    ctx-send-sim : (d : DestOf S) (m : S.Msg) (c : KS S) (σ : State S)
+        → Sim S F c σ
+        → TSim S F (c_ctx_send F.cfg (dest_down S F d) m c) (ctx_send S d m σ)
+
+    ctx-emit-sim : (o : S.Out) (c : KS S) (σ : State S)
+        → Sim S F c σ
+        → TSim S F (c_ctx_emit F.shape o c) (ctx_emit S o σ)
+
+    tick-end-sim : (r : StepResult S.St S.Code) (c : KS S) (σ : State S)
+        → Sim S F c σ
+        → TSim S F (c_tick_end F.cfg F.shape r c) (tick_end S r σ)
+
+    step-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+        (i : StepInput S) (c : KS S) (σ : State S)
+        → Sim S F c σ
+        → TSim S F (c_step F.cfg F.shape cp (input_down S F i) c) (step S pick i σ)
+
 `Agree p q` は、2つの結果の状態がまた `Sim` で対応し、2つの返り値(`Accepted`、`Full` など)が等しいことである。`ASim` は、状態が `Sim` で対応し、そこまでの観測イベントの列が対応することである。`RSim` は、ホスト操作の結果について、状態が `Sim` で対応し、答え(`adv_ok`、`injected accepted`、`drained_out` の列など)が等しく、観測イベントの列が対応することである。つまり、対応する状態から同じ手続きを行うと、対応する状態に移り、同じ答えを返し、同じ観測イベントを出す。
+
+`TSim` は、tick の入力の結果について、状態が `Sim` で対応し、答え(`StartInit`、`StartStep`、`SendResult`、`Done` など)がモデルの答えを Kernel の形に写したもの(ワーカーを位置に、世代と通し番号をネイティブな数に)に等しく、観測イベントの列が対応することである。次に動かすワーカーは、モデルでは実行キューから選ぶ関数 `pick` が決める。Kernel では位置の列から選ぶ関数 `cp` が決め、`PickSim` は、どのキューでも `cp` が `pick` の選んだワーカーの位置を選ぶことを言う。キューの先頭を選ぶもの(`c_first` と `first_of`)はこれを満たす(`first-pick`)。
+
+tick の入力の証明は、deliver、endGeneration、halt、terminate の定理を使う。TickBegin では、Mailbox の先頭と slot のうち通し番号が最小のものを選ぶ処理が両側で同じ事象を選ぶこと、TickEnd では、まだ取るものがあるかの判定が両側で同じになることを示した。CtxEmit は、モデルが持つ出力の記録(`emitted`)を Kernel は持たない。`Sim` はこの列を対応させていない。
 
 ホスト操作の証明は、deliver と halt の定理を使い、ほかには、ステップの途中かどうか(`running`)とフェーズの判定が両側で同じになることと、時刻の加算と減算の変換(`Numbers.antt`)だけを使う。drain は、モデルが持つ取り出し済みの列(`drained`)を Kernel は持たない。`Sim` はこの列を対応させていないので、Kernel は取り出したものを捨ててよい。
 
@@ -111,7 +143,8 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 - 同じモジュールで、Kernel の手続きを具体的な状態で評価した。どれも `refl` で通る。
   - deliver。`wa` へ `ping` を送ると、返り値は `Accepted`、メッセージは通し番号 0 で位置 0 の Mailbox に入り、次の通し番号は 1 になり、実行キューは変わらない。
   - halt。初期状態で行うと、観測イベントは「位置 1 のワーカーの終了、位置 0 のワーカーの終了、runtime の停止」の順になり、フェーズは Stopped、Supervisor は稼働していない状態になる。
-- Kernel の定義を1か所ずつ誤らせた59通りを、すべて拒否した(`tests/negative/antt/refine.mutants`)。どれも、名指しした証明の中で拒否されている。
+  - tick。初期状態でキューの先頭を選んで TickBegin を行うと、位置 0 のワーカーが世代 0 で init を始め(`c_start_init 0 0`)、キューは位置 1 だけになる。続けて init が成功して TickEnd を行うと、位置 0 のワーカーは Ready になり、取るものが無いのでキューに戻らない。どちらの一致の定理も例に当てはめて通る(`sample-begin-agrees`、`sample-end-agrees`)。
+- Kernel の定義を1か所ずつ誤らせた78通りを、すべて拒否した(`tests/negative/antt/refine.mutants`)。どれも、名指しした証明の中で拒否されている。
   - deliver(11通り): 通し番号を進めない、容量を1つ多く見る、メッセージに次の番号を付ける、隣の位置に書く、created のワーカーをキューに入れる、キューに二重に入れる、Pid の世代を見ない、Addr 宛てに Gone を返す、停止後に受理する、別の runtime 宛てを配送する、満杯なのに受理する。
   - endGeneration と halt(7通り): 終了したワーカーをキューに残す、終了の観測イベントに次の世代を書く、生存していないワーカーを終了させる、ワーカーを宣言の順に終了させる、Supervisor を稼働中のままにする、キューを空にしない、停止の観測イベントを出さない。
   - ホスト操作(8通り): advance が時刻の上限を今の時刻から数えない、advance が時刻を進めない、停止後の advance に `adv_ok` を返す、inject が宛先の番号を取り違える、inject が Stopping のまま停止しない、drain が Outbox を空にしない、停止後の shutdown に `host_invalid` を返す、shutdown が別の停止理由で止める。
@@ -119,11 +152,12 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
   - startWorker と startSubtree(9通り): 世代を進めない、世代の上限を1つ多く見る、新しい世代をキューに入れない、古い世代を観測イベントに書く、新しい世代に slot の列を作らない、`covers` が祖先を見ない、Supervisor の位置を数え違える、`sup_restarted` を出さない、部分木の外のワーカーも起動する。
   - 方針と再起動の試み(5通り): 窓の外の試みも数える、予算の内外を取り違える、ワーカーに Supervisor の方針を使う、別の Supervisor の履歴を読む、試みを履歴に書かない。
   - decide、escalate、terminate(9通り): 止めた Supervisor の履歴を消さない、部分木の Supervisor を止めない、終了したワーカーの watcher に知らせない、生存していないワーカーも終了させる、root で runtime を止めない、escalate の理由を取り違える、decided を出さない、ワーカーが自分の位置で decide する、terminate が watcher に知らせない。
+  - tick(19通り): TickBegin がワーカーをキューに残す、init の答えに別の世代を書く、取った slot を空にしない、取ったメッセージを Mailbox に残す、slot を通し番号の大きい順に選ぶ、Mailbox の先頭と slot の比べ方を逆にする、停止後も TickBegin でワーカーを選ぶ、キューの先頭を選ばない、ステップの外でも送信を受け付ける、CtxEmit が Outbox の上限を見ない、CtxEmit が出力を Outbox に入れない、Stopping 中の TickEnd でもキューに入れる、slot だけが残っているときに取るものが無いとする、StopSelf でワーカーを終了させない、Stopping 中の init の結果で停止する、Stopping 中のステップの結果で停止しない、Stopping 中に init の結果を受け付ける、TickEnd が実行中のワーカーを消さない、TickEnd が `step_ended` を出さない。
   - その他(2通り): `unary` が1つ数え落とす、例の2つのワーカーを同じ位置に置く。
 
 - 同じモジュールで、ホスト操作を例の初期状態で評価した。inject は `injected accepted` を返す。advance で 3 進めると時刻は 3 になり、上限 20 を越えて 21 進めると `adv_stopped counter_exhausted` を返す。drain は空の列を返す。shutdown は「位置 1 のワーカーの終了、位置 0 のワーカーの終了、runtime の停止(host_shutdown)」を観測し、`shut_down host_shutdown` を返す。inject の一致の定理を例に当てはめたもの(`sample-inject-agrees`)も通る。
 
-**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`notify-sim`、`start-sim`、`subtree-sim`、`restart-sim`、`decide-sim`、`terminate-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees`、`sample-notify-agrees`、`sample-subtree-agrees`、`sample-terminate-agrees` を遅いカーネルで再検査した。18個とも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。
+**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`notify-sim`、`start-sim`、`subtree-sim`、`restart-sim`、`decide-sim`、`terminate-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees`、`sample-notify-agrees`、`sample-subtree-agrees`、`sample-terminate-agrees`、`tick-begin-sim`、`ctx-send-sim`、`ctx-emit-sim`、`tick-end-sim`、`step-sim`、`sample-begin-agrees`、`sample-end-agrees` を遅いカーネルで再検査した。25個とも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。tick の入力では `step-sim` が最も多く、2356 項目に依存し、そのうち 419 項目である。
 
 ### 2.1 Rattle の側: deliver
 
@@ -208,12 +242,12 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 ## 3. まだ確かめていないこと
 
 - **Rattle の側。** 書いたのは deliver、endGeneration、halt と、tick を除くホスト操作である(§2.1、§2.2)。notify、startWorker、startSubtree、decide、escalate、terminate は `refine/` にあるが、Rattle の側にはまだ無い。`Obs` は2つの観測イベントしか持たない。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
-- **ほかの手続き。** 証明したのは deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate と、tick を除くホスト操作である。TickBegin、CtxSend、CtxEmit、TickEnd と、それを使う tick は、Kernel の側の定義もまだ無い。
+- **ほかの手続き。** Core Semantics §4 の手続きと、tick の入力の4つ(§5.1〜§5.3)と、tick を除くホスト操作は証明した。ホストから見た tick(モデルの `proofs/src/Uar/Host.antt` の `op_tick`。アクターの振る舞いから入力の列を作り、TickBegin から TickEnd までを行い、`tick_progress`、`tick_idle`、`tick_stopped` を答える)は、Kernel の側の定義がまだ無い。
 - **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
 - **モデルの性質を実装へ移すこと。** Phase 1 の定理(I-1〜I-12 など)はモデルの状態について述べてある。`Sim` を通して Kernel の状態についての言明にすることは、まだしていない。
 
 ## 4. 次の作業
 
 1. Rattle の側で deliver、endGeneration、halt と、tick を除くホスト操作を書いた(§2.1、§2.2)。次は notify、startWorker、startSubtree、decide、escalate、terminate を、同じ方法で Rattle の側に書く。
-2. Kernel の残りの手続きを書き、それぞれの一致を証明する。ホスト操作のうち tick を除く4つは済んだ。Core Semantics §4 の手続きはすべて済んだ。次は §5 の TickBegin、CtxSend、CtxEmit、TickEnd と、それを並べた tick である。
+2. Kernel の残りの手続きを書き、それぞれの一致を証明する。Core Semantics §4 の手続き、tick の入力の4つ、tick を除くホスト操作は済んだ。次はホストから見た tick(`op_tick`)である。
 3. 設定から `Spec` と `Frame` を作る。
