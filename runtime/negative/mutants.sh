@@ -67,7 +67,7 @@ mutant deliver-no-bound kernel src/lib.rt '/^        requires \{ self\.old\.seq 
 mutant model-stopped-is-full kernel src/lib.rt 's/ghost Stopped = \{ λ m\. specs\.send_stopped m \};/ghost Stopped = { λ m. specs.full m };/'
 mutant model-worker-swaps kernel src/lib.rt 's/ghost Pid = \{ λ r w g\. specs\.c_pid r w g \};/ghost Pid = { λ r w g. specs.c_pid r g w };/'
 # 定義の式の補題を規則から外す。
-mutant rules-without-membership kernel proofs/Lib.antt 's/, has-true, has-false$//'
+mutant rules-without-membership kernel proofs/Lib.antt 's/, has-true, has-false,$/,/'
 
 
 # endGeneration (Core Semantics §4.3)。契約は refine/ の c_end_generation、c_end_if_live、c_remove。

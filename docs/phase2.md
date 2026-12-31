@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)について、その層とモデルの一致を証明した。Rattle の側では deliver を書き、その契約を `refine/` の `c_deliver` に対して述べて、VM でビルドと証明が通った(§2.1)。
+**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)について、その層とモデルの一致を証明した。Rattle の側では deliver、endGeneration、halt と、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1、§2.2)。
 
 ## 1. 決めたこと
 
@@ -150,17 +150,64 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 
 **ビルドの時間**(2 vCPU)。AnTT 本体と Rattle のツールチェーンは Phase 0 でビルド済みである。`refine/` を変えた後のビルド(論理の検査を含む)は約39秒、クレートだけを変えた後は 15〜35 秒だった。
 
-**ほかの手続きへの見通し。** 定義の式を規則に加える方法は、そのまま使える。endGeneration は、式の補題に加えて、`c_remove`(キューから取り除く)と Rattle の側の取り除き方をつなぐ補題が要る。halt はワーカーの列と Supervisor の列を回るので、Rattle の側にループが入る。ループには不変条件と測度を `proofs/Invariants.antt` に手で書く(上流の文書)。その不変条件は「位置 k より上のワーカーは終了させた」を `c_end_down` で述べる形になる見込みで、deliver より手で書く量が多い。どちらも観測イベントの列(`CAcc` の `log`)を持つので、`CObs` を表す Rattle の enum も要る。これは見込みであり、まだ書いていない。
+**ほかの手続きへの見通し(deliver を書いた時点のもの。§2.2 で確かめた)。** 定義の式を規則に加える方法は、そのまま使える。endGeneration は、式の補題に加えて、`c_remove`(キューから取り除く)と Rattle の側の取り除き方をつなぐ補題が要る。halt はワーカーの列と Supervisor の列を回るので、Rattle の側にループが入る。ループには不変条件と測度を `proofs/Invariants.antt` に手で書く(上流の文書)。その不変条件は「位置 k より上のワーカーは終了させた」を `c_end_down` で述べる形になる見込みで、deliver より手で書く量が多い。どちらも観測イベントの列(`CAcc` の `log`)を持つので、`CObs` を表す Rattle の enum も要る。これは見込みであり、まだ書いていない。
+
+### 2.2 Rattle の側: endGeneration、halt、ホスト操作
+
+`runtime/kernel/src/lib.rt` に、endGeneration、halt と、tick を除くホスト操作の4つを足した。VM でビルドし、契約の証明まで通った。`refine/` は変えていない。
+
+**型。** 観測イベント(`Obs`、`CObs ℕ`)、状態と観測イベントの組(`Acc`、`CAcc`)、ホスト操作の答え(`HostOut`、モデルの `HostOut ℕ ℕ`)、ホスト操作の結果(`Outcome`、`CResult`)を足した。`Obs` が持つのは、いまの手続きが出す2つ(ワーカーの世代の終了と runtime の停止)だけである。ほかの観測イベントは、それを出す手続きを書くときに足す。
+
+**契約。** どれも「Rattle の結果が `refine/` の手続きの値と等しい」という形である。endGeneration と halt は `Acc` を書き換え、ホスト操作は `Kernel` を受け取って `Outcome` を返す。
+
+    impl Acc {
+        pub fn end_generation(&mut self, w: usize, r: Reason)
+            ensures { self.new ≡ specs.c_end_generation w r self.old }
+        pub fn halt(&mut self, r: StopReason)
+            ensures { self.new ≡ specs.c_halt r self.old }
+    }
+    impl Kernel {
+        pub fn advance(self, cfg: &Config, dt: u64) -> Outcome
+            ensures { result ≡ specs.c_advance cfg.now dt self }
+        pub fn inject(self, cfg: &Config, r: u64, w: usize, m: u64) -> Outcome
+            requires { self.seq ≤ cfg.now.seq_max }
+            ensures { result ≡ specs.c_inject cfg.now r w m self }
+        pub fn drain(self) -> Outcome
+            ensures { result ≡ specs.c_drain self }
+        pub fn shutdown(self) -> Outcome
+            ensures { result ≡ specs.c_shutdown self }
+    }
+
+内部の関数(`remove`、`end_if_live`、`end_down`、`stop`、`halt_if_stopping`、`downs`、`fresh`、`idle`、`adv_result`、`shut_result`)も、それぞれ `refine/` の同名の手続き(`c_` 付き)に対する契約を持つ。
+
+**`requires`。** 足したのは inject の1つだけで、deliver と同じ「通し番号が上限を越えていない」である。inject は deliver を呼ぶので要る。外すと、deliver を呼ぶところのゴール(`deliver-sent-requires`)が残る。これはモデルの不変条件 I-1 から出る(`proofs/src/Uar/Bounds.antt` の `seq_le`)。advance は時刻の上限についての `requires` を要しなかった。残りの時間(`time_max - now`、上限を越えていれば 0)と `dt` を比べてから足すので、あふれないことを既定のタクティクが示した。`Config` は `Kernel` の外のままにした。
+
+**証明。** 手で答えたゴールはない。deliver と同じく、`refine/` の手続きの定義の式を補題にしてタクティクの規則に加え、残りは既定のタクティクが解いた。
+
+- 定義の式(31個)。`c_end_generation`、`c_end_if_live`、`c_is_live`(生存の有無ごと)、`c_end_down`(0 と、0 より大きいとき)、`c_stop`、`c_halt`、`c_halt_if_stopping`(フェーズごと)、`c_fresh`、`c_idle`、`c_adv_result`、`c_shut_result`、`c_adv_out` と `c_shut_out`(フェーズごと)、`c_injected`、`c_advance`、`c_inject`、`c_drain`、`c_shutdown`、モデルの `is_none` と `is_stopped`(場合ごと)。`c_end_down` の0より大きいときの式は、`suc j - 1` を `j` にするのに `omega` を1回使う。ほかは `unfolding` と `refl` の1行である。
+- 列の補題(6個)。末尾に1つ足した列から取り除く式(`remove-snoc`、帰納法)と、それと上流の `take-suc` から、読んだところを1つ進めたときの式(`remove-take`)。`c_remove w []`。`replicate` に末尾から1つ足す式(`replicate-snoc`、帰納法)。`c_downs l` が `length l` 個の `c_sdead` の列であること(`downs-replicate`、帰納法)。これで `c_stop` の式を `replicate` で書いた。上流の `set_of_length-le`(範囲の外への書き込みは列を変えない)と `take_of_length-le` も規則に加えた。
+- **ループの不変条件**(`proofs/Invariants.antt`、2つ)。実行キューから取り除くループ(`remove`)は「`kept` は、読んだところまでの列から `w` を取り除いたもの」と「読んだ位置は列の長さ以下」。稼働していない Supervisor を作るループ(`downs`)は「作った列は `count` 個の `c_sdead`」と「`count ≤ n`」。どちらのループも入力を変えないので、不変条件は今の値と入力だけで書ける。測度は、残りの長さである。
+- **halt は再帰にした。** 後ろのワーカーから順に終える部分(`end_down`)は、`refine/` の `c_end_down` と同じ形の再帰である(`k` が0なら何もせず、そうでなければ位置 `k - 1` を終えてから `k - 1` で自分を呼ぶ)。契約は `self.new ≡ specs.c_end_down k r self.old` で、不変条件は要らない。再帰の大きさは `k` である(`impl-Acc-end_down-size`)。深さはワーカーの数になる。
+
+`proofs/` は全体で補題60個になった(`Equations.antt` 約430行、`Invariants.antt` 約30行。どちらも注釈と空行を含む)。実装(`src/lib.rt`)は約580行になった。
+
+**否定的な確認。** 新しい手続きを1か所ずつ誤らせた21通りを足し、すべて拒否された。どれも、誤らせた手続きのゴールで拒否されている。全体では36通りになり、すべて拒否された(`refused 36, accepted 0`。全体の実行に13分15秒)。全体の実行で、deliver のときの1通り(`rules-without-membership`)の書き換えが、今回の規則の行の変更で何も変えなくなっていたので、式を今の行に合わせて直し、拒否されることを確かめた。
+
+- endGeneration(7通り): 実行キューから取り除かない、世代を終えない、観測イベントの世代を0にする、取り除くループが何も取り除かない、ループの不変条件から「読んだところまで」を外す、生存していないワーカーも終える、`remove-take` を規則から外す。
+- halt(6通り): 位置0のワーカーだけを繰り返し終える、`normal` を理由にする、Supervisor をそのままにする、実行キューを空にしない、停止の観測イベントを出さない、作った Supervisor を稼働中にする。
+- ホスト操作(8通り): advance が上限ちょうどで停止する、advance が時刻を進めない、停止後の advance に `adv_ok` を返す、inject が Stopping のまま停止しない、inject の `requires` を外す、drain が空の列を渡す、shutdown が別の理由で止める、停止後の shutdown に `host_invalid` を返す。
+
+**ビルドの時間**(2 vCPU)。`refine/` を変えた後(#37 に rebase した後)のビルドは 40.7 秒、クレートだけを変えた後は約18秒だった。
 
 ## 3. まだ確かめていないこと
 
-- **Rattle の側。** 書いたのは deliver だけである(§2.1)。endGeneration、halt、ホスト操作は Rattle の側にまだ無い。ループを持つ手続きの証明、`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
+- **Rattle の側。** 書いたのは deliver、endGeneration、halt と、tick を除くホスト操作である(§2.1、§2.2)。notify、startWorker、startSubtree は `refine/` にあるが、Rattle の側にはまだ無い。`Obs` は2つの観測イベントしか持たない。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
 - **ほかの手続き。** 証明したのは deliver、endGeneration、halt、notify、startWorker、startSubtree と、tick を除くホスト操作である。decide、terminate、TickBegin、TickEnd と、それを使う tick は、Kernel の側の定義もまだ無い。
 - **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
 - **モデルの性質を実装へ移すこと。** Phase 1 の定理(I-1〜I-12 など)はモデルの状態について述べてある。`Sim` を通して Kernel の状態についての言明にすることは、まだしていない。
 
 ## 4. 次の作業
 
-1. Rattle の側で deliver を書いた(§2.1)。次は、ループを持つ halt と、それを使うホスト操作を Rattle の側に書く。
+1. Rattle の側で deliver、endGeneration、halt と、tick を除くホスト操作を書いた(§2.1、§2.2)。次は notify、startWorker、startSubtree と、`refine/` に足される手続きを、同じ方法で Rattle の側に書く。
 2. Kernel の残りの手続きを書き、それぞれの一致を証明する。ホスト操作のうち tick を除く4つは済んだ。次は TickBegin と TickEnd で、そのために decide(escalate を含む)と terminate が要る。notify、startWorker、startSubtree は済んだ。
 3. 設定から `Spec` と `Frame` を作る。
