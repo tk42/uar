@@ -1,0 +1,154 @@
+-- The run queue (docs/semantics.md, sections 2 and 4.1), over any type of
+-- workers with decidable equality.
+--
+-- The queue is a list. `count v q` is the number of times that `v` stands in
+-- `q`; invariant I-6 is stated with it: a worker that is due stands in the
+-- queue once, and any other worker not at all. So "is in the queue" and "the
+-- queue has no duplicates" are equations between numbers, and no proof here
+-- needs a truncation.
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Nat use suc, zero, ℕ
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One more if the decision is yes.
+pub bump {ℓ} : {P : Type ℓ} → Dec P → ℕ → ℕ
+bump (yes p) n = suc n
+bump (no np) n = n
+
+pub bump-yes {ℓ} : {P : Type ℓ} (d : Dec P) → P → (n : ℕ) → bump d n ≡ suc n
+unfolding bump
+bump-yes (yes p) h n = refl
+bump-yes (no np) h n = absurd (np h)
+
+pub bump-no {ℓ} : {P : Type ℓ} (d : Dec P) → ¬ P → (n : ℕ) → bump d n ≡ n
+unfolding bump
+bump-no (yes p) h n = absurd (h p)
+bump-no (no np) h n = refl
+
+bump_comm {ℓ κ} : {P : Type ℓ} {Q : Type κ} (a : Dec P) (b : Dec Q) (n : ℕ)
+    → bump a (bump b n) ≡ bump b (bump a n)
+unfolding bump
+bump_comm (yes p) (yes q) n = refl
+bump_comm (yes p) (no nq) n = refl
+bump_comm (no np) (yes q) n = refl
+bump_comm (no np) (no nq) n = refl
+
+mod _ {W : Type 0} where
+  -- `q` with `w` at the tail, if `k` is zero. `k` is the count of `w` in `q`.
+  add_if : ℕ → W → List W → List W
+  add_if zero w q = q ++ [ w ]
+  add_if (suc k) w q = q
+
+  -- `x` before `r`, unless the decision is yes.
+  drop_if {ℓ} : {P : Type ℓ} → Dec P → W → List W → List W
+  drop_if (yes p) x r = r
+  drop_if (no np) x r = x ∷ r
+
+  add_if-ahead : (k : ℕ) (w : W) (pre : List W) (x : W) (post : List W)
+      → (post' : List W) × (add_if k w (pre ++ x ∷ post) ≡ pre ++ x ∷ post')
+  unfolding add_if
+  add_if-ahead zero w pre x post = (post ++ [ w ], append_assoc pre (x ∷ post) [ w ])
+  add_if-ahead (suc k) w pre x post = (post, refl)
+
+mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
+  pub count : W → List W → ℕ
+  count v [] = zero
+  count v (x ∷ q) = bump (dec v x) (count v q)
+
+  pub count-nil : (v : W) → count v [] ≡ zero
+  unfolding count
+  count-nil v = refl
+
+  pub count-cons : (v x : W) (q : List W) → count v (x ∷ q) ≡ bump (dec v x) (count v q)
+  unfolding count
+  count-cons v x q = refl
+
+  pub count-snoc : (v : W) (q : List W) (x : W)
+      → count v (q ++ [ x ]) ≡ bump (dec v x) (count v q)
+  unfolding count
+  count-snoc v [] x = refl
+  count-snoc v (y ∷ q) x =
+      ap (bump (dec v y)) (count-snoc v q x) ∙ bump_comm (dec v y) (dec v x) (count v q)
+
+  -- enqueue (section 4.1): at the tail, unless it is in the queue already.
+  pub enqueue : W → List W → List W
+  enqueue w q = add_if (count w q) w q
+
+  pub enqueue-new : (w : W) (q : List W) → count w q ≡ zero → enqueue w q ≡ q ++ [ w ]
+  unfolding enqueue add_if
+  enqueue-new w q e = ap (λ (k : ℕ). add_if k w q) e
+
+  pub enqueue-old : (w : W) (q : List W) (n : ℕ) → count w q ≡ suc n → enqueue w q ≡ q
+  unfolding enqueue add_if
+  enqueue-old w q n e = ap (λ (k : ℕ). add_if k w q) e
+
+  -- A worker that was absent is in the queue once.
+  pub count-enqueue-new : (w : W) (q : List W)
+      → count w q ≡ zero
+      → count w (enqueue w q) ≡ suc zero
+  count-enqueue-new w q e =
+      ap (count w) (enqueue-new w q e)
+      ∙ count-snoc w q w
+      ∙ bump-yes (dec w w) refl (count w q)
+      ∙ ap suc e
+
+  -- A worker that was present is in the queue as often as before.
+  pub count-enqueue-old : (w : W) (q : List W) (n : ℕ)
+      → count w q ≡ suc n
+      → count w (enqueue w q) ≡ suc n
+  count-enqueue-old w q n e = ap (count w) (enqueue-old w q n e) ∙ e
+
+  count-add_if-other : (k : ℕ) (v w : W) (q : List W)
+      → ¬ (v ≡ w)
+      → count v (add_if k w q) ≡ count v q
+  unfolding add_if
+  count-add_if-other zero v w q h = count-snoc v q w ∙ bump-no (dec v w) h (count v q)
+  count-add_if-other (suc k) v w q h = refl
+
+  -- The other workers are in the queue as often as before.
+  pub count-enqueue-other : (v w : W) (q : List W)
+      → ¬ (v ≡ w)
+      → count v (enqueue w q) ≡ count v q
+  unfolding enqueue
+  count-enqueue-other v w q h = count-add_if-other (count w q) v w q h
+
+  -- The workers ahead of a worker stay ahead of it: enqueue adds at the tail.
+  pub enqueue-ahead : (w : W) (pre : List W) (x : W) (post : List W)
+      → (post' : List W) × (enqueue w (pre ++ x ∷ post) ≡ pre ++ x ∷ post')
+  unfolding enqueue
+  enqueue-ahead w pre x post = add_if-ahead (count w (pre ++ x ∷ post)) w pre x post
+
+  -- remove (endGeneration, section 4.3): every occurrence.
+  pub remove : W → List W → List W
+  remove w [] = []
+  remove w (x ∷ q) = drop_if (dec w x) x (remove w q)
+
+  count-drop_if-self : (w x : W) (d : Dec (w ≡ x)) (r : List W)
+      → count w r ≡ zero
+      → count w (drop_if d x r) ≡ zero
+  unfolding drop_if count
+  count-drop_if-self w x (yes p) r e = e
+  count-drop_if-self w x (no np) r e = bump-no (dec w x) np (count w r) ∙ e
+
+  pub count-remove-self : (w : W) (q : List W) → count w (remove w q) ≡ zero
+  unfolding remove count
+  count-remove-self w [] = refl
+  count-remove-self w (x ∷ q) =
+      count-drop_if-self w x (dec w x) (remove w q) (count-remove-self w q)
+
+  count-drop_if-other : (v w x : W) (d : Dec (w ≡ x)) (r q : List W)
+      → ¬ (v ≡ w)
+      → count v r ≡ count v q
+      → count v (drop_if d x r) ≡ count v (x ∷ q)
+  unfolding drop_if count
+  count-drop_if-other v w x (yes p) r q h e =
+      e ∙ sym (bump-no (dec v x) (λ (k : v ≡ x). h (k ∙ sym p)) (count v q))
+  count-drop_if-other v w x (no np) r q h e = ap (bump (dec v x)) e
+
+  pub count-remove-other : (v w : W) (q : List W)
+      → ¬ (v ≡ w)
+      → count v (remove w q) ≡ count v q
+  unfolding remove
+  count-remove-other v w [] h = refl
+  count-remove-other v w (x ∷ q) h =
+      count-drop_if-other v w x (dec w x) (remove w q) q h (count-remove-other v w q h)
