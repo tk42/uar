@@ -6,17 +6,16 @@
 -- from the last; `forward` turns it round.
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from native.Bool use eqb
-from native.List use get_or, get_or-set-ne, get_or-set_same, length, length-set, set
-from std.Bool use Bool, cond, false, true
+from native.List use get_or, get_or-set-ne, get_or-set_same, length-set, set
 from std.List use List, [], reverse, reverse-cons, reverse-reverse, ◌++◌, ◌∷◌
 use std.Nat as M
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Queue use count
 from uar.Uar.Step use
-    Acc, LifeOf, Slots, halt, notify, notify_each, notify_life, notify_one, notify_slot,
-    on_state, put_life, put_slot, put_worker, wake_stage, with_slot
+    Acc, LifeOf, Slots, notify, notify_each, notify_life, notify_one, notify_slot,
+    on_state, put_life, put_slot, put_worker, with_slot
 from uar.Uar.Types use
-    Phase, Reason, Slot, Spec, Stage, State, counter_exhausted, empty, eqb as model_eqb, is_stopped,
+    Phase, Reason, Slot, Spec, Stage, State, counter_exhausted, eqb as model_eqb, is_stopped,
     live, no_gen, pending, pos
 from uar.Uar.Update use upd, upd-other, upd-same
 from uar_refine.Halt use halt-sim

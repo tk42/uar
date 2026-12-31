@@ -26,11 +26,12 @@ unfoldable pub upto : ℕ → List ℕ
 upto zero = []
 upto (suc k) = upto k ++ [ k ]
 
-mod _ {Msg Out St Code : Type 0} where
+mod _ {Msg St Code : Type 0} where
   unfoldable pub c_with_slot : CLife Msg St Code → ℕ → CSlot Code → CLife Msg St Code
   c_with_slot c_none x n = c_none
   c_with_slot (c_live stg mb sl) x n = c_live stg mb (set sl x n)
 
+mod _ {Msg Out St Code : Type 0} where
   -- the slot of the watcher `v` for `x`
   unfoldable pub c_put_slot :
       ℕ → ℕ → CSlot Code → CState Msg Out St Code → CState Msg Out St Code
