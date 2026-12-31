@@ -7,7 +7,7 @@
 -- that the scheduler took are not reached.
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
-from std.Nat use suc, suc-ne-zero, zero, ℕ
+from std.Nat use suc, suc-ne-zero, ℕ
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Cases use clash, cond_cases, cond_holds, never
@@ -17,8 +17,7 @@ from uar.Uar.Io use
 from uar.Uar.Queue use bump-yes, count
 from uar.Uar.Step use
     LifeOf, Mailbox, Next, Out, Pick, Result, Slots, begin_life, begin_pick, begin_ready,
-    begin_slot, better, has_pending, idle, least_slot, next_event, nothing, take_msg, take_slot,
-    tick_begin
+    begin_slot, better, has_pending, idle, least_slot, next_event, tick_begin
 from uar.Uar.Types use
     Slot, Spec, State, created, empty, front, initializing, is_none, is_stopped, live, ltb, no_gen,
     pending, ready, running
