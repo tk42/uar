@@ -2,6 +2,7 @@
 -- The worker `wa` accepts `ping` and watches `wb`; `wb` accepts `job`.
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
+from std.Logic use inl
 from std.Nat use ℕ
 from std.Option use Option, some
 from std.Path use ap, refl, subst, sym, ◌≡◌
@@ -16,6 +17,7 @@ from uar.Uar.Model use model
 from uar.Uar.Queue use count
 from uar.Uar.Running use Halted, Inv, reachable-inv, stopped-halted
 from uar.Uar.Step use Acc, fresh, run, step
+from uar.Uar.Subtree use Tidy, reachable-tidy
 from uar.Uar.Tree use WellFormed
 from uar.Uar.Types use
     Phase, Spec, escalate, failed, front, init, is_stopped, permanent, pos, restart,
@@ -87,14 +89,15 @@ spec = record {
   time_max = 20;
 }
 
--- The tree is well formed: each worker is declared once.
+-- The tree is well formed: each worker is declared once, and nothing is
+-- above the one supervisor.
 spec-every : (w : W) → count dec_w w [ wa, wb ] ≡ 1
 unfolding uar.Uar.Queue.count uar.Uar.Queue.bump
 spec-every wa = refl
 spec-every wb = refl
 
 pub spec-wf : WellFormed spec
-spec-wf = record { every_worker = spec-every }
+spec-wf = record { every_worker = spec-every; chain = λ s. inl refl }
 
 -- The initial state: both workers are due, in declaration order.
 init-queue : (init spec).queue ≡ [ wa, wb ]
@@ -203,6 +206,11 @@ scenario-inv = reachable-inv spec spec-wf front scenario
 scenario-queued : Queued spec scenario-end.st
 unfolding scenario-end
 scenario-queued = reachable-queued spec spec-wf front scenario
+
+-- I-9 at the end of this run, from the theorem for all runs.
+scenario-tidy : Tidy spec scenario-end.st
+unfolding scenario-end
+scenario-tidy = reachable-tidy spec spec-wf front scenario
 
 -- The run ends stopped. So no worker is live, no supervisor is up, and the
 -- queue is empty: this is I-7, and the state is not looked at.

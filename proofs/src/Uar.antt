@@ -12,6 +12,7 @@ pub mod Progress
 pub mod Queue
 pub mod Running
 pub mod Step
+pub mod Subtree
 pub mod Tree
 pub mod Types
 pub mod Update

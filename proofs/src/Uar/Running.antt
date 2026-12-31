@@ -96,13 +96,14 @@ pub data Inv (S : Spec) (σ : State S) : Type 0 where
   resting : Calm S σ → Inv S σ
   stepping : (w : S.Worker) → InStep S w σ → Inv S σ
 
--- What deliver keeps: the running worker, the stage of every worker, and
--- whether the runtime has stopped.
+-- What deliver keeps: the running worker, the stage of every worker, whether
+-- the runtime has stopped, and the supervisors.
 pub record Kept (S : Spec) (σ τ : State S) : Type 0 where
   pub same_running : τ.running ≡ σ.running
   pub same_stages : (ob : Stage S.St → Bool) (u : S.Worker)
       → sees ob (τ.worker u).life ≡ sees ob (σ.worker u).life
   pub same_stopped : is_stopped τ.phase ≡ is_stopped σ.phase
+  pub same_sup : τ.sup ≡ σ.sup
 
 mod _ (S : Spec) (wf : WellFormed S) where
   -- ── A state with the same parts ───────────────────────────────────────────
@@ -197,7 +198,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
 
   -- ── Section 4.3: endGeneration ────────────────────────────────────────────
 
-  end_generation-dead : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+  pub end_generation-dead : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
       → (¬ (w ≡ v) → is_live (a.st.worker v).life ≡ false)
       → is_live ((end_generation S w r a).st.worker v).life ≡ false
   unfolding end_generation say on_state put_worker is_live
@@ -284,7 +285,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
       cond_holds (λ (y : Acc S). is_live (y.st.worker v).life ≡ false) (is_live (a.st.worker w).life)
         (end_generation-dead w r a v (λ ne. h)) h
 
-  end_each-dead-keep : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+  pub end_each-dead-keep : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
       → is_live (a.st.worker v).life ≡ false
       → is_live ((end_each S xs r a).st.worker v).life ≡ false
   unfolding end_each
@@ -293,7 +294,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
       end_each-dead-keep xs r (end_if_live S x r a) v (end_if_live-dead-keep x r a v h)
 
   -- After end_each, no worker of the list is live.
-  end_each-dead : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker) (n : ℕ)
+  pub end_each-dead : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker) (n : ℕ)
       → count S.dec_worker v xs ≡ suc n
       → is_live ((end_each S xs r a).st.worker v).life ≡ false
   unfolding end_each count
@@ -535,7 +536,12 @@ mod _ (S : Spec) (wf : WellFormed S) where
   -- ── Section 4.2: deliver ──────────────────────────────────────────────────
 
   kept-refl : (σ : State S) → Kept S σ σ
-  kept-refl σ = record { same_running = refl; same_stages = λ ob u. refl; same_stopped = refl }
+  kept-refl σ = record {
+    same_running = refl;
+    same_stages = λ ob u. refl;
+    same_stopped = refl;
+    same_sup = refl
+  }
 
   kept-exhausted : (σ : State S)
       → is_stopped σ.phase ≡ false
@@ -544,7 +550,8 @@ mod _ (S : Spec) (wf : WellFormed S) where
   kept-exhausted σ ns = record {
     same_running = refl;
     same_stages = λ ob u. refl;
-    same_stopped = sym ns
+    same_stopped = sym ns;
+    same_sup = refl
   }
 
   kept-accepted :
@@ -562,7 +569,8 @@ mod _ (S : Spec) (wf : WellFormed S) where
         (record (σ.worker w) { life = live stg (mb ++ [ (σ.seq, m) ]) sl }) u
         (λ e. sym (hs ob) ∙ ap (λ (k : S.Worker). sees ob (σ.worker k).life) e)
         (λ ne. refl);
-    same_stopped = refl
+    same_stopped = refl;
+    same_sup = refl
   }
 
   deliver_live-kept :
@@ -597,7 +605,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
   deliver_phase-kept d m σ (stopping r) pp = kept-refl σ
   deliver_phase-kept d m σ (stopped r) pp = kept-refl σ
 
-  deliver-kept : (d : DestOf S) (m : S.Msg) (σ : State S) → Kept S σ (deliver S d m σ).0
+  pub deliver-kept : (d : DestOf S) (m : S.Msg) (σ : State S) → Kept S σ (deliver S d m σ).0
   unfolding deliver
   deliver-kept d m σ =
       ite_holds (λ (p : State S × Send S). Kept S σ p.0) (S.dec_rid (dest_rid d) S.rid)
