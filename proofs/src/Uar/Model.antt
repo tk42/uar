@@ -30,5 +30,8 @@ pub unfolding model = (
     uar.Uar.Step.adv_result, uar.Uar.Step.do_advance, uar.Uar.Step.halt_if_stopping,
     uar.Uar.Step.do_inject, uar.Uar.Step.do_drain, uar.Uar.Step.shut_out,
     uar.Uar.Step.shut_result, uar.Uar.Step.do_shutdown, uar.Uar.Step.step, uar.Uar.Step.host,
-    uar.Uar.Step.apply, uar.Uar.Step.run
+    uar.Uar.Step.apply, uar.Uar.Step.run, uar.Uar.Progress.begins, uar.Uar.Host.init_result,
+    uar.Uar.Host.step_result, uar.Uar.Host.call_input, uar.Uar.Host.body, uar.Uar.Host.reply,
+    uar.Uar.Host.inputs, uar.Uar.Host.perform, uar.Uar.Host.play, uar.Uar.Host.flatten,
+    uar.Uar.Host.tick_out, uar.Uar.Host.answer, uar.Uar.Host.answers
 )

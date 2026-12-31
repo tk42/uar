@@ -1,0 +1,593 @@
+-- Host operations and well-formed inputs (docs/semantics.md, section 3.3).
+--
+-- The host calls tick, advance, inject, drain and shutdown. A tick stands for
+-- a row of inputs: TickBegin, then what the actor does with what TickBegin
+-- hands it, then TickEnd. Which inputs these are depends on the state, so a
+-- row of operations is turned into inputs along the run. The rows of inputs
+-- that come from operations are the well-formed ones.
+--
+-- Proved here: started between steps, an operation is a row of inputs none of
+-- which is answered Invalid, and it leaves the runtime between steps. So it
+-- is for every row of operations from the initial state.
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], length, tail, ◌++◌, ◌∷◌
+from std.Nat use ℕ, ◌-◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use clash, cond_cases, cond_holds, never
+from uar.Uar.Io use
+    Dest, Event, HostInput, HostOut, Input, Internal, adv_ok, adv_stopped, advance_in,
+    ctx_emit_in, ctx_send_in, dest_worker, done, drain_in, drained_out, emit_result, fail, fits,
+    fits_step, host_invalid, init_err, init_ok, inject_in, injected, invalid, is_init_result,
+    is_step_result, next, no_step, of_host, of_step, send_result, shut_down, shutdown_in,
+    start_init, start_step, stop_self, tick_begin_in, tick_end_in, tick_idle, tick_progress,
+    tick_stopped
+from uar.Uar.Progress use begins
+from uar.Uar.Queue use remove
+from uar.Uar.Running use
+    Calm, Inv, apply-inv, deliver-kept, host-rest, in-step, init-calm, is_stopping, resting,
+    running-sees, sees, tick_end-rest
+from uar.Uar.Step use
+    Acc, HostOutOf, LifeOf, Mailbox, Next, Out, Pick, Result, ResultOf, Slots, WS, adv_out,
+    adv_result, allowed, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot,
+    ctx_emit, ctx_send, do_advance, do_drain, do_inject, do_shutdown, fresh, halt, host,
+    idle, in_step_of, least_slot, next_event, nothing, on_state, put_life, put_worker, run, say,
+    shut_out, shut_result, step, take_msg, take_slot, tick_begin, tick_end, tick_end_at,
+    tick_end_of
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Phase, Slot, Spec, Stage, State, StopReason, active, counter_exhausted, created, empty,
+    host_shutdown, init, initializing, is_none, is_running_stage, is_stopped, live, ltb, no_gen,
+    pending, ready, running, stopped, stopping
+from uar.Uar.Update use upd, upd-same
+
+-- ── What the actors do in a tick ────────────────────────────────────────────
+
+-- One call of an actor to its context. A send is a call only with a proof
+-- that the target accepts the message.
+pub data Call (S : Spec) : Type 0 where
+  call_send : (d : Dest S.Rid S.Worker) (m : S.Msg) → S.accepts (dest_worker d) m ≡ true → Call S
+  call_emit : S.Out → Call S
+
+-- How init ends, and how a step ends.
+pub data InitAnswer (St Code : Type 0) : Type 0 where
+  answer_ok : St → InitAnswer St Code
+  answer_err : Code → InitAnswer St Code
+
+pub data StepAnswer (St Code : Type 0) : Type 0 where
+  answer_next : St → StepAnswer St Code
+  answer_stop : StepAnswer St Code
+  answer_fail : Code → StepAnswer St Code
+
+-- What the actors do with what TickBegin hands them: init gives its end; a
+-- step gives its calls, in order, and its end. Every tick has its own, so
+-- nothing is assumed about how an actor behaves from one tick to the next.
+pub record Actors (S : Spec) : Type 0 where
+  pub on_init : S.Worker → ℕ → InitAnswer S.St S.Code
+  pub on_step :
+      S.Worker → S.St → Event S.Worker S.Msg S.Code → List (Call S) × StepAnswer S.St S.Code
+
+-- An operation of the host.
+pub data Op (S : Spec) : Type 0 where
+  op_tick : Actors S → Op S
+  op_host : HostInput S → Op S
+
+-- ── Answers that are not Invalid ────────────────────────────────────────────
+
+unfoldable pub is_valid :
+    {Worker Msg Out St Code : Type 0} → Internal Worker Msg Out St Code → Bool
+is_valid (start_init w g) = true
+is_valid (start_step w st e) = true
+is_valid no_step = true
+is_valid (send_result r) = true
+is_valid (emit_result r) = true
+is_valid done = true
+is_valid invalid = false
+
+unfoldable pub is_host_valid : {Msg Out : Type 0} → HostOut Msg Out → Bool
+is_host_valid tick_progress = true
+is_host_valid tick_idle = true
+is_host_valid (tick_stopped r) = true
+is_host_valid adv_ok = true
+is_host_valid (adv_stopped r) = true
+is_host_valid (injected r) = true
+is_host_valid (drained_out os) = true
+is_host_valid (shut_down r) = true
+is_host_valid host_invalid = false
+
+unfoldable pub is_init_stage : {St : Type 0} → Stage St → Bool
+is_init_stage created = false
+is_init_stage initializing = true
+is_init_stage (ready st) = false
+is_init_stage running = false
+
+mod _ (S : Spec) where
+  -- ── From an operation to its inputs ───────────────────────────────────────
+
+  unfoldable pub init_result : InitAnswer S.St S.Code → ResultOf S
+  init_result (answer_ok st) = init_ok st
+  init_result (answer_err c) = init_err c
+
+  unfoldable pub step_result : StepAnswer S.St S.Code → ResultOf S
+  step_result (answer_next st) = next st
+  step_result answer_stop = stop_self
+  step_result (answer_fail c) = fail c
+
+  unfoldable pub call_input : Call S → Input S
+  call_input (call_send d m h) = of_step (ctx_send_in d m h)
+  call_input (call_emit o) = of_step (ctx_emit_in o)
+
+  -- the calls of a step, and then its end
+  unfoldable pub body : List (Call S) → ResultOf S → List (Input S)
+  body [] r = [ of_step (tick_end_in r) ]
+  body (c ∷ cs) r = call_input c ∷ body cs r
+
+  -- the inputs that follow TickBegin, by what it answered
+  unfoldable pub reply : Actors S → Out S → List (Input S)
+  reply act (start_init w g) = [ of_step (tick_end_in (init_result (act.on_init w g))) ]
+  reply act (start_step w st e) =
+      body (act.on_step w st e).0 (step_result (act.on_step w st e).1)
+  reply act no_step = []
+  reply act (send_result r) = []
+  reply act (emit_result r) = []
+  reply act done = []
+  reply act invalid = []
+
+  -- the inputs of an operation that starts in the state σ
+  unfoldable pub inputs : Pick S → Op S → State S → List (Input S)
+  inputs pick (op_tick act) σ = of_step tick_begin_in ∷ reply act (tick_begin S pick σ).out
+  inputs pick (op_host i) σ = [ of_host i ]
+
+  -- An operation; its observations are those of its inputs, in order.
+  unfoldable pub perform : Pick S → Op S → Acc S → Acc S
+  perform pick op a = run S pick (inputs pick op a.st) a
+
+  unfoldable pub play : Pick S → List (Op S) → Acc S → Acc S
+  play pick [] a = a
+  play pick (op ∷ ops) a = play pick ops (perform pick op a)
+
+  -- all the inputs of a row of operations
+  unfoldable pub flatten : Pick S → List (Op S) → Acc S → List (Input S)
+  flatten pick [] a = []
+  flatten pick (op ∷ ops) a = inputs pick op a.st ++ flatten pick ops (perform pick op a)
+
+  -- ── What an operation gives the host ──────────────────────────────────────
+
+  -- tick: Stopped if the runtime has stopped at the end; if not, Progress if
+  -- init or a step was run, and Idle if none was.
+  unfoldable pub tick_out : Bool → Phase → HostOutOf S
+  tick_out ran active = cond ran tick_progress tick_idle
+  tick_out ran (stopping r) = cond ran tick_progress tick_idle
+  tick_out ran (stopped r) = tick_stopped r
+
+  unfoldable pub answer : Pick S → Op S → State S → HostOutOf S
+  answer pick (op_tick act) σ =
+      tick_out (begins (tick_begin S pick σ).out)
+        (perform pick (op_tick act) (fresh S σ)).st.phase
+  answer pick (op_host i) σ = (host S i σ).out
+
+  unfoldable pub answers : Pick S → List (Op S) → Acc S → List (HostOutOf S)
+  answers pick [] a = []
+  answers pick (op ∷ ops) a = answer pick op a.st ∷ answers pick ops (perform pick op a)
+
+  -- ── Inputs that are taken ─────────────────────────────────────────────────
+
+  -- the input is not answered Invalid
+  unfoldable pub taken : Pick S → Input S → State S → Bool
+  taken pick (of_step i) σ = is_valid (step S pick i σ).out
+  taken pick (of_host i) σ = is_host_valid (host S i σ).out
+
+  -- none of the inputs is answered Invalid
+  unfoldable pub Taken : Pick S → List (Input S) → Acc S → Type 0
+  Taken pick [] a = Unit {0}
+  Taken pick (i ∷ ins) a = (taken pick i a.st ≡ true) × Taken pick ins (apply S pick i a)
+
+  pub run-append : (pick : Pick S) (xs ys : List (Input S)) (a : Acc S)
+      → run S pick (xs ++ ys) a ≡ run S pick ys (run S pick xs a)
+  unfolding run
+  run-append pick [] ys a = refl
+  run-append pick (x ∷ xs) ys a = run-append pick xs ys (apply S pick x a)
+
+  -- A row of operations is the run of its inputs.
+  pub play-run : (pick : Pick S) (ops : List (Op S)) (a : Acc S)
+      → play pick ops a ≡ run S pick (flatten pick ops a) a
+  unfolding play flatten perform run
+  play-run pick [] a = refl
+  play-run pick (op ∷ ops) a =
+      play-run pick ops (perform pick op a)
+      ∙ sym (run-append pick (inputs pick op a.st) (flatten pick ops (perform pick op a)) a)
+
+  -- What holds after every run of inputs holds after every row of operations.
+  pub played : (P : State S → Type 0) (pick : Pick S)
+      → ((ins : List (Input S)) → P (run S pick ins (fresh S (init S))).st)
+      → (ops : List (Op S))
+      → P (play pick ops (fresh S (init S))).st
+  played P pick h ops =
+      subst (λ (a : Acc S). P a.st) (sym (play-run pick ops (fresh S (init S))))
+        (h (flatten pick ops (fresh S (init S))))
+
+  taken-append : (pick : Pick S) (xs ys : List (Input S)) (a : Acc S)
+      → Taken pick xs a
+      → Taken pick ys (run S pick xs a)
+      → Taken pick (xs ++ ys) a
+  unfolding Taken run
+  taken-append pick [] ys a tx ty = ty
+  taken-append pick (x ∷ xs) ys a tx ty =
+      (tx.0, taken-append pick xs ys (apply S pick x a) tx.1 ty)
+
+  -- ── The answers of the host's inputs ──────────────────────────────────────
+
+  halt-stops : (r : StopReason) (a : Acc S) → is_stopped (halt S r a).st.phase ≡ true
+  unfolding halt say on_state is_stopped
+  halt-stops r a = refl
+
+  adv_out-valid : (ph : Phase) → is_host_valid (adv_out S ph) ≡ true
+  unfolding adv_out is_host_valid
+  adv_out-valid active = refl
+  adv_out-valid (stopping r) = refl
+  adv_out-valid (stopped r) = refl
+
+  -- Shutdown answers with the reason of the stop: the runtime has stopped.
+  shut_out-valid : (ph : Phase) → is_stopped ph ≡ true → is_host_valid (shut_out S ph) ≡ true
+  unfolding shut_out is_host_valid is_stopped
+  shut_out-valid active h = never h
+  shut_out-valid (stopping r) h = never h
+  shut_out-valid (stopped r) h = refl
+
+  do_advance-valid : (dt : ℕ) (σ : State S)
+      → σ.running ≡ none
+      → is_host_valid (do_advance S dt σ).out ≡ true
+  unfolding do_advance adv_result fresh idle is_none
+  do_advance-valid dt σ pr =
+      cond_cases (λ (x : Result S (HostOutOf S)). is_host_valid x.out ≡ true)
+        (is_none σ.running)
+        (λ e.
+          cond_holds (λ (x : Result S (HostOutOf S)). is_host_valid x.out ≡ true)
+            (is_stopped σ.phase)
+            (adv_out-valid σ.phase)
+            (cond_holds (λ (x : Result S (HostOutOf S)). is_host_valid x.out ≡ true)
+              (ltb (S.time_max - σ.now) dt)
+              (adv_out-valid (halt S counter_exhausted (fresh S σ)).st.phase)
+              (adv_out-valid σ.phase)))
+        (λ ne. clash (ap (λ (o : Option S.Worker). is_none o) pr) ne)
+
+  do_inject-valid : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → σ.running ≡ none
+      → is_host_valid (do_inject S r w m σ).out ≡ true
+  unfolding do_inject idle is_host_valid is_none
+  do_inject-valid r w m σ pr =
+      cond_cases (λ (x : Result S (HostOutOf S)). is_host_valid x.out ≡ true)
+        (is_none σ.running)
+        (λ e. refl)
+        (λ ne. clash (ap (λ (o : Option S.Worker). is_none o) pr) ne)
+
+  do_drain-valid : (σ : State S)
+      → σ.running ≡ none
+      → is_host_valid (do_drain S σ).out ≡ true
+  unfolding do_drain idle is_host_valid is_none
+  do_drain-valid σ pr =
+      cond_cases (λ (x : Result S (HostOutOf S)). is_host_valid x.out ≡ true)
+        (is_none σ.running)
+        (λ e. refl)
+        (λ ne. clash (ap (λ (o : Option S.Worker). is_none o) pr) ne)
+
+  do_shutdown-valid : (σ : State S)
+      → σ.running ≡ none
+      → is_host_valid (do_shutdown S σ).out ≡ true
+  unfolding do_shutdown shut_result fresh idle is_none
+  do_shutdown-valid σ pr =
+      cond_cases (λ (x : Result S (HostOutOf S)). is_host_valid x.out ≡ true)
+        (is_none σ.running)
+        (λ e.
+          cond_cases (λ (x : Result S (HostOutOf S)). is_host_valid x.out ≡ true)
+            (is_stopped σ.phase)
+            (λ sp. shut_out-valid σ.phase sp)
+            (λ ns.
+              shut_out-valid (halt S host_shutdown (fresh S σ)).st.phase
+                (halt-stops host_shutdown (fresh S σ))))
+        (λ ne. clash (ap (λ (o : Option S.Worker). is_none o) pr) ne)
+
+  host-valid : (i : HostInput S) (σ : State S)
+      → σ.running ≡ none
+      → is_host_valid (host S i σ).out ≡ true
+  unfolding host
+  host-valid (advance_in dt) σ pr = do_advance-valid dt σ pr
+  host-valid (inject_in r w m e) σ pr = do_inject-valid r w m σ pr
+  host-valid drain_in σ pr = do_drain-valid σ pr
+  host-valid shutdown_in σ pr = do_shutdown-valid σ pr
+
+  -- ── What TickBegin leaves, by what it answers ─────────────────────────────
+
+  -- Started between steps in σ, TickBegin answers StartInit, StartStep or
+  -- NoStep. With StartInit the named worker is running and in init; with
+  -- StartStep it is running and in a step; with NoStep the state is σ.
+  unfoldable pub Begun : State S → State S → Out S → Type 0
+  Begun σ τ (start_init w g) =
+      (τ.running ≡ some w) × (sees is_init_stage (τ.worker w).life ≡ true)
+  Begun σ τ (start_step w st e) =
+      (τ.running ≡ some w) × (sees is_running_stage (τ.worker w).life ≡ true)
+  Begun σ τ no_step = τ ≡ σ
+  Begun σ τ (send_result r) = ⊥
+  Begun σ τ (emit_result r) = ⊥
+  Begun σ τ done = ⊥
+  Begun σ τ invalid = ⊥
+
+  begun-valid : (σ τ : State S) (o : Out S) → Begun σ τ o → is_valid o ≡ true
+  unfolding Begun is_valid
+  begun-valid σ τ (start_init w g) b = refl
+  begun-valid σ τ (start_step w st e) b = refl
+  begun-valid σ τ no_step b = refl
+  begun-valid σ τ (send_result r) b = absurd b
+  begun-valid σ τ (emit_result r) b = absurd b
+  begun-valid σ τ done b = absurd b
+  begun-valid σ τ invalid b = absurd b
+
+  -- the stage that TickBegin writes for the worker it takes
+  put-begun : (w : S.Worker) (σ : State S) (l : LifeOf S) (ob : Stage S.St → Bool)
+      → sees ob l ≡ true
+      → sees ob
+          ((record (put_life S w l σ) {
+              running = some w;
+              queue = remove S.dec_worker w σ.queue
+            }).worker w).life
+        ≡ true
+  unfolding put_life put_worker
+  put-begun w σ l ob h =
+      ap (λ (ws : WS S). sees ob ws.life)
+        (upd-same S.dec_worker σ.worker w (record (σ.worker w) { life = l }))
+      ∙ h
+
+  begin_slot-begun :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S) (x : S.Worker)
+      (n : Slot S.Code)
+      → Begun σ (begin_slot S w st mb sl σ x n).state (begin_slot S w st mb sl σ x n).out
+  unfolding begin_slot idle Begun sees is_running_stage
+  begin_slot-begun w st mb sl σ x empty = refl
+  begin_slot-begun w st mb sl σ x (pending s g r) =
+      (refl, put-begun w σ (live running mb (upd S.dec_worker sl x empty)) is_running_stage refl)
+
+  begin_ready-begun :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
+      (n : Next S.Worker S.Msg)
+      → Begun σ (begin_ready S w st mb sl σ n).state (begin_ready S w st mb sl σ n).out
+  unfolding begin_ready idle Begun sees is_running_stage
+  begin_ready-begun w st mb sl σ nothing = refl
+  begin_ready-begun w st mb sl σ (take_msg s m) =
+      (refl, put-begun w σ (live running (tail mb) sl) is_running_stage refl)
+  begin_ready-begun w st mb sl σ (take_slot x) = begin_slot-begun w st mb sl σ x (sl x)
+
+  begin_life-begun : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → Begun σ (begin_life S w σ l).state (begin_life S w σ l).out
+  unfolding begin_life idle Begun sees is_init_stage
+  begin_life-begun w σ no_gen = refl
+  begin_life-begun w σ (live created mb sl) =
+      (refl, put-begun w σ (live initializing mb sl) is_init_stage refl)
+  begin_life-begun w σ (live initializing mb sl) = refl
+  begin_life-begun w σ (live (ready st) mb sl) =
+      begin_ready-begun w st mb sl σ (next_event S mb (least_slot S (S.watches w) sl))
+  begin_life-begun w σ (live running mb sl) = refl
+
+  begin_pick-begun : (σ : State S) (o : Option S.Worker)
+      → Begun σ (begin_pick S σ o).state (begin_pick S σ o).out
+  unfolding begin_pick idle Begun
+  begin_pick-begun σ none = refl
+  begin_pick-begun σ (some w) = begin_life-begun w σ (σ.worker w).life
+
+  pub tick_begin-begun : (pick : Pick S) (σ : State S)
+      → σ.running ≡ none
+      → Begun σ (tick_begin S pick σ).state (tick_begin S pick σ).out
+  unfolding tick_begin idle Begun is_none
+  tick_begin-begun pick σ pr =
+      cond_cases (λ (x : Result S (Out S)). Begun σ x.state x.out) (is_none σ.running)
+        (λ e.
+          cond_holds (λ (x : Result S (Out S)). Begun σ x.state x.out) (is_stopped σ.phase)
+            refl
+            (begin_pick-begun σ (pick σ.queue)))
+        (λ ne. clash (ap (λ (o : Option S.Worker). is_none o) pr) ne)
+
+  -- ── The ends that TickEnd takes ───────────────────────────────────────────
+
+  init_result-is : (ia : InitAnswer S.St S.Code) → is_init_result (init_result ia) ≡ true
+  unfolding init_result is_init_result
+  init_result-is (answer_ok st) = refl
+  init_result-is (answer_err c) = refl
+
+  step_result-is : (sa : StepAnswer S.St S.Code) → is_step_result (step_result sa) ≡ true
+  unfolding step_result is_step_result
+  step_result-is (answer_next st) = refl
+  step_result-is answer_stop = refl
+  step_result-is (answer_fail c) = refl
+
+  -- In a step, the end of a step is taken, also while stopping.
+  allowed-running : (ph : Phase) (r : ResultOf S)
+      → is_stopped ph ≡ false
+      → is_step_result r ≡ true
+      → allowed S ph running r ≡ true
+  unfolding allowed fits fits_step is_stopped
+  allowed-running active r ns hr = hr
+  allowed-running (stopping sr) r ns hr = hr
+  allowed-running (stopped sr) r ns hr = clash refl ns
+
+  allowed_life-running : (ph : Phase) (l : LifeOf S) (r : ResultOf S)
+      → is_stopped ph ≡ false
+      → is_step_result r ≡ true
+      → sees is_running_stage l ≡ true
+      → allowed_life S ph l r ≡ true
+  unfolding allowed_life sees is_running_stage
+  allowed_life-running ph no_gen r ns hr h = never h
+  allowed_life-running ph (live created mb sl) r ns hr h = never h
+  allowed_life-running ph (live initializing mb sl) r ns hr h = never h
+  allowed_life-running ph (live (ready st) mb sl) r ns hr h = never h
+  allowed_life-running ph (live running mb sl) r ns hr h = allowed-running ph r ns hr
+
+  -- In init, the end of init is taken: the runtime is not stopping then.
+  allowed-init : (ph : Phase) (r : ResultOf S)
+      → is_stopped ph ≡ false
+      → (is_stopping ph ≡ true → false ≡ true)
+      → is_init_result r ≡ true
+      → allowed S ph initializing r ≡ true
+  unfolding allowed fits is_stopped is_stopping
+  allowed-init active r ns hs hr = hr
+  allowed-init (stopping sr) r ns hs hr = never (hs refl)
+  allowed-init (stopped sr) r ns hs hr = clash refl ns
+
+  allowed_life-init : (ph : Phase) (l : LifeOf S) (r : ResultOf S)
+      → is_stopped ph ≡ false
+      → (is_stopping ph ≡ true → sees is_running_stage l ≡ true)
+      → is_init_result r ≡ true
+      → sees is_init_stage l ≡ true
+      → allowed_life S ph l r ≡ true
+  unfolding allowed_life sees is_init_stage is_running_stage
+  allowed_life-init ph no_gen r ns hs hr h = never h
+  allowed_life-init ph (live created mb sl) r ns hs hr h = never h
+  allowed_life-init ph (live initializing mb sl) r ns hs hr h = allowed-init ph r ns hs hr
+  allowed_life-init ph (live (ready st) mb sl) r ns hs hr h = never h
+  allowed_life-init ph (live running mb sl) r ns hs hr h = never h
+
+  tick_end-valid : (r : ResultOf S) (σ : State S) (w : S.Worker)
+      → σ.running ≡ some w
+      → allowed_life S σ.phase (σ.worker w).life r ≡ true
+      → is_valid (tick_end S r σ).out ≡ true
+  unfolding tick_end tick_end_of tick_end_at idle is_valid
+  tick_end-valid r σ w pr al =
+      subst (λ (o : Option S.Worker). is_valid (tick_end_of S r σ o).out ≡ true) (sym pr)
+        (cond_cases (λ (x : Result S (Out S)). is_valid x.out ≡ true)
+          (allowed_life S σ.phase (σ.worker w).life r)
+          (λ e. refl)
+          (λ ne. clash al ne))
+
+  -- ── In a step ─────────────────────────────────────────────────────────────
+
+  -- `w` is running and in a step.
+  abbrev pub Mid : S.Worker → State S → Type 0
+  Mid w σ = (σ.running ≡ some w) × (sees is_running_stage (σ.worker w).life ≡ true)
+
+  mid-in_step : (w : S.Worker) (σ : State S) → Mid w σ → in_step_of S σ σ.running ≡ true
+  unfolding in_step_of
+  mid-in_step w σ h =
+      ap (λ (o : Option S.Worker). in_step_of S σ o) h.0 ∙ running-sees (σ.worker w).life ∙ h.1
+
+  -- An emit is answered, accepted or not, and the step goes on.
+  ctx_emit-mid : (w : S.Worker) (o : S.Out) (σ : State S)
+      → Mid w σ
+      → (is_valid (ctx_emit S o σ).out ≡ true) × Mid w (ctx_emit S o σ).state
+  unfolding ctx_emit idle is_valid
+  ctx_emit-mid w o σ h =
+      cond_cases (λ (x : Result S (Out S)). (is_valid x.out ≡ true) × Mid w x.state)
+        (in_step_of S σ σ.running)
+        (λ e.
+          cond_holds (λ (x : Result S (Out S)). (is_valid x.out ≡ true) × Mid w x.state)
+            (ltb (length σ.outbox) S.k_out)
+            (refl, h)
+            (refl, h))
+        (λ ne. clash (mid-in_step w σ h) ne)
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- A send is answered, and the step goes on.
+  ctx_send-mid : (w : S.Worker) (d : Dest S.Rid S.Worker) (m : S.Msg) (σ : State S)
+      → Mid S w σ
+      → (is_valid (ctx_send S d m σ).out ≡ true) × Mid S w (ctx_send S d m σ).state
+  unfolding ctx_send idle is_valid
+  ctx_send-mid w d m σ h =
+      cond_cases (λ (x : Result S (Out S)). (is_valid x.out ≡ true) × Mid S w x.state)
+        (in_step_of S σ σ.running)
+        (λ e.
+          ( refl,
+            ( (deliver-kept S wf d m σ).same_running ∙ h.0,
+              (deliver-kept S wf d m σ).same_stages is_running_stage w ∙ h.1 ) ))
+        (λ ne. clash (mid-in_step S w σ h) ne)
+
+  -- The calls of a step and its end are taken, and the end leaves the
+  -- runtime between steps.
+  body-taken :
+      (pick : Pick S) (w : S.Worker) (cs : List (Call S)) (r : ResultOf S) (a : Acc S)
+      → Inv S a.st
+      → Mid S w a.st
+      → is_step_result r ≡ true
+      → Taken S pick (body S cs r) a × Calm S (run S pick (body S cs r) a).st
+  unfolding body call_input Taken taken run apply step
+  body-taken pick w [] r a inv h hr =
+      let i = in-step S wf a.st w inv h.0 in
+      let al =
+        allowed_life-running S a.st.phase (a.st.worker w).life r i.not_stopped hr h.1 in
+      ((tick_end-valid S r a.st w h.0 al, tt), tick_end-rest S wf r a.st w i al)
+  body-taken pick w (call_send d m e ∷ cs) r a inv h hr =
+      let s = ctx_send-mid w d m a.st h in
+      let t =
+        body-taken pick w cs r (apply S pick (of_step (ctx_send_in d m e)) a)
+          (apply-inv S wf pick (of_step (ctx_send_in d m e)) a inv) s.1 hr in
+      ((s.0, t.0), t.1)
+  body-taken pick w (call_emit o ∷ cs) r a inv h hr =
+      let s = ctx_emit-mid S w o a.st h in
+      let t =
+        body-taken pick w cs r (apply S pick (of_step (ctx_emit_in o)) a)
+          (apply-inv S wf pick (of_step (ctx_emit_in o)) a inv) s.1 hr in
+      ((s.0, t.0), t.1)
+
+  -- What follows TickBegin is taken, and leaves the runtime between steps.
+  reply-taken : (pick : Pick S) (act : Actors S) (σ : State S) (a : Acc S) (o : Out S)
+      → Inv S a.st
+      → Begun S σ a.st o
+      → Calm S σ
+      → Taken S pick (reply S act o) a × Calm S (run S pick (reply S act o) a).st
+  unfolding reply Begun Taken taken run apply step
+  reply-taken pick act σ a (start_init w g) inv b cm =
+      let i = in-step S wf a.st w inv b.0 in
+      let al =
+        allowed_life-init S a.st.phase (a.st.worker w).life (init_result S (act.on_init w g))
+          i.not_stopped i.if_stopping (init_result-is S (act.on_init w g)) b.1 in
+      ( (tick_end-valid S (init_result S (act.on_init w g)) a.st w b.0 al, tt),
+        tick_end-rest S wf (init_result S (act.on_init w g)) a.st w i al )
+  reply-taken pick act σ a (start_step w st e) inv b cm =
+      body-taken pick w (act.on_step w st e).0 (step_result S (act.on_step w st e).1) a inv b
+        (step_result-is S (act.on_step w st e).1)
+  reply-taken pick act σ a no_step inv b cm = (tt, subst (λ (x : State S). Calm S x) (sym b) cm)
+  reply-taken pick act σ a (send_result r) inv b cm = absurd b
+  reply-taken pick act σ a (emit_result r) inv b cm = absurd b
+  reply-taken pick act σ a done inv b cm = absurd b
+  reply-taken pick act σ a invalid inv b cm = absurd b
+
+  -- ── Operations ────────────────────────────────────────────────────────────
+
+  -- Started between steps, an operation is a row of inputs that are all
+  -- taken, and it leaves the runtime between steps.
+  pub perform-taken : (pick : Pick S) (op : Op S) (a : Acc S)
+      → Calm S a.st
+      → Taken S pick (inputs S pick op a.st) a × Calm S (perform S pick op a).st
+  unfolding inputs perform Taken taken run apply step
+  perform-taken pick (op_tick act) a cm =
+      let b = tick_begin-begun S pick a.st cm.at_rest in
+      let t =
+        reply-taken pick act a.st (apply S pick (of_step tick_begin_in) a)
+          (tick_begin S pick a.st).out
+          (apply-inv S wf pick (of_step tick_begin_in) a (resting cm)) b cm in
+      ( ( begun-valid S a.st (tick_begin S pick a.st).state (tick_begin S pick a.st).out b,
+          t.0 ),
+        t.1 )
+  perform-taken pick (op_host i) a cm =
+      ((host-valid S i a.st cm.at_rest, tt), host-rest S wf i a.st cm)
+
+  pub play-taken : (pick : Pick S) (ops : List (Op S)) (a : Acc S)
+      → Calm S a.st
+      → Taken S pick (flatten S pick ops a) a × Calm S (play S pick ops a).st
+  unfolding flatten play perform Taken
+  play-taken pick [] a cm = (tt, cm)
+  play-taken pick (op ∷ ops) a cm =
+      let p = perform-taken pick op a cm in
+      let q = play-taken pick ops (perform S pick op a) p.1 in
+      ( taken-append S pick (inputs S pick op a.st) (flatten S pick ops (perform S pick op a)) a
+          p.0 q.0,
+        q.1 )
+
+  -- From the initial state, under any scheduler and whatever the actors do:
+  -- no input of a row of operations is answered Invalid, ...
+  pub reachable-taken : (pick : Pick S) (ops : List (Op S))
+      → Taken S pick (flatten S pick ops (fresh S (init S))) (fresh S (init S))
+  unfolding fresh
+  reachable-taken pick ops = (play-taken pick ops (fresh S (init S)) (init-calm S wf)).0
+
+  -- ... and after it the runtime is between steps.
+  pub reachable-rest : (pick : Pick S) (ops : List (Op S))
+      → Calm S (play S pick ops (fresh S (init S))).st
+  unfolding fresh
+  reachable-rest pick ops = (play-taken pick ops (fresh S (init S)) (init-calm S wf)).1

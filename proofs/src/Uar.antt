@@ -4,6 +4,7 @@ pub mod Cases
 pub mod Down
 pub mod Due
 pub mod Example
+pub mod Host
 pub mod Io
 pub mod Local
 pub mod Mailbox

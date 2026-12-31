@@ -63,7 +63,7 @@ unfolding sees is_live
 dead-sees ob no_gen h = refl
 dead-sees ob (live stg mb sl) h = clash refl h
 
-running-sees : {Worker Msg St Code : Type 0} (l : Life Worker Msg St Code)
+pub running-sees : {Worker Msg St Code : Type 0} (l : Life Worker Msg St Code)
     → is_running l ≡ sees is_running_stage l
 unfolding sees is_running
 running-sees no_gen = refl
@@ -667,6 +667,12 @@ mod _ (S : Spec) (wf : WellFormed S) where
   at-rest σ (resting cm) h = cm
   at-rest σ (stepping w i) h = clash h (ap (λ (o : Option S.Worker). is_none o) i.current)
 
+  -- running = some w: the state is in a step of w
+  pub in-step : (σ : State S) (w : S.Worker) → Inv S σ → σ.running ≡ some w → InStep S w σ
+  in-step σ w (resting cm) e = absurd (none-ne-some w (sym cm.at_rest ∙ e))
+  in-step σ w (stepping w' i) e =
+      subst (λ (k : S.Worker). InStep S k σ) (some-injective w' w (sym i.current ∙ e)) i
+
   -- The worker `w` goes into init or into a step.
   begun : (w : S.Worker) (σ : State S) (l : LifeOf S)
       → Calm S σ
@@ -903,6 +909,33 @@ mod _ (S : Spec) (wf : WellFormed S) where
       subst (λ (o : Option S.Worker). Inv S (tick_end_of S r σ o).state) (sym i.current)
         (tick_end_at-inv w r σ i)
 
+  -- A TickEnd that is taken leaves the runtime between steps.
+  tick_end_at-rest : (w : S.Worker) (r : ResultOf S) (σ : State S)
+      → InStep S w σ
+      → allowed_life S σ.phase (σ.worker w).life r ≡ true
+      → Calm S (tick_end_at S w r σ).state
+  unfolding tick_end_at idle
+  tick_end_at-rest w r σ i al =
+      cond_cases (λ (x : Result S (Out S)). Calm S x.state)
+        (allowed_life S σ.phase (σ.worker w).life r)
+        (λ al'.
+          end_phase-rest w r σ.phase
+            (record {
+              st = record σ { running = none };
+              log = [ step_ended w (σ.worker w).gen (outcome r) ]
+            })
+            refl refl i.others al')
+        (λ nal. clash al nal)
+
+  pub tick_end-rest : (r : ResultOf S) (σ : State S) (w : S.Worker)
+      → InStep S w σ
+      → allowed_life S σ.phase (σ.worker w).life r ≡ true
+      → Calm S (tick_end S r σ).state
+  unfolding tick_end tick_end_of
+  tick_end-rest r σ w i al =
+      subst (λ (o : Option S.Worker). Calm S (tick_end_of S r σ o).state) (sym i.current)
+        (tick_end_at-rest w r σ i al)
+
   -- ── Sections 5.4 to 5.7: the host's inputs ────────────────────────────────
 
   do_advance-inv : (dt : ℕ) (σ : State S) → Inv S σ → Inv S (do_advance S dt σ).state
@@ -967,6 +1000,49 @@ mod _ (S : Spec) (wf : WellFormed S) where
             (resting (halt-calm host_shutdown (fresh S σ) (at-rest σ h e).at_rest)))
         (λ e. h)
 
+  -- Between steps, an input of the host leaves the runtime between steps.
+  do_advance-rest : (dt : ℕ) (σ : State S) → Calm S σ → Calm S (do_advance S dt σ).state
+  unfolding do_advance adv_result fresh idle
+  do_advance-rest dt σ cm =
+      cond_holds (λ (x : Result S (HostOutOf S)). Calm S x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Calm S x.state) (is_stopped σ.phase)
+          cm
+          (cond_holds (λ (x : Result S (HostOutOf S)). Calm S x.state)
+            (ltb (S.time_max - σ.now) dt)
+            (halt-calm counter_exhausted (fresh S σ) cm.at_rest)
+            (calm-same σ _ refl refl refl refl refl cm)))
+        cm
+
+  do_inject-rest : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → Calm S σ
+      → Calm S (do_inject S r w m σ).state
+  unfolding do_inject idle
+  do_inject-rest r w m σ cm =
+      cond_holds (λ (x : Result S (HostOutOf S)). Calm S x.state) (is_none σ.running)
+        (injected r w m σ cm) cm
+
+  do_drain-rest : (σ : State S) → Calm S σ → Calm S (do_drain S σ).state
+  unfolding do_drain idle
+  do_drain-rest σ cm =
+      cond_holds (λ (x : Result S (HostOutOf S)). Calm S x.state) (is_none σ.running)
+        (calm-same σ _ refl refl refl refl refl cm) cm
+
+  do_shutdown-rest : (σ : State S) → Calm S σ → Calm S (do_shutdown S σ).state
+  unfolding do_shutdown shut_result fresh idle
+  do_shutdown-rest σ cm =
+      cond_holds (λ (x : Result S (HostOutOf S)). Calm S x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Calm S x.state) (is_stopped σ.phase)
+          cm
+          (halt-calm host_shutdown (fresh S σ) cm.at_rest))
+        cm
+
+  pub host-rest : (inp : HostInput S) (σ : State S) → Calm S σ → Calm S (host S inp σ).state
+  unfolding host
+  host-rest (advance_in dt) σ cm = do_advance-rest dt σ cm
+  host-rest (inject_in r w m e) σ cm = do_inject-rest r w m σ cm
+  host-rest drain_in σ cm = do_drain-rest σ cm
+  host-rest shutdown_in σ cm = do_shutdown-rest σ cm
+
   -- ── Every transition keeps the invariant ──────────────────────────────────
 
   step-inv : (pick : Pick S) (inp : StepInput S) (σ : State S)
@@ -997,7 +1073,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
   run-inv pick [] a h = h
   run-inv pick (inp ∷ ins) a h = run-inv pick ins (apply S pick inp a) (apply-inv pick inp a h)
 
-  init-calm : Calm S (init S)
+  pub init-calm : Calm S (init S)
   unfolding init sees busy_stage is_stopping is_stopped
   init-calm = record {
     at_rest = refl;
