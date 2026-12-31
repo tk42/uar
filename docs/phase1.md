@@ -6,7 +6,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52921385917](https://github.com/tk42/uar/actions/runs/52921385917) で、`proofs/` の 1573 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52922055673](https://github.com/tk42/uar/actions/runs/52922055673) で、`proofs/` の 1576 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -240,6 +240,8 @@ Pid の runtime 識別子は Runtime の存続期間を通じて同じなので�
 
 **証明。** 状態の `history(s)` と `tally s` は、状態の時刻での窓の中で一致する(`Paced`)。20種類の変更がこれを保つ(`held-moves`)。試行を記録する変更は、方針関数が Restart を返したときだけ起こり、そのとき窓の中の履歴は R(s) 個未満である(I-10 の `policy-restart`)。それより後の時刻 t で終わる窓は、方針関数の窓より多くを含まない(`within-recent`)。時刻は戻らないからである。t が試行の時刻より前なら、その試行は窓に入らない。
 
+**集計が空でないことの確認(`Uar/Example.antt` の `scenario-tally-is` と `scenario-tally-end`)。** 定理は「集計が R 個以下」と述べるので、集計が何も数えていなければ空虚に成り立つ。§1.2 のシナリオ(R = 1、W = 5)で評価した。最初の9入力の後、根の集計は `[0]` である(時刻 0 の再起動の試行)。実行の終わりでは、`RuntimeStopped` の後なので空である。
+
 このために変えたものが2つある。
 
 - `Uar/Moves.antt` の `judged` と `noted`。これまで、`Decided` を書く変更と、履歴に試行を記録する変更は別であった。その間の状態では、観測列には試行があり履歴には無いので、履歴と観測列を結ぶ性質は保てない。そこで、方針関数が Restart を返した場合の観測と記録を1つの変更(`noted`)にし、`judged` は Restart 以外の場合だけを扱うようにした。両方に「Runtime は停止していない」の前提を足した。後半の証明はこれを使う。既存の12個のモジュールの証明は、項目の形を合わせただけである。
@@ -380,7 +382,7 @@ BW-1 と違い、I-6 は使わない。数えるのは実際に始まった step
 ### 1.3 成功が空虚でないことの確認
 
 - **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`reachable-taken`(ホスト操作)、`reachable-moves`、`reachable-bounds`(I-1 と I-11)、`reachable-budget`(I-10)、`pid-never-again`(S-1)、`reachable-numbered`(I-2 と I-3 の順序)、`reachable-link`(S-2 と S-3)、`none-after-exit`(S-4)、`down-names-last`(S-6)、`start_worker-fresh`(S-7)、`decided-not-shutdown`(S-9)、`exited-renewed`(S-10)、`set-by-exit` と `emptied-by`(S-5)、`timed-run`、`window-budget`、`period-ends`、`stopped-final`(S-8)、`bw1`(BW-1)、`bw2`(BW-2)、`bw3`(BW-3)、`reachable-returned` と `drained-is-collected`(S-11)、`Queue` の補題2つ、`scenario-log-is`、`scenario-answers-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
-- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は70通り、定理を述べる定義と仮定、および証明の中の定義に対する変異は17通りで、すべて拒否された。
+- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は70通り、定理を述べる定義と仮定、および証明の中の定義に対する変異は18通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
   - 2段のツリーでの評価が見つけるもの: 部分木の再起動で、部分木の外のワーカーも始める(`opening-log-is`)、エスカレーションで、部分木の外のワーカーも終了させる(`opening-log-is`)、部分木を宣言順に終了させる(`rootfail-log-is`)、部分木を落とすときに履歴を残す(`opening-mid-history`)。
   - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-kept`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
@@ -401,7 +403,7 @@ BW-1 と違い、I-6 は使わない。数えるのは実際に始まった step
   - S-6 の証明が見つけるもの: StepBegan の Down に次の世代の番号を載せる(`down-recent`)。
   - S-10 の証明が見つけるもの: 再起動が世代番号を進めない(`rose-moves`)。定理を述べる定義に対するものが1つある: SupRestarted を SupExited として数える(`rose-moves`)。
   - S-5 のために `Uar/Moves.antt` に足した前提が見つけるもの: terminate が、終了したのとは別の世代番号で notify を呼ぶ(`terminate-at`)、escalate が Shutdown でない理由で notify を呼ぶ(`notify_all-at`)。定理の主張に対するものが2つある: slot が持つのは次の世代の終了であるとする(`pending-exited`)、Pending の slot が Empty に戻るのは引渡しだけであるとする(`pending-fate`)。
-  - S-8 の証明が見つけるもの: 再起動の試行を履歴に記録しない(`marked-mine`)、方針関数の窓を W より1短くする(`within-recent`)。定理を述べる定義と主張に対するものが4つある: 集計を稼働期間を跨いで持ち越す(`held-moves`)、窓の中の試行を R 個未満とする(`window-budget`)、稼働期間が終わるのは Runtime の停止だけであるとする(`lowered-up`)、`Exited` より後に `Decided` は無いとする(`closing-moves`)。
+  - S-8 の証明が見つけるもの: 再起動の試行を履歴に記録しない(`marked-mine`)、方針関数の窓を W より1短くする(`within-recent`)。定理を述べる定義と主張に対するものが5つある: 集計が試行を数えない(`scenario-tally-is`。下の評価が拒否する)、集計を稼働期間を跨いで持ち越す(`held-moves`)、窓の中の試行を R 個未満とする(`window-budget`)、稼働期間が終わるのは Runtime の停止だけであるとする(`lowered-up`)、`Exited` より後に `Decided` は無いとする(`closing-moves`)。
   - S-11 の証明が見つけるもの: Drain が空の列を答える(`do_drain-drawn`)、Drain がそれまでの `drained` を捨てる(`do_drain-drawn`)。定理を述べる定義に対するものが1つある: 答えの列を逆順に連結する(`play-drawn`)。
   - S-7 の証明が見つけるもの: 再起動したワーカーを Created 以外の stage にする(`start_worker-fresh`)。
   - S-9 の証明が見つけるもの: StopSelf の世代を Shutdown として terminate に渡す(`end_active-at`)。
