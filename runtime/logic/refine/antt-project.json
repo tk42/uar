@@ -1,0 +1,5 @@
+{
+  "name": "uar_refine",
+  "mounts": {"std": "../../../../antt/lib", "native": "../../../../antt/lib/native", "uar": "../model"},
+  "native-extensions": ["nat"]
+}

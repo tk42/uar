@@ -1,0 +1,8 @@
+load("//bazel:antt.bzl", "antt_library")
+
+# モデルと実装の間の層。src/ は vm.sh sync が、このリポジトリの refine/src から写す。
+antt_library(
+    name = "refine",
+    jobs = 2,
+    deps = ["//uar/runtime/logic/model"],
+)

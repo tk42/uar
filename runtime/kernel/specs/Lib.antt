@@ -1,0 +1,14 @@
+-- Actor Kernel の仕様。
+--
+-- 契約は、refine/ の手続き(`uar_refine.Kernel`)に対して述べる。その手続きが Phase 1 の
+-- モデルと一致することは refine/ で証明してある(docs/phase2.md)。ここでは、契約が引く
+-- 名前を取り込むだけで、新しい定義を書かない。
+pub from uar.Uar.Io use
+    SendResult, accepted, full, gone, not_running, send_stopped, wrong_runtime
+pub from uar.Uar.Types use
+    Phase, Reason, Stage, StopReason, active, counter_exhausted, created, failed, host_shutdown,
+    initializing, normal, ready, resource_exceeded, restart_limit, root_restart_limit, running,
+    shutdown, stopped, stopping
+pub from uar_refine.Kernel use
+    CDest, CLife, CSlot, CState, CSup, CWorker, Config, c_addr, c_dead, c_deliver, c_dest_rid,
+    c_dest_worker, c_empty, c_live, c_miss, c_none, c_pending, c_pid

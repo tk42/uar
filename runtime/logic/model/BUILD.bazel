@@ -1,0 +1,7 @@
+load("//bazel:antt.bzl", "antt_library")
+
+# Phase 1 のモデル。src/ は vm.sh sync が、このリポジトリの proofs/src から写す。
+antt_library(
+    name = "model",
+    jobs = 2,
+)

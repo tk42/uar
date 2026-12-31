@@ -1,0 +1,19 @@
+-- Actor Kernel の証明。
+--
+-- 既定のタクティクに、refine/ の手続きの定義の式(`Equations.antt`)を加える。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.uar_kernel.crate.proofs.Equations use
+    deliver-is, deliver_life-live, deliver_life-none, deliver_live-is, deliver_phase-active,
+    deliver_phase-stopped, deliver_phase-stopping, enqueue-is, gen_ok-addr, gen_ok-pid, get_or-at,
+    has-cons, has-false, has-nil, has-true, miss-addr, miss-pid, wake-created, wake-initializing, wake-ready, wake-running
+from native.List use get_or-eq_default
+pub mod Equations
+
+pub ruleset default_tactic = (
+    auto, deliver-is, deliver_phase-active, deliver_phase-stopping, deliver_phase-stopped,
+    deliver_life-none, deliver_life-live, deliver_live-is, miss-addr, miss-pid, gen_ok-addr,
+    gen_ok-pid, wake-created, wake-initializing, wake-ready, wake-running, enqueue-is, has-nil,
+    has-cons, get_or-at, get_or-eq_default, has-true, has-false
+  )
