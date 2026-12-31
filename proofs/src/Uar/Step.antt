@@ -11,22 +11,20 @@ from std.Logic use ite
 from std.Nat use suc, ℕ, ◌+◌, ◌-◌
 from std.Option use Option, none, some
 from uar.Uar.Io use
-    Dest, EmitResult, Event, HostInput, HostOut, Input, Internal, Kind, Node, Obs, Outcome,
-    SendResult, StepInput, StepResult, a_sup, a_worker, accepted, adv_ok, adv_stopped,
-    advance_in, ctx_emit_in, ctx_send_in, decided, dest_rid, dest_worker, done, down, drain_in,
-    drained_out, emit_accepted, emit_full, emit_result, exited, fail, fits, fits_step, full,
-    gone, host_invalid, init_err, init_ok, inject_in, injected, invalid, message, next,
-    no_step, not_running, of_down, of_host, of_init, of_msg, of_step, outcome, restarted,
-    runtime_stopped, send_result, send_stopped, shut_down, shutdown_in, start_init, start_step,
-    step_began, step_ended, stop_self, sup_exited, sup_restarted, tick_begin_in, tick_end_in,
-    to_addr, to_pid, wrong_runtime
+    Dest, HostInput, HostOut, Input, Internal, Node, Obs, SendResult, StepInput, StepResult,
+    a_sup, a_worker, accepted, adv_ok, adv_stopped, advance_in, ctx_emit_in, ctx_send_in, decided,
+    dest_rid, dest_worker, done, down, drain_in, drained_out, emit_accepted, emit_full,
+    emit_result, exited, fail, fits, fits_step, full, gone, host_invalid, init_err, init_ok,
+    inject_in, injected, invalid, message, next, no_step, not_running, of_down, of_host, of_init,
+    of_msg, of_step, outcome, restarted, runtime_stopped, send_result, send_stopped, shut_down,
+    shutdown_in, start_init, start_step, step_began, step_ended, stop_self, sup_exited,
+    sup_restarted, tick_begin_in, tick_end_in, to_addr, to_pid, wrong_runtime
 from uar.Uar.Queue use count, enqueue, remove
 from uar.Uar.Types use
-    Decision, Life, Mode, Phase, Reason, SState, Slot, Spec, Stage, State, StopReason, WState,
-    active, choose, classify, counter_exhausted, created, empty, eqb, failed, host_shutdown,
-    initializing, is_live, is_none, is_running, is_stopped, live, ltb, no_gen, normal, pending,
-    policy, pos, ready, recent, restart_limit, root_restart_limit, running, shutdown, stopped,
-    stopping
+    Decision, Life, Mode, Phase, Reason, Slot, Spec, Stage, State, StopReason, WState, active,
+    choose, classify, counter_exhausted, created, empty, eqb, failed, host_shutdown, initializing,
+    is_live, is_none, is_running, is_stopped, live, ltb, no_gen, normal, pending, policy, pos,
+    ready, recent, restart_limit, root_restart_limit, running, shutdown, stopped, stopping
 from uar.Uar.Update use upd
 
 -- The state and the observations so far.
