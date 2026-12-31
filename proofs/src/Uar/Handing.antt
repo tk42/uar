@@ -753,13 +753,18 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) (s : ℕ) where
         moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg (lg ++ [ sup_exited t ])
           (grow (σ.worker w).life (gap hi lo σ) lg (sup_exited t))
           h.1 );
-    judged = λ t c r σ lg cs h.
-      ( (link-moves S front).judged t c r σ lg cs h.0,
+    judged = λ t c r σ lg ns cs ne h.
+      ( (link-moves S front).judged t c r σ lg ns cs ne h.0,
         moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg
           (lg ++ [ decided t c (decision S t c r σ) ])
           (grow (σ.worker w).life (gap hi lo σ) lg (decided t c (decision S t c r σ)))
           h.1 );
-    noted = λ t c r σ lg e h. ((link-moves S front).noted t c r σ lg e h.0, h.1);
+    noted = λ t c r σ lg ns cs e h.
+      ( (link-moves S front).noted t c r σ lg ns cs e h.0,
+        moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg
+          (lg ++ [ decided t c (decision S t c r σ) ])
+          (grow (σ.worker w).life (gap hi lo σ) lg (decided t c (decision S t c r σ)))
+          h.1 );
     init_begun = λ x mb sl σ lg e ns pk pl bd h.
       ( (link-moves S front).init_begun x mb sl σ lg e ns pk pl tt h.0,
         point x (record (σ.worker x) { life = live initializing mb sl }) σ.worker hi lo lg

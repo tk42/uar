@@ -888,9 +888,12 @@ mod _ (S : Spec) where
       same σ _ (lg ++ [ sup_exited s ]) refl refl
         ((numbered-moves S pick).lowered s σ lg ns dd h.numbered)
         (said σ lg (sup_exited s) (λ u t k. k) h);
-    judged = λ s c r σ lg cs h. said σ lg (decided s c (decision S s c r σ)) (λ u t k. k) h;
-    noted = λ s c r σ lg e h.
-      same σ _ lg refl refl ((numbered-moves S pick).noted s c r σ lg e h.numbered) h;
+    judged = λ s c r σ lg ns cs ne h.
+      said σ lg (decided s c (decision S s c r σ)) (λ u t k. k) h;
+    noted = λ s c r σ lg ns cs e h.
+      same σ _ (lg ++ [ decided s c (decision S s c r σ) ]) refl refl
+        ((numbered-moves S pick).noted s c r σ lg ns cs e h.numbered)
+        (said σ lg (decided s c (decision S s c r σ)) (λ u t k. k) h);
     init_begun = λ w mb sl σ lg e ns pk pl bd h.
       relive w created mb sl (live initializing mb sl) σ _
         (lg ++ [ step_began w (σ.worker w).gen of_init ])
@@ -1136,9 +1139,11 @@ mod _ (S : Spec) where
     lowered = λ s σ lg ns dd h.
       past-same σ _ (lg ++ [ sup_exited s ]) refl
         (past-said σ lg (sup_exited s) (λ u g k. k) (λ u g k. k) h);
-    judged = λ s c r σ lg cs h.
+    judged = λ s c r σ lg ns cs ne h.
       past-said σ lg (decided s c (decision S s c r σ)) (λ u g k. k) (λ u g k. k) h;
-    noted = λ s c r σ lg e h. past-same σ _ lg refl h;
+    noted = λ s c r σ lg ns cs e h.
+      past-same σ _ (lg ++ [ decided s c (decision S s c r σ) ]) refl
+        (past-said σ lg (decided s c (decision S s c r σ)) (λ u g k. k) (λ u g k. k) h);
     init_begun = λ w mb sl σ lg e ns pk pl bd h.
       past-relive w created mb sl (live initializing mb sl) σ _
         (lg ++ [ step_began w (σ.worker w).gen of_init ])

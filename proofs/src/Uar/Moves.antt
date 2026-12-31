@@ -43,10 +43,10 @@ from uar.Uar.Step use
 from uar.Uar.Subtree use kill_subtree-dead, notify-mild, told, told-dead
 from uar.Uar.Tree use WellFormed, has, has-cases, has-here, has-nil, has-there
 from uar.Uar.Types use
-    Phase, Reason, Slot, Spec, Stage, State, StopReason, active, counter_exhausted, created, empty,
-    eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped, live, ltb,
-    no_gen, normal, pending, pos, ready, recent, resource_exceeded, restart, restart_limit,
-    root_restart_limit, running, shutdown, stopped, stopping
+    Decision, Phase, Reason, Slot, Spec, Stage, State, StopReason, active, counter_exhausted,
+    created, empty, eqb, escalate, failed, host_shutdown, init, initializing, is_live, is_none,
+    is_stopped, live, ltb, no_gen, normal, pending, pos, ready, recent, resource_exceeded, restart,
+    restart_limit, root_restart_limit, running, shutdown, stop, stopped, stopping
 from uar.Uar.Update use upd, upd-same, upd_cases
 
 -- The reason is Shutdown.
@@ -56,6 +56,22 @@ is_shutdown (failed c) = false
 is_shutdown shutdown = true
 is_shutdown restart_limit = false
 is_shutdown resource_exceeded = false
+
+-- The decision is not Restart.
+unfoldable Other : Decision → Type 0
+Other stop = Unit {0}
+Other restart = ⊥
+Other escalate = Unit {0}
+
+stop-other : {d : Decision} → d ≡ stop → d ≡ restart → ⊥
+unfolding Other
+stop-other e q =
+    subst (λ (c : Decision). Other c) q (subst (λ (c : Decision). Other c) (sym e) tt)
+
+escalate-other : {d : Decision} → d ≡ escalate → d ≡ restart → ⊥
+unfolding Other
+escalate-other e q =
+    subst (λ (c : Decision). Other c) q (subst (λ (c : Decision). Other c) (sym e) tt)
 
 -- `o` is among the observations.
 unfoldable pub Among : {A : Type 0} → A → List A → Type 0
@@ -204,13 +220,19 @@ pub record MovesAt (S : Spec) (pick : Pick S) (B : State S → Type 0) (P : Stat
       → ((x : S.Worker) → below S s x ≡ true → is_live (σ.worker x).life ≡ false)
       → P σ lg
       → P (lower S s σ) (lg ++ [ sup_exited s ])
-  -- decide: the policy is asked
+  -- decide: the policy is asked, and does not say restart. The runtime has
+  -- not stopped.
   pub judged : (s : S.Sup) (c : NodeOf S) (r : Reason S.Code) (σ : State S) (lg : List (Ob S))
+      → is_stopped σ.phase ≡ false
       → Cause S c r σ
+      → (decision S s c r σ ≡ restart → ⊥)
       → P σ lg
       → P σ (lg ++ [ decided s c (decision S s c r σ) ])
-  -- decide: the policy said restart, and the attempt is recorded
+  -- decide: the policy is asked, and says restart. The attempt is observed
+  -- and recorded, in one change.
   pub noted : (s : S.Sup) (c : NodeOf S) (r : Reason S.Code) (σ : State S) (lg : List (Ob S))
+      → is_stopped σ.phase ≡ false
+      → Cause S c r σ
       → decision S s c r σ ≡ restart
       → P σ lg
       → P (record σ {
@@ -218,7 +240,7 @@ pub record MovesAt (S : Spec) (pick : Pick S) (B : State S → Type 0) (P : Stat
                   history = recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
                 })
             })
-          lg
+          (lg ++ [ decided s c (decision S s c r σ) ])
   -- TickBegin: init begins for the worker that the scheduler took
   pub init_begun : (w : S.Worker) (mb : Mailbox S) (sl : Slots S) (σ : State S) (lg : List (Ob S))
       → is_none σ.running ≡ true
@@ -724,18 +746,14 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
           })
         a
 
-  do_restart-at :
-      (s : S.Sup) (nd : NodeOf S) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
-      → decision S s nd r a.st ≡ restart
+  -- the child is started, after the attempt has been recorded
+  do_restart-at : (s : S.Sup) (nd : NodeOf S) (pre : List (Ob S)) (a : Acc S)
       → Idle S wf nd a.st
-      → At pre a
+      → At pre (noting s a)
       → At pre (do_restart S s nd a)
   unfolding do_restart start_node on_state Idle
-  do_restart-at s (a_worker w) r pre a e idle h =
-      start_worker-at w pre (noting s a) (λ ns. idle)
-        (mv.noted s (a_worker w) r a.st (pre ++ a.log) e h)
-  do_restart-at s (a_sup t) r pre a e idle h =
-      start_subtree-at t pre (noting s a) idle (mv.noted s (a_sup t) r a.st (pre ++ a.log) e h)
+  do_restart-at s (a_worker w) pre a idle h = start_worker-at w pre (noting s a) (λ ns. idle) h
+  do_restart-at s (a_sup t) pre a idle h = start_subtree-at t pre (noting s a) idle h
 
   -- Every worker of the list has no generation, and its exit is among the
   -- observations; notify keeps both.
@@ -800,13 +818,27 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
   asked s c r b = say S (decided s c (decision S s c r b.st)) b
 
   asked-at : (s : S.Sup) (c : NodeOf S) (r : Reason S.Code) (pre : List (Ob S)) (b : Acc S)
+      → is_stopped b.st.phase ≡ false
       → Cause S c r b.st
+      → (decision S s c r b.st ≡ restart → ⊥)
       → At pre b
       → At pre (asked s c r b)
   unfolding say
-  asked-at s c r pre b cs h =
+  asked-at s c r pre b ns cs ne h =
       shift pre b.st b.log (decided s c (decision S s c r b.st))
-        (mv.judged s c r b.st (pre ++ b.log) cs h)
+        (mv.judged s c r b.st (pre ++ b.log) ns cs ne h)
+
+  -- the policy says restart: the attempt is observed and recorded
+  noted-at : (s : S.Sup) (c : NodeOf S) (r : Reason S.Code) (pre : List (Ob S)) (b : Acc S)
+      → is_stopped b.st.phase ≡ false
+      → Cause S c r b.st
+      → decision S s c r b.st ≡ restart
+      → At pre b
+      → At pre (noting s (asked s c r b))
+  unfolding say on_state
+  noted-at s c r pre b ns cs e h =
+      shift pre (noting s (asked s c r b)).st b.log (decided s c (decision S s c r b.st))
+        (mv.noted s c r b.st (pre ++ b.log) ns cs e h)
 
   climb-at : (s : S.Sup) (ps : List S.Sup) (pre : List (Ob S)) (a : Acc S)
       → At pre a
@@ -817,35 +849,40 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
         (λ b ns hb. halt-at root_restart_limit pre b hb)
         (kill_subtree S s a) (kill_subtree-at s pre a h)
   climb-at s (p ∷ ps) pre a h =
-      cond_holds (λ (y : Acc S). At pre y) (is_stopped (kill_subtree S s a).st.phase)
-        (kill_subtree-at s pre a h)
-        (choose_cases (λ (y : Acc S). At pre y)
-          (decision S p (a_sup s) restart_limit (kill_subtree S s a).st)
-          (λ e.
-            asked-at p (a_sup s) restart_limit pre (kill_subtree S s a) refl
-              (kill_subtree-at s pre a h))
-          (λ e.
-            do_restart-at p (a_sup s) restart_limit pre
-              (asked p (a_sup s) restart_limit (kill_subtree S s a)) e
-              (λ y hb. kill_subtree-dead S wf s a y hb)
-              (asked-at p (a_sup s) restart_limit pre (kill_subtree S s a) refl
-                (kill_subtree-at s pre a h)))
-          (λ e.
-            climb-at p ps pre (asked p (a_sup s) restart_limit (kill_subtree S s a))
-              (asked-at p (a_sup s) restart_limit pre (kill_subtree S s a) refl
-                (kill_subtree-at s pre a h))))
+      cond_cases (λ (y : Acc S). At pre y) (is_stopped (kill_subtree S s a).st.phase)
+        (λ sp. kill_subtree-at s pre a h)
+        (λ ns.
+          choose_cases (λ (y : Acc S). At pre y)
+            (decision S p (a_sup s) restart_limit (kill_subtree S s a).st)
+            (λ e.
+              asked-at p (a_sup s) restart_limit pre (kill_subtree S s a) ns refl (stop-other e)
+                (kill_subtree-at s pre a h))
+            (λ e.
+              do_restart-at p (a_sup s) pre
+                (asked p (a_sup s) restart_limit (kill_subtree S s a))
+                (λ y hb. kill_subtree-dead S wf s a y hb)
+                (noted-at p (a_sup s) restart_limit pre (kill_subtree S s a) ns refl e
+                  (kill_subtree-at s pre a h)))
+            (λ e.
+              climb-at p ps pre (asked p (a_sup s) restart_limit (kill_subtree S s a))
+                (asked-at p (a_sup s) restart_limit pre (kill_subtree S s a) ns refl
+                  (escalate-other e)
+                  (kill_subtree-at s pre a h))))
 
   decide-at : (s : S.Sup) (nd : NodeOf S) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
+      → is_stopped a.st.phase ≡ false
       → Idle S wf nd a.st
       → Cause S nd r a.st
       → At pre a
       → At pre (decide S s nd r a)
   unfolding decide say
-  decide-at s nd r pre a idle cs h =
+  decide-at s nd r pre a ns idle cs h =
       choose_cases (λ (y : Acc S). At pre y) (decision S s nd r a.st)
-        (λ e. asked-at s nd r pre a cs h)
-        (λ e. do_restart-at s nd r pre (asked s nd r a) e idle (asked-at s nd r pre a cs h))
-        (λ e. climb-at s (S.ancestors s) pre (asked s nd r a) (asked-at s nd r pre a cs h))
+        (λ e. asked-at s nd r pre a ns cs (stop-other e) h)
+        (λ e. do_restart-at s nd pre (asked s nd r a) idle (noted-at s nd r pre a ns cs e h))
+        (λ e.
+          climb-at s (S.ancestors s) pre (asked s nd r a)
+            (asked-at s nd r pre a ns cs (escalate-other e) h))
 
   -- endGeneration records the reason.
   end_generation-last : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
@@ -873,6 +910,7 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
         (λ ns.
           decide-at (S.parent w) (a_worker w) r pre
             (notify S w (a.st.worker w).gen r (end_generation S w r a))
+            ns
             ((notify-mild S wf w (a.st.worker w).gen r (end_generation S w r a)).still w
               (end_generation-dead S wf w r a w (λ ne. absurd (ne refl))))
             ( ((notify-mild S wf w (a.st.worker w).gen r (end_generation S w r a)).gone w

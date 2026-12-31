@@ -223,11 +223,14 @@ mod _ (S : Spec) (old : S.Worker → ℕ) where
           ⊎_elim (λ a. (h v).1 z a hb l)
             (λ e. clash l (dd v (subst (λ (c : S.Sup). below S c v ≡ true) (sym e) hb)))
             (fell-snoc S lg (sup_exited t) z f)) );
-    judged = λ t c r σ lg cs h v.
+    judged = λ t c r σ lg ns cs ne h v.
       aside v (σ.worker v) lg (lg ++ [ decided t c (decision S t c r σ) ])
         (quiet lg (decided t c (decision S t c r σ)) (λ z b. b))
         (h v);
-    noted = λ t c r σ lg e h. h;
+    noted = λ t c r σ lg ns cs e h v.
+      aside v (σ.worker v) lg (lg ++ [ decided t c (decision S t c r σ) ])
+        (quiet lg (decided t c (decision S t c r σ)) (λ z b. b))
+        (h v);
     init_begun = λ x mb sl σ lg e ns pk pl bd h.
       wrote x (record (σ.worker x) { life = live initializing mb sl }) σ.worker lg
         (lg ++ [ step_began x (σ.worker x).gen of_init ])

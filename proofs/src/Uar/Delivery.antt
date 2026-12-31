@@ -459,8 +459,8 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
     raised = λ t σ lg h. h;
     sup_started = λ t σ lg ns h. h;
     lowered = λ t σ lg ns dd h. h;
-    judged = λ t c r σ lg cs h. h;
-    noted = λ t c r σ lg e h. h;
+    judged = λ t c r σ lg ns cs ne h. h;
+    noted = λ t c r σ lg ns cs e h. h;
     init_begun = λ x mb sl σ lg e ns pk pl bd h.
       begun hi x (live initializing mb sl) σ e pk refl bd h;
     msg_begun = λ x st mb sl t m σ lg e ns pk pl pe bd h.
