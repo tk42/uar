@@ -124,6 +124,7 @@ jobs:
             uar.Uar.Exits.down-names-last \
             uar.Uar.Waiting.bw1 \
             uar.Uar.Handing.bw2 \
+            uar.Uar.Delivery.bw3 \
             uar.Uar.Restarts.decided-not-shutdown \
             uar.Uar.Restarts.start_worker-fresh \
             uar.Uar.Example.scenario-answers-is \

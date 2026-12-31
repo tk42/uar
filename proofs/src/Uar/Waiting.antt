@@ -53,13 +53,13 @@ mod _ (S : Spec) where
   -- ── The head of the queue ─────────────────────────────────────────────────
 
   -- With nothing before it, `w` is the head.
-  within-head : (w : S.Worker) (q : List S.Worker) → Within zero w q → front q ≡ some w
+  pub within-head : (w : S.Worker) (q : List S.Worker) → Within zero w q → front q ≡ some w
   unfolding Within front
   within-head w [] h = absurd h
   within-head w (y ∷ q) h = ap (λ (c : S.Worker). some c) h
 
   -- A queue where `w` stands has a head.
-  within-front : (n : ℕ) (w : S.Worker) (q : List S.Worker)
+  pub within-front : (n : ℕ) (w : S.Worker) (q : List S.Worker)
       → Within n w q
       → (x : S.Worker) × (front q ≡ some x)
   unfolding Within front
@@ -142,7 +142,7 @@ mod _ (S : Spec) where
   begun-busy σ τ invalid b e = absurd b
 
   -- Between steps, a runtime with a worker in its queue has not stopped (I-7).
-  awake : (σ : State S) (x : S.Worker)
+  pub awake : (σ : State S) (x : S.Worker)
       → Calm S σ
       → front σ.queue ≡ some x
       → is_stopped σ.phase ≡ false
@@ -372,7 +372,7 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
   }
 
   -- Where (A2) holds, what is known of `w` is its place.
-  hold : (σ : State S) (n : ℕ) → Alive σ → Within n w σ.queue → Hold (σ.worker w) n σ.queue
+  pub hold : (σ : State S) (n : ℕ) → Alive σ → Within n w σ.queue → Hold (σ.worker w) n σ.queue
   hold σ n al h =
       ( subst (λ (c : ℕ). ltb c (suc (σ.worker w).gen) ≡ true) al.0
           (ltb-self (σ.worker w).gen),
@@ -424,7 +424,7 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) where
           (flat (is_none a.st.running) (a.st.worker w) n a.st.queue h))
 
   -- advance, inject, drain and shutdown
-  host-wait : (i : HostInput S) (a : Acc S) (n : ℕ)
+  pub host-wait : (i : HostInput S) (a : Acc S) (n : ℕ)
       → Hold S w g (a.st.worker w) n a.st.queue
       → Hold S w g ((perform S front (op_host i) a).st.worker w) n
           (perform S front (op_host i) a).st.queue
@@ -433,7 +433,7 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) where
 
   -- A tick that takes another worker than `w`: TickBegin begins a step of the
   -- head of the queue, and the rest of the tick has no TickBegin.
-  tick-wait : (act : Actors S) (a : Acc S) (n : ℕ) (x : S.Worker)
+  pub tick-wait : (act : Actors S) (a : Acc S) (n : ℕ) (x : S.Worker)
       → Calm S a.st
       → Queued S a.st
       → front a.st.queue ≡ some x
@@ -461,7 +461,7 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) where
               (sym cm.at_rest) h)))
 
   -- An operation keeps I-6 between steps.
-  perform-queued : (op : Op S) (a : Acc S)
+  pub perform-queued : (op : Op S) (a : Acc S)
       → Calm S a.st
       → Queued S a.st
       → Queued S (perform S front op a).st
