@@ -4,7 +4,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from native.Bool use eqb
 from native.Bridge use from_ℕ
 from native.List use get_or, length, length-set
-from std.List use List, [], ◌++◌
+from std.List use List, [], ◌++◌, ◌∷◌
 use std.Nat as M
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Io use restarted
