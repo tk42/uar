@@ -32,7 +32,7 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 
 ## 2. 証明したこと
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [RUNID](https://github.com/tk42/uar/actions/runs/RUNID) で、`refine/` の 110 宣言がすべて受理された。同じ実行で `proofs/` の 1576 宣言も受理されている。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52939879472](https://github.com/tk42/uar/actions/runs/52939879472) で、`refine/` の 110 宣言がすべて受理された。同じ実行で `proofs/` の 1576 宣言も受理されている。
 
 | モジュール | 内容 | 宣言 |
 | --- | --- | --- |
@@ -88,7 +88,7 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
   - endGeneration と halt(7通り): 終了したワーカーをキューに残す、終了の観測イベントに次の世代を書く、生存していないワーカーを終了させる、ワーカーを宣言の順に終了させる、Supervisor を稼働中のままにする、キューを空にしない、停止の観測イベントを出さない。
   - その他(2通り): `unary` が1つ数え落とす、例の2つのワーカーを同じ位置に置く。
 
-**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`first-sim`、`sample-agrees` を遅いカーネルで再検査した。4つとも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` の値は、上の実行の出力にある。
+**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`first-sim`、`sample-agrees` を遅いカーネルで再検査した。4つとも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。
 
 ## 3. まだ確かめていないこと
 
