@@ -7,7 +7,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from native.List use get_or, length
 from native.Nat use suc-ne-zero
-from std.Bool use false, true
+from std.Bool use true
 from std.List use [], reverse, ◌∷◌
 from std.Option use none
 from std.Path use refl, sym, ◌≡◌
@@ -19,7 +19,7 @@ from uar_refine.Deliver use Agree, deliver-sim
 from uar_refine.Kernel use
     c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
     c_end_down, c_end_generation, c_end_if_live, c_exited, c_gen_ok, c_halt, c_is_live, c_live,
-    c_remove, c_runtime_stopped, c_sdead, c_stop, c_wake, countdown
+    c_runtime_stopped, c_sdead, c_stop, c_wake, countdown
 from uar_refine.Numbers use unary
 from uar_refine.Sim use
     Frame, KS, LSim, Sim, WSim, dest_down, mb_up, opt_ix, places, times_up
