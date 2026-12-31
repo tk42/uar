@@ -320,6 +320,9 @@ cond-no : (b : Bool) → b ≡ false → (x y : M.ℕ) → cond b x y ≡ y
 cond-no true e x y = absurd (true≢false e)
 cond-no false e x y = refl
 
+pub le-down : (i k : ℕ) → suc k ≤ i → k ≤ i
+le-down i k h = omega
+
 pub zero-below : (i k : ℕ) → k ≤ i → ncount i (upto k) ≡ M.zero
 unfolding upto ncount
 zero-below i zero h = refl
@@ -328,9 +331,6 @@ zero-below i (suc k) h =
     ∙ cond-no (eqb i k) ((eqb-eq-false_iff i k).1 (λ e. omega))
         (M.suc (ncount i (upto k))) (ncount i (upto k))
     ∙ zero-below i k (le-down i k h)
-
-pub le-down : (i k : ℕ) → suc k ≤ i → k ≤ i
-le-down i k h = omega
 
 pub le-of-eq : (i k : ℕ) → i ≡ k → k ≤ i
 le-of-eq i k e = omega
@@ -464,12 +464,12 @@ mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) (ok : d_valid d ≡ 
 
 -- the first state of the kernel: every worker created, in the queue in the
 -- order of the declaration; every supervisor up
+abbrev pub c_new_sup : CSup
+c_new_sup = record { up = true; history = [] }
+
 mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) where
   abbrev pub c_new_worker : CWorker Msg St Code
   c_new_worker = record { gen = zero; life = c_live created [] (c_empties d.count) }
-
-  abbrev pub c_new_sup : CSup
-  c_new_sup = record { up = true; history = [] }
 
   abbrev pub c_init : CState Msg Out St Code
   c_init = record {
@@ -494,7 +494,7 @@ mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) (ok : d_valid d ≡ 
          (λ y. ap (λ (t : CSlot Code). slot_up (spec_of d) t) (sym (empties-at d.count y.val)),
           length-empties d.count))))
 
-  new-ssim : (t : Fin d.nsups) → SSim (c_new_sup) ((init (spec_of d)).sup t)
+  new-ssim : (t : Fin d.nsups) → SSim c_new_sup ((init (spec_of d)).sup t)
   unfolding init times_up
   new-ssim t = (refl, refl)
 
@@ -514,10 +514,10 @@ mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) (ok : d_valid d ≡ 
     size = length-copies d.count (c_new_worker d);
     sup = λ t.
         subst (λ (cs : CSup). SSim cs ((init (spec_of d)).sup t))
-          (sym (copies-at d.nsups t.val (c_new_sup) c_sdead (is_lt t)))
+          (sym (copies-at d.nsups t.val c_new_sup c_sdead (is_lt t)))
           (new-ssim t);
     sup_inside = λ t.
-        subst (λ (m : ℕ). t.val < m) (sym (length-copies d.nsups (c_new_sup))) (is_lt t);
+        subst (λ (m : ℕ). t.val < m) (sym (length-copies d.nsups c_new_sup)) (is_lt t);
     queue = fins-places d.count;
     running = refl;
     outbox = refl
