@@ -8,7 +8,7 @@
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], length, reverse, tail, ◌++◌, ◌∷◌
 from std.Logic use dite
-from std.Nat use suc, suc-ne-zero, zero, ℕ, ◌+◌, ◌-◌
+from std.Nat use suc, suc-ne-zero, zero, ℕ, ◌-◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Cases use choose_holds, clash, cond_cases, cond_holds, ite_holds, never

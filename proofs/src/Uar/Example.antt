@@ -4,7 +4,7 @@ from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Nat use ℕ
 from std.Option use Option, some
-from std.Path use refl, subst, sym, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
 from uar.Uar.Io use
     Input, Obs, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided, down, drain_in,
     ended_fail, ended_init_err, ended_init_ok, ended_next, exited, fail, init_err, init_ok,
@@ -17,8 +17,8 @@ from uar.Uar.Running use Halted, Inv, reachable-inv, stopped-halted
 from uar.Uar.Step use Acc, fresh, run, step
 from uar.Uar.Tree use WellFormed
 from uar.Uar.Types use
-    Phase, Spec, escalate, failed, front, init, permanent, pos, restart, root_restart_limit,
-    shutdown, stopped
+    Phase, Spec, escalate, failed, front, init, is_stopped, permanent, pos, restart,
+    root_restart_limit, shutdown, stopped
 
 pub data W : Type 0 where
   wa wb : W
@@ -197,6 +197,13 @@ scenario-outbox-is = refl
 scenario-inv : Inv spec scenario-end.st
 unfolding scenario-end
 scenario-inv = reachable-inv spec spec-wf front scenario
+
+-- The run ends stopped. So no worker is live, no supervisor is up, and the
+-- queue is empty: this is I-7, and the state is not looked at.
+scenario-halted : Halted spec scenario-end.st
+unfolding is_stopped
+scenario-halted =
+    (stopped-halted spec spec-wf scenario-end.st scenario-inv (ap is_stopped scenario-phase-is)).1
 
 -- ── A second run: two exits of one target, one Down ─────────────────────────
 -- The scheduler is a parameter of the transition function. This one takes `wb`
