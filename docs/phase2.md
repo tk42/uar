@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)について、その層とモデルの一致を証明した。Rattle の側では deliver、endGeneration、halt と、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1、§2.2)。
+**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)について、その層とモデルの一致を証明した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.3)。
 
 ## 1. 決めたこと
 
@@ -22,7 +22,7 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 | --- | --- | --- | --- | --- |
 | モデル | `proofs/` | 単項 | 抽象的な型 `S.Worker` の値。状態は関数 `S.Worker → …` | GitHub Actions |
 | ネイティブな数の上の Kernel | `refine/` | ネイティブ | 列の中の位置。状態は列 | GitHub Actions |
-| 実装 | Rattle(`runtime/kernel`。deliver だけ) | `u64`、`usize` | `Vec` の添字 | VM |
+| 実装 | Rattle(`runtime/kernel`) | `u64`、`usize` | `Vec` の添字 | VM |
 
 - Kernel の関数は、モデルの手続きを、同じ場合分けのまま書き直したものである。名前はモデルの名前に `c_` を付けた。
 - Rattle の契約は、この層の関数に対して述べる。この層は Rattle の契約が見る型(ネイティブな数、列、`Option`、`Bool`)だけで書いてある。deliver では、層の定義の式を補題にしてタクティクの規則に加えると、契約の証明は既定のタクティクが解いた(§2.1)。
@@ -239,15 +239,73 @@ tick の入力の証明は、deliver、endGeneration、halt、terminate の定�
 
 **ビルドの時間**(2 vCPU)。`refine/` を変えた後(#37 に rebase した後)のビルドは 40.7 秒、クレートだけを変えた後は約18秒だった。
 
+### 2.3 Rattle の側: notify、startWorker、startSubtree、decide、escalate、terminate
+
+`runtime/kernel/src/lib.rt` に、Core Semantics §4.4〜§4.7 の手続きの残りを足した。VM でビルドし、契約の証明まで通った。`refine/` と `proofs/` は変えていない。
+
+**型。** ツリーの形(`Shape`。watch の表、世代の上限、親、祖先、ワーカーと Supervisor の再起動の方針、再起動の回数の上限と時間の窓、`refine/` の `Shape`)、再起動の方針(`Mode`)、終わり方の分類(`Class`)、判断(`Decision`)、ワーカーか Supervisor か(`Node`、`CNode`)を足した。`Mode`、`Class`、`Decision` はモデルの型(`uar.Uar.Types`)に見える。`Obs` には、いまの手続きが出す4つ(判断、Supervisor の終了、ワーカーの再起動、Supervisor の再起動)を足し、6つになった。tick が出す観測イベントは、まだ無い。
+
+**契約。** どれも「Rattle の結果が `refine/` の手続きの値と等しい」という形である。
+
+    impl Acc {
+        pub fn notify(&mut self, cfg: &Config, sh: &Shape, x: usize, g: u64, r: Reason)
+            requires { self.old.st.seq ≤ cfg.now.seq_max }
+            ensures { self.new ≡ specs.c_notify cfg.now sh.now x g r self.old }
+        pub fn start_worker(&mut self, sh: &Shape, x: usize)
+            requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+            ensures { self.new ≡ specs.c_start_worker sh.now x self.old }
+        pub fn start_subtree(&mut self, sh: &Shape, s: usize)
+            requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+            ensures { self.new ≡ specs.c_start_subtree sh.now s self.old }
+        pub fn escalate(&mut self, cfg: &Config, sh: &Shape, s: usize)
+            requires seq { self.old.st.seq ≤ cfg.now.seq_max }
+            requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+            ensures { self.new ≡ specs.c_climb cfg.now sh.now s (specs.get_or sh.now.ancestors s []) self.old }
+        pub fn decide(&mut self, cfg: &Config, sh: &Shape, s: usize, c: Node, r: Reason)
+            requires seq { … }  requires bounded { … }
+            ensures { self.new ≡ specs.c_decide cfg.now sh.now s c r self.old }
+        pub fn terminate(&mut self, cfg: &Config, sh: &Shape, w: usize, r: Reason)
+            requires seq { … }  requires bounded { … }
+            ensures { self.new ≡ specs.c_terminate cfg.now sh.now w r self.old }
+    }
+
+escalate の契約が `c_climb` を使うのは、`refine/` が escalate(s) を「`s` の祖先の列を `c_climb` で上る」と書いていて、`c_escalate` という名前の関数を持たないからである。`c_decide` も同じ式で escalate を呼ぶ。内部の関数(`notify_slot`、`notify_one`、`notify_up`、`empties`、`covers`、`below`、`raise`、`start_below`、`classify`、`wants`、`recent`、`policy`、`node_mode`、`decision`、`start_node`、`do_restart`、`lower`、`live_below`、`end_list`、`notify_all`、`kill_with`、`kill_subtree`、`climb` など)も、それぞれ `refine/` の対応する手続きに対する契約を持つ。
+
+**`requires`。** 2種類で、どちらもモデルの不変条件 I-1 から出る(`proofs/src/Uar/Bounds.antt`)。
+
+- 通し番号が上限を越えていない(`seq ≤ seq_max`、`seq_le`)。deliver、inject と同じもので、notify が新しい項目に番号を付けるときに要る。notify と、notify を呼ぶ手続き(`kill_with`、`kill_subtree`、`climb`、escalate、decide、terminate)が持つ。notify の後も上限を越えないことを `ensures` に書き、続けて呼ぶ手続きがそれを使う。terminate からこの `requires` を外すと、notify を呼ぶところのゴールが残って拒否される。
+- どのワーカーの世代も上限 `gen_max` 以下である(`gen_le`)。startWorker は世代が上限に等しければ停止し、そうでなければ 1 を足す。上限以下であれば、足しても桁があふれない。これを列の上の述語で書いた(`specs/Lib.antt` の `gens` と `gens_le`。ワーカーの列から世代の列を取り、どれも上限以下かを見る)。startWorker と、それを呼ぶ手続き(`start_below`、startSubtree、`start_node`、`do_restart`、`climb`、escalate、decide、terminate)が持つ。startWorker の後もそれが成り立つことを `ensures` に書いた。世代を変えない手続き(notify、`end_if_live`、`end_down`、halt、`end_list` など)は、世代の列を変えないことを `ensures` に書いた。startWorker からこの `requires` を外すと拒否される。最初は、書き換えるワーカー1つの世代についての `requires` も書いていたが、外しても受理された(否定的な確認で分かった)。タクティクは列の述語から補題 `bounded-at` でそれを出すので、外した。
+
+**証明。** 手で答えたゴールはない。§2.1、§2.2 と同じく、`refine/` の手続きの定義の式を補題にしてタクティクの規則に加え、残りは既定のタクティクが解いた。補題は `runtime/kernel/proofs/Supervision.antt`(78個、約670行。注釈と空行を除くと約565行)に書いた。
+
+- 定義の式。notify(`c_notify`、`c_notify_each`、`c_notify_one`、`c_notify_slot`、`c_notify_life`、`c_with_slot`、`c_put_slot`)、startWorker と startSubtree(`c_start_worker`、`c_start_subtree`、`c_start_below`、`c_raise`、`c_empties`、`c_unless_stopped`、`c_say_sup_restarted`)、方針(`classify` と `wants` を場合ごと、`c_recent`、`c_policy`、`c_node_mode`、`c_decision`、`c_start_node`、`c_do_restart`、`choose`)、escalate と terminate(`c_lower`、`c_live_below`、`c_end_list`、`c_notify_all`、`c_kill_with`、`c_kill_subtree`、`c_say_sup_exited`、`c_say_decided`、`c_climb`、`c_decide`、`c_terminate`)。
+- **列を回る手続き。** `refine/` は、列を前から(`upto k`)または後ろから(`countdown k`)回る形と、列の位置 `i` から後ろ(`drop i l`)を回る形で書いてある。Rattle の側は、前者を `k` についての再帰(`notify_up`、`start_below`、`live_below`)に、後者を `i` についての再帰(`end_list`、`notify_all`、`climb`)にした。前者には、末尾に1つ足した列の式を帰納法で示した(`notify_up-pred`、`start_below-pred`、`live_below-pred`)。後者には、`drop i l` を `l` の `i` 番目と `drop (i + 1) l` に分ける式(`drop-next`)を使った。Supervisor の列を書き換える `raise` と `lower` は、`Vec::pop` で最後の要素を取り、残りで自分を呼び、`push` で戻す再帰にした。`pop` の結果を `take` と最後の要素に分ける式(`split-last`)と、`c_raise_from` と `c_lower_from` に末尾を1つ足したときの式を、帰納法で示した。
+- **再帰の大きさ**(`proofs/Invariants.antt`、8つ)。`k` についての再帰は `k`、`i` についての再帰は残りの長さ、`raise` と `lower` は Supervisor の列の長さである。
+- **ループの不変条件**(2つ)。空の slot の列を作るループ(`empties`)は §2.2 の `downs` と同じ形である。再起動の時刻の履歴から窓の中のものを残すループ(`recent`)は「残したものは、読んだところまでの列に `c_recent` を当てたもの」と「読んだ位置は列の長さ以下」である。
+- **世代の上限。** 世代の列についての補題(4個)。世代を変えない書き換えは世代の列を変えないこと(`gens-keep`)、列の述語から位置1つの世代の上限を出すこと(`bounded-at`)、世代が上限より小さい位置に 1 を足しても列の述語が保たれること(`bounded-next`)など。
+
+`proofs/` は全体で補題が138個になった。実装(`src/lib.rt`)は約1250行になった。
+
+**否定的な確認。** 新しい手続きを1か所ずつ誤らせた30通りを足し、すべて拒否された。最初の実行では、startWorker の、書き換えるワーカー1つの世代についての `requires` を外す1通りが受理された。その `requires` を契約から外し、この1通りを残りの `requires` を外すものに直して、拒否されることを確かめた(上の **`requires`**)。全体では66通りになった。MUTANT_TOTAL
+
+- notify(5通り): 新しい項目に番号を付けた後に通し番号を進めない、watcher を起こさない、新しい項目を書かない、watch の表を相手の位置で引く、watcher に2回知らせる。
+- startWorker と startSubtree(9通り): 世代を進めない、世代の上限を見ない、実行キューに入れない、`requires` を外す、Supervisor を稼働中にしない、Supervisor の再起動の観測イベントを出さない、`raise` が稼働中にしない、祖先を見ない、部分木の外のワーカーも起動する。
+- 方針と decide(5通り): 窓の外の再起動も数える、回数の上限を1つ多く見る、ワーカーの方針を Supervisor の表から引く、判断の観測イベントを出さない、再起動の時刻を履歴に残さない。
+- escalate(5通り): Supervisor を止めない、watcher に知らせない、生存していないワーカーも終える、根で上限に達しても停止しない、判断の理由を `shutdown` にする。
+- terminate(3通り): watcher に知らせない、自分の位置で判断を求める、通し番号の `requires` を外す。
+- 契約から見た値、不変条件、規則(3通り): 再起動の観測イベントの位置と世代を入れ替えて見る、`recent` の不変条件から「読んだところまで」を外す、`bounded-next` を規則から外す。
+
+**ビルドの時間**(2 vCPU)。クレートと `proofs/` を変えた後のビルドは 44〜50 秒だった。`refine/` は変えていない。
+
 ## 3. まだ確かめていないこと
 
-- **Rattle の側。** 書いたのは deliver、endGeneration、halt と、tick を除くホスト操作である(§2.1、§2.2)。notify、startWorker、startSubtree、decide、escalate、terminate は `refine/` にあるが、Rattle の側にはまだ無い。`Obs` は2つの観測イベントしか持たない。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
+- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick を除くホスト操作である(§2.1〜§2.3)。tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd)は `refine/` にあるが、Rattle の側にはまだ無い。`Obs` は tick が出す観測イベントをまだ持たない。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
 - **ほかの手続き。** Core Semantics §4 の手続きと、tick の入力の4つ(§5.1〜§5.3)と、tick を除くホスト操作は証明した。ホストから見た tick(モデルの `proofs/src/Uar/Host.antt` の `op_tick`。アクターの振る舞いから入力の列を作り、TickBegin から TickEnd までを行い、`tick_progress`、`tick_idle`、`tick_stopped` を答える)は、Kernel の側の定義がまだ無い。
 - **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
 - **モデルの性質を実装へ移すこと。** Phase 1 の定理(I-1〜I-12 など)はモデルの状態について述べてある。`Sim` を通して Kernel の状態についての言明にすることは、まだしていない。
 
 ## 4. 次の作業
 
-1. Rattle の側で deliver、endGeneration、halt と、tick を除くホスト操作を書いた(§2.1、§2.2)。次は notify、startWorker、startSubtree、decide、escalate、terminate を、同じ方法で Rattle の側に書く。
+1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick を除くホスト操作を書いた(§2.1〜§2.3)。次は tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd)と、それを振り分ける `c_step` を、同じ方法で Rattle の側に書く。
 2. Kernel の残りの手続きを書き、それぞれの一致を証明する。Core Semantics §4 の手続き、tick の入力の4つ、tick を除くホスト操作は済んだ。次はホストから見た tick(`op_tick`)である。
 3. 設定から `Spec` と `Frame` を作る。
