@@ -140,6 +140,93 @@ impl Model for Config {
     };
 }
 
+/// 再起動の方針(モード)。
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Permanent,
+    Transient,
+    Temporary,
+}
+
+impl Model for Mode {
+    ghost Value = { specs.Mode };
+    ghost Permanent = { specs.permanent };
+    ghost Transient = { specs.transient };
+    ghost Temporary = { specs.temporary };
+}
+
+/// 木の形と上限。`Config` のほかに Kernel が読む、動いている間に変わらないもの。
+/// `watches` はワーカーごとの watch する相手の位置の列、`parents` はワーカーごとの親の位置、
+/// `ancestors` は Supervisor ごとの祖先の位置の列(親から順に)、`max_restarts` と `windows` は
+/// Supervisor ごとの再起動予算、`k_out` は Outbox の上限。
+#[derive(Drop)]
+pub struct Shape {
+    watches: Vec<Vec<usize>>,
+    gen_max: u64,
+    parents: Vec<usize>,
+    ancestors: Vec<Vec<usize>>,
+    worker_modes: Vec<Mode>,
+    sup_modes: Vec<Mode>,
+    max_restarts: Vec<usize>,
+    windows: Vec<u64>,
+    k_out: usize,
+}
+
+impl Model for Shape {
+    ghost Value = { specs.Shape };
+    ghost Shape = {
+        λ watches gen_max parents ancestors worker_modes sup_modes max_restarts windows k_out.
+            record {
+                watches = watches; gen_max = gen_max; parents = parents; ancestors = ancestors;
+                worker_modes = worker_modes; sup_modes = sup_modes; max_restarts = max_restarts;
+                windows = windows; k_out = k_out
+            }
+    };
+}
+
+/// 終了の分類。
+#[derive(Clone, Copy)]
+pub enum Class {
+    EndsNormal,
+    EndsAbnormal,
+    EndsPlanned,
+}
+
+impl Model for Class {
+    ghost Value = { specs.Class };
+    ghost EndsNormal = { specs.ends_normal };
+    ghost EndsAbnormal = { specs.ends_abnormal };
+    ghost EndsPlanned = { specs.ends_planned };
+}
+
+/// Supervisor の判断。
+#[derive(Clone, Copy)]
+pub enum Decision {
+    Stop,
+    Restart,
+    Escalate,
+}
+
+impl Model for Decision {
+    ghost Value = { specs.Decision };
+    ghost Stop = { specs.stop };
+    ghost Restart = { specs.restart };
+    ghost Escalate = { specs.escalate };
+}
+
+/// Supervisor の子。ワーカーか Supervisor の位置。
+#[derive(Clone, Copy)]
+pub enum Node {
+    AWorker(usize),
+    ASup(usize),
+}
+
+impl Model for Node {
+    ghost Value = { specs.CNode };
+    ghost AWorker = { λ w. specs.c_a_worker w };
+    ghost ASup = { λ s. specs.c_a_sup s };
+}
+
 /// 宛先。`Addr(runtime, ワーカー)` と `Pid(runtime, ワーカー, 世代)`。
 #[derive(Clone, Copy)]
 pub enum Dest {
@@ -298,12 +385,22 @@ fn miss(d: Dest, m: u64) -> SendResult
 pub enum Obs {
     /// ワーカーの世代の終了: (位置, 世代, 理由)
     Exited(usize, u64, Reason),
+    /// Supervisor の判断: (Supervisor の位置, 子, 判断)
+    Decided(usize, Node, Decision),
+    SupExited(usize),
+    /// ワーカーの新しい世代: (位置, 世代)
+    Restarted(usize, u64),
+    SupRestarted(usize),
     RuntimeStopped(StopReason),
 }
 
 impl Model for Obs {
     ghost Value = { specs.CObs ℕ };
     ghost Exited = { λ w g r. specs.c_exited w g r };
+    ghost Decided = { λ s c d. specs.c_decided s c d };
+    ghost SupExited = { λ s. specs.c_sup_exited s };
+    ghost Restarted = { λ w g. specs.c_restarted w g };
+    ghost SupRestarted = { λ s. specs.c_sup_restarted s };
     ghost RuntimeStopped = { λ r. specs.c_runtime_stopped r };
 }
 
@@ -381,6 +478,7 @@ impl Acc {
     /// ワーカー `w` の世代を理由 `r` で終える(Core Semantics §4.3)。
     pub fn end_generation(&mut self, w: usize, r: Reason)
         ensures { self.new ≡ specs.c_end_generation w r self.old }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
     {
         let g = match self.st.workers.get(w) {
             None => 0,
@@ -397,6 +495,8 @@ impl Acc {
     /// 生存していれば、世代を終える。
     fn end_if_live(&mut self, w: usize, r: Reason)
         ensures { self.new ≡ specs.c_end_if_live w r self.old }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
     {
         let live = match self.st.workers.get(w) {
             None => false,
@@ -413,6 +513,8 @@ impl Acc {
     /// 位置が `k` より小さいワーカーを、後ろから順に終える。
     fn end_down(&mut self, k: usize, r: Reason)
         ensures { self.new ≡ specs.c_end_down k r self.old }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
     {
         if k == 0 {
             return;
@@ -437,6 +539,8 @@ impl Acc {
     /// runtime を理由 `r` で停止する(Core Semantics §4.7)。
     pub fn halt(&mut self, r: StopReason)
         ensures { self.new ≡ specs.c_halt r self.old }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
     {
         let n = self.st.workers.len();
         self.end_down(n, Reason::Shutdown);
@@ -578,5 +682,574 @@ impl Kernel {
         let mut a = fresh(self);
         a.halt(StopReason::HostShutdown);
         shut_result(a)
+    }
+}
+
+// ── 部品: 実行キュー、ワーカーの読み出し ──────────────────────────────────────
+
+/// `w` を実行キューの末尾に入れる。入っていれば何もしない(refine/ の c_enqueue)。
+fn enqueue(w: usize, queue: &mut Vec<usize>)
+    ensures { queue.new ≡ specs.c_enqueue w queue.old }
+{
+    if !queue.contains(&w) {
+        queue.push(w);
+    }
+}
+
+/// Ready のワーカーだけを実行キューに入れる(refine/ の c_wake)。
+fn wake(stage: Stage, w: usize, queue: &mut Vec<usize>)
+    ensures { queue.new ≡ specs.c_wake stage w queue.old }
+{
+    if let Stage::Ready(_) = stage {
+        enqueue(w, queue);
+    }
+}
+
+impl Kernel {
+    /// ワーカー `x` の世代。範囲の外なら 0。
+    fn gen_of(&self, x: usize) -> u64
+        ensures { result ≡ (specs.get_or self.now.workers x specs.c_dead).gen }
+    {
+        match self.workers.get(x) {
+            None => 0,
+            Some(worker) => worker.generation,
+        }
+    }
+
+    /// ワーカー `x` が生存しているか。
+    fn is_live(&self, x: usize) -> bool
+        ensures { result ≡ specs.c_is_live (specs.get_or self.now.workers x specs.c_dead).life }
+    {
+        match self.workers.get(x) {
+            None => false,
+            Some(worker) => match &worker.life { Life::Live(_, _, _) => true, Life::NoGen => false },
+        }
+    }
+
+    /// watcher `v` の、`x` についての slot を `n` にする(refine/ の c_put_slot)。
+    fn put_slot(&mut self, v: usize, x: usize, n: Slot)
+        ensures { self.new ≡ specs.c_put_slot v x n self.old }
+    {
+        if let Some(worker) = self.workers.get_mut(v) {
+            if let Life::Live(_, _, slots) = &mut worker.life {
+                if let Some(slot) = slots.get_mut(x) {
+                    *slot = n;
+                }
+            }
+        }
+    }
+}
+
+// ── 4.4 notify ──────────────────────────────────────────────────────────────
+//
+// 通し番号が上限に達していないことを呼ぶ側が示す(deliver と同じ。モデルの不変条件 I-1)。
+// notify の後も上限を越えないこと、世代の列を変えないことも契約に書く。後に続く手続き
+// (terminate、escalate)が、それを使う。
+
+impl Acc {
+    /// watcher `v` の `x` についての slot に、相手の世代 `g` と理由 `r` を書く。新しい項目は
+    /// 通し番号を取り、古い項目は自分の番号を保つ。
+    fn notify_slot(&mut self, cfg: &Config, v: usize, x: usize, g: u64, r: Reason, stage: Stage, slot: Slot)
+        requires { self.old.st.seq ≤ cfg.now.seq_max }
+        ensures { self.new ≡ specs.c_notify_slot cfg.now v x g r stage slot self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
+    {
+        let seq = match slot {
+            Slot::Empty => self.st.seq,
+            Slot::Pending(s, _, _) => {
+                self.st.put_slot(v, x, Slot::Pending(s, g, r));
+                return;
+            }
+        };
+        if seq == cfg.seq_max {
+            self.halt(StopReason::CounterExhausted);
+            return;
+        }
+        self.st.put_slot(v, x, Slot::Pending(seq, g, r));
+        self.st.seq = seq + 1;
+        wake(stage, v, &mut self.st.queue);
+    }
+
+    /// `v` が `x` を watch していれば、`v` に知らせる。
+    fn notify_one(&mut self, cfg: &Config, sh: &Shape, v: usize, x: usize, g: u64, r: Reason)
+        requires { self.old.st.seq ≤ cfg.now.seq_max }
+        ensures { self.new ≡ specs.c_notify_one cfg.now sh.now v x g r self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
+    {
+        if let Phase::Stopped(_) = self.st.phase {
+            return;
+        }
+        let watched = match sh.watches.get(v) {
+            None => false,
+            Some(watched) => watched.contains(&x),
+        };
+        if !watched {
+            return;
+        }
+        let (stage, slot) = match self.st.workers.get(v) {
+            None => return,
+            Some(worker) => match &worker.life {
+                Life::NoGen => return,
+                Life::Live(stage, _, slots) => match slots.get(x) {
+                    None => (*stage, Slot::Empty),
+                    Some(slot) => (*stage, *slot),
+                },
+            },
+        };
+        self.notify_slot(cfg, v, x, g, r, stage, slot);
+    }
+
+    /// 位置が `k` より小さい watcher に、前から順に知らせる。
+    fn notify_up(&mut self, cfg: &Config, sh: &Shape, k: usize, x: usize, g: u64, r: Reason)
+        requires { self.old.st.seq ≤ cfg.now.seq_max }
+        ensures { self.new ≡ specs.c_notify_each cfg.now sh.now (specs.upto k) x g r self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
+    {
+        if k == 0 {
+            return;
+        }
+        self.notify_up(cfg, sh, k - 1, x, g, r);
+        self.notify_one(cfg, sh, k - 1, x, g, r);
+    }
+
+    /// ワーカー `x` の世代 `g` が理由 `r` で終わったことを、その watcher に知らせる
+    /// (Core Semantics §4.4)。
+    pub fn notify(&mut self, cfg: &Config, sh: &Shape, x: usize, g: u64, r: Reason)
+        requires { self.old.st.seq ≤ cfg.now.seq_max }
+        ensures { self.new ≡ specs.c_notify cfg.now sh.now x g r self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
+    {
+        let n = self.st.workers.len();
+        self.notify_up(cfg, sh, n, x, g, r);
+    }
+}
+
+// ── 4.5 startWorker と startSubtree ─────────────────────────────────────────
+//
+// どのワーカーの世代も上限 `gen_max` 以下であることを呼ぶ側が示す(モデルの不変条件 I-1、
+// `proofs/src/Uar/Bounds.antt` の `gen_le`)。世代に 1 を足すときに桁があふれないために要る。
+// startWorker の後もそれが成り立つことを契約に書く。
+
+/// 新しい世代の slot の列: 空の項目が `n` 個。
+fn empties(n: usize) -> Vec<Slot>
+    ensures { result ≡ specs.replicate n specs.c_empty }
+{
+    let mut slots = Vec::new();
+    let mut count = 0;
+    while count < n {
+        slots.push(Slot::Empty);
+        count += 1;
+    }
+    slots
+}
+
+/// `t` が `s` か、その下の Supervisor である。
+fn covers(sh: &Shape, s: usize, t: usize) -> bool
+    ensures { result ≡ specs.c_covers sh.now s t }
+{
+    if s == t {
+        return true;
+    }
+    match sh.ancestors.get(t) {
+        None => false,
+        Some(above) => above.contains(&s),
+    }
+}
+
+/// ワーカー `x` が Supervisor `s` の下にある。
+fn below(sh: &Shape, s: usize, x: usize) -> bool
+    ensures { result ≡ specs.c_below sh.now s x }
+{
+    let p = match sh.parents.get(x) {
+        None => 0,
+        Some(p) => *p,
+    };
+    covers(sh, s, p)
+}
+
+/// `s` が覆う Supervisor を、どれも稼働中にする(refine/ の c_raise_from)。末尾から1つ取り出し、
+/// 残りに自分を呼んでから、戻す。
+fn raise(sh: &Shape, s: usize, sups: &mut Vec<Sup>)
+    ensures { sups.new ≡ specs.c_raise_from sh.now s 0 sups.old }
+{
+    if let Some(last) = sups.pop() {
+        let i = sups.len();
+        raise(sh, s, sups);
+        let mut last = last;
+        if covers(sh, s, i) {
+            last.up = true;
+        }
+        sups.push(last);
+    }
+}
+
+impl Acc {
+    /// ワーカー `x` の新しい世代を created で始め、実行キューの末尾に入れる(Core Semantics §4.5)。
+    pub fn start_worker(&mut self, sh: &Shape, x: usize)
+        requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_start_worker sh.now x self.old }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
+    {
+        if let Phase::Stopped(_) = self.st.phase {
+            return;
+        }
+        let g = self.st.gen_of(x);
+        if g == sh.gen_max {
+            self.halt(StopReason::CounterExhausted);
+            return;
+        }
+        let next = g + 1;
+        let slots = empties(self.st.workers.len());
+        if let Some(worker) = self.st.workers.get_mut(x) {
+            worker.generation = next;
+            worker.life = Life::Live(Stage::Created, Vec::new(), slots);
+        }
+        enqueue(x, &mut self.st.queue);
+        self.log.push(Obs::Restarted(x, next));
+    }
+
+    /// 位置が `k` より小さいワーカーのうち `s` の下にあるものを、前から順に起動する。
+    fn start_below(&mut self, sh: &Shape, s: usize, k: usize)
+        requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_start_below sh.now s (specs.upto k) self.old }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
+    {
+        if k == 0 {
+            return;
+        }
+        self.start_below(sh, s, k - 1);
+        if below(sh, s, k - 1) {
+            self.start_worker(sh, k - 1);
+        }
+    }
+
+    /// Supervisor `s` の部分木を起動する: その Supervisor を稼働中にし、ワーカーを前から順に
+    /// 起動する(Core Semantics §4.5)。
+    pub fn start_subtree(&mut self, sh: &Shape, s: usize)
+        requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_start_subtree sh.now s self.old }
+    {
+        raise(sh, s, &mut self.st.sups);
+        let n = self.st.workers.len();
+        self.start_below(sh, s, n);
+        if let Phase::Stopped(_) = self.st.phase {
+            return;
+        }
+        self.log.push(Obs::SupRestarted(s));
+    }
+}
+
+// ── 4.6 方針と decide ───────────────────────────────────────────────────────
+
+fn classify(r: Reason) -> Class
+    ensures { result ≡ specs.classify r }
+{
+    match r {
+        Reason::Normal => Class::EndsNormal,
+        Reason::Failed(_) => Class::EndsAbnormal,
+        Reason::Shutdown => Class::EndsPlanned,
+        Reason::RestartLimit => Class::EndsAbnormal,
+        Reason::ResourceExceeded => Class::EndsAbnormal,
+    }
+}
+
+/// モード `mode` の子が、分類 `c` の終了で再起動を望むか。
+fn wants(mode: Mode, c: Class) -> bool
+    ensures { result ≡ specs.wants mode c }
+{
+    match mode {
+        Mode::Permanent => match c {
+            Class::EndsNormal => true,
+            Class::EndsAbnormal => true,
+            Class::EndsPlanned => false,
+        },
+        Mode::Transient => match c {
+            Class::EndsNormal => false,
+            Class::EndsAbnormal => true,
+            Class::EndsPlanned => false,
+        },
+        Mode::Temporary => false,
+    }
+}
+
+/// 再起動の履歴のうち、窓 `win` の中にあるもの: `time - t < win`(引き算は 0 で止まる)。
+fn recent(time: u64, win: u64, history: &Vec<u64>) -> Vec<u64>
+    ensures { result ≡ specs.c_recent time win history.now }
+{
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while index < history.len() {
+        let t = history[index];
+        let age = if t <= time { time - t } else { 0 };
+        if age < win {
+            kept.push(t);
+        }
+        index += 1;
+    }
+    kept
+}
+
+/// policy(mode, class, history, now, R, W)。
+fn policy(mode: Mode, c: Class, history: &Vec<u64>, time: u64, budget: usize, win: u64) -> Decision
+    ensures { result ≡ specs.c_policy mode c history.now time budget win }
+{
+    if !wants(mode, c) {
+        return Decision::Stop;
+    }
+    let kept = recent(time, win, history);
+    if kept.len() < budget {
+        Decision::Restart
+    } else {
+        Decision::Escalate
+    }
+}
+
+fn node_mode(sh: &Shape, c: Node) -> Mode
+    ensures { result ≡ specs.c_node_mode sh.now c }
+{
+    match c {
+        Node::AWorker(w) => match sh.worker_modes.get(w) {
+            None => Mode::Temporary,
+            Some(mode) => *mode,
+        },
+        Node::ASup(t) => match sh.sup_modes.get(t) {
+            None => Mode::Temporary,
+            Some(mode) => *mode,
+        },
+    }
+}
+
+impl Kernel {
+    /// Supervisor `s` が、理由 `r` で終わった子 `c` について下す判断。
+    fn decision(&self, sh: &Shape, s: usize, c: Node, r: Reason) -> Decision
+        ensures { result ≡ specs.c_decision sh.now s c r self.now }
+    {
+        let mode = node_mode(sh, c);
+        let budget = match sh.max_restarts.get(s) {
+            None => 0,
+            Some(budget) => *budget,
+        };
+        let win = match sh.windows.get(s) {
+            None => 0,
+            Some(win) => *win,
+        };
+        match self.sups.get(s) {
+            None => {
+                let nothing = Vec::new();
+                policy(mode, classify(r), &nothing, self.now, budget, win)
+            }
+            Some(sup) => policy(mode, classify(r), &sup.history, self.now, budget, win),
+        }
+    }
+}
+
+impl Acc {
+    fn start_node(&mut self, sh: &Shape, c: Node)
+        requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_start_node sh.now c self.old }
+    {
+        match c {
+            Node::AWorker(w) => self.start_worker(sh, w),
+            Node::ASup(t) => self.start_subtree(sh, t),
+        }
+    }
+
+    /// 再起動の試み: Supervisor `s` の履歴に今の時刻を書き、子 `c` を起動する。
+    fn do_restart(&mut self, sh: &Shape, s: usize, c: Node)
+        requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_do_restart sh.now s c self.old }
+    {
+        let win = match sh.windows.get(s) {
+            None => 0,
+            Some(win) => *win,
+        };
+        let time = self.st.now;
+        if let Some(sup) = self.st.sups.get_mut(s) {
+            let mut kept = recent(time, win, &sup.history);
+            kept.push(time);
+            sup.history = kept;
+        }
+        self.start_node(sh, c);
+    }
+}
+
+// ── 4.6 escalate ────────────────────────────────────────────────────────────
+
+/// `s` が覆う Supervisor を、どれも止める(refine/ の c_lower_from)。`raise` と同じ形。
+fn lower(sh: &Shape, s: usize, sups: &mut Vec<Sup>)
+    ensures { sups.new ≡ specs.c_lower_from sh.now s 0 sups.old }
+{
+    if let Some(last) = sups.pop() {
+        let i = sups.len();
+        lower(sh, s, sups);
+        if covers(sh, s, i) {
+            sups.push(Sup { up: false, history: Vec::new() });
+        } else {
+            sups.push(last);
+        }
+    }
+}
+
+impl Kernel {
+    /// 位置が `k` より小さいワーカーのうち、`s` の下にあって生存しているものを、後ろから順に
+    /// `out` の末尾に足す。
+    fn live_below(&self, sh: &Shape, s: usize, k: usize, out: &mut Vec<usize>)
+        ensures { out.new ≡ out.old ++ specs.c_live_below sh.now s self.now (specs.countdown k) }
+    {
+        if k == 0 {
+            return;
+        }
+        if below(sh, s, k - 1) {
+            if self.is_live(k - 1) {
+                out.push(k - 1);
+            }
+        }
+        self.live_below(sh, s, k - 1, out);
+    }
+}
+
+impl Acc {
+    /// 列 `k` の `i` 番目から後ろのワーカーを、順に終える。
+    fn end_list(&mut self, k: &Vec<usize>, i: usize, r: Reason)
+        ensures { self.new ≡ specs.c_end_list (specs.drop i k.now) r self.old }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
+    {
+        let x = match k.get(i) {
+            None => return,
+            Some(x) => *x,
+        };
+        self.end_if_live(x, r);
+        self.end_list(k, i + 1, r);
+    }
+
+    /// 列 `k` の `i` 番目から後ろのワーカーの終了を、順に watcher へ知らせる。
+    fn notify_all(&mut self, cfg: &Config, sh: &Shape, k: &Vec<usize>, i: usize)
+        requires { self.old.st.seq ≤ cfg.now.seq_max }
+        ensures { self.new ≡ specs.c_notify_all cfg.now sh.now (specs.drop i k.now) self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
+    {
+        let x = match k.get(i) {
+            None => return,
+            Some(x) => *x,
+        };
+        let g = self.st.gen_of(x);
+        self.notify(cfg, sh, x, g, Reason::Shutdown);
+        self.notify_all(cfg, sh, k, i + 1);
+    }
+
+    /// escalate の前半: ワーカー `k` を終え、知らせ、部分木の Supervisor を止める。
+    fn kill_with(&mut self, cfg: &Config, sh: &Shape, s: usize, k: &Vec<usize>)
+        requires { self.old.st.seq ≤ cfg.now.seq_max }
+        ensures { self.new ≡ specs.c_kill_with cfg.now sh.now s k.now self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
+    {
+        self.end_list(k, 0, Reason::Shutdown);
+        self.notify_all(cfg, sh, k, 0);
+        if let Phase::Stopped(_) = self.st.phase {
+            return;
+        }
+        lower(sh, s, &mut self.st.sups);
+        self.log.push(Obs::SupExited(s));
+    }
+
+    /// 部分木 `s` の生存しているワーカーを、後ろの位置から順に終える。
+    fn kill_subtree(&mut self, cfg: &Config, sh: &Shape, s: usize)
+        requires { self.old.st.seq ≤ cfg.now.seq_max }
+        ensures { self.new ≡ specs.c_kill_subtree cfg.now sh.now s self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
+    {
+        let mut k = Vec::new();
+        let n = self.st.workers.len();
+        self.st.live_below(sh, s, n, &mut k);
+        self.kill_with(cfg, sh, s, &k);
+    }
+
+    /// escalate(s)。`above` は `s` の始めの Supervisor の祖先の列で、その `i` 番目から後ろが
+    /// `s` より上の Supervisor である。
+    fn climb(&mut self, cfg: &Config, sh: &Shape, s: usize, above: &Vec<usize>, i: usize)
+        requires seq { self.old.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_climb cfg.now sh.now s (specs.drop i above.now) self.old }
+    {
+        self.kill_subtree(cfg, sh, s);
+        let p = match above.get(i) {
+            None => {
+                if let Phase::Stopped(_) = self.st.phase {
+                    return;
+                }
+                self.halt(StopReason::RootRestartLimit);
+                return;
+            }
+            Some(p) => *p,
+        };
+        if let Phase::Stopped(_) = self.st.phase {
+            return;
+        }
+        let d = self.st.decision(sh, p, Node::ASup(s), Reason::RestartLimit);
+        self.log.push(Obs::Decided(p, Node::ASup(s), d));
+        match d {
+            Decision::Stop => {}
+            Decision::Restart => self.do_restart(sh, p, Node::ASup(s)),
+            Decision::Escalate => self.climb(cfg, sh, p, above, i + 1),
+        }
+    }
+
+    /// Supervisor `s` の部分木を止め、その親に判断を求める(Core Semantics §4.6)。
+    pub fn escalate(&mut self, cfg: &Config, sh: &Shape, s: usize)
+        requires seq { self.old.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_climb cfg.now sh.now s (specs.get_or sh.now.ancestors s []) self.old }
+    {
+        let nothing = Vec::new();
+        let above = match sh.ancestors.get(s) {
+            None => &nothing,
+            Some(above) => above,
+        };
+        self.climb(cfg, sh, s, above, 0);
+    }
+
+    /// Supervisor `s` が、理由 `r` で終わった子 `c` について判断する(Core Semantics §4.6)。
+    pub fn decide(&mut self, cfg: &Config, sh: &Shape, s: usize, c: Node, r: Reason)
+        requires seq { self.old.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_decide cfg.now sh.now s c r self.old }
+    {
+        let d = self.st.decision(sh, s, c, r);
+        self.log.push(Obs::Decided(s, c, d));
+        match d {
+            Decision::Stop => {}
+            Decision::Restart => self.do_restart(sh, s, c),
+            Decision::Escalate => self.escalate(cfg, sh, s),
+        }
+    }
+
+    // ── 4.7 terminate ───────────────────────────────────────────────────────
+
+    /// ワーカー `w` の世代を理由 `r` で終え、watcher に知らせ、親に判断させる
+    /// (Core Semantics §4.7)。
+    pub fn terminate(&mut self, cfg: &Config, sh: &Shape, w: usize, r: Reason)
+        requires seq { self.old.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_terminate cfg.now sh.now w r self.old }
+    {
+        let g = self.st.gen_of(w);
+        self.end_generation(w, r);
+        self.notify(cfg, sh, w, g, r);
+        if let Phase::Stopped(_) = self.st.phase {
+            return;
+        }
+        let p = match sh.parents.get(w) {
+            None => 0,
+            Some(p) => *p,
+        };
+        self.decide(cfg, sh, p, Node::AWorker(w), r);
     }
 }

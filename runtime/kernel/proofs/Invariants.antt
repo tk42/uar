@@ -5,9 +5,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
 from native.List use length, replicate, take
 from std.Path use ◌≡◌
-from uar_refine.Kernel use c_remove, c_sdead
+from uar_refine.Kernel use c_empty, c_remove, c_sdead
+from uar_refine.Policy use c_recent
 use Rattle.uar_kernel.crate.given as given
-from Rattle.uar_kernel.crate.given use downs-given, remove-given
+from Rattle.uar_kernel.crate.given use downs-given, empties-given, recent-given, remove-given
 
 -- end_down は `k` を1つずつ減らして自分を呼ぶ。
 abbrev pub impl-Acc-end_down-size {𝓁} : given.impl-Acc-end_down-size-type {𝓁}
@@ -27,3 +28,46 @@ downs = record {
   loop-count = λ now. (now.made ≡ replicate now.count c_sdead) × (now.count ≤ now.n);
   loop-count-measure = λ now. now.n - now.count;
 }
+
+-- 新しい世代の slot は、どれも空である。
+abbrev pub empties {𝓁} : empties-given {𝓁, _}
+empties = record {
+  loop-count = λ now. (now.slots ≡ replicate now.count c_empty) × (now.count ≤ now.n);
+  loop-count-measure = λ now. now.n - now.count;
+}
+
+-- 読んだところまでの履歴のうち、窓の中にあるものが `kept` である。
+abbrev pub recent {𝓁} : recent-given {𝓁, _}
+recent = record {
+  loop-index = λ now.
+      (now.kept ≡ c_recent now.time now.win (take now.index now.history.now))
+      × (now.index ≤ length now.history.now);
+  loop-index-measure = λ now. length now.history - now.index;
+}
+
+-- 位置を数え下ろす再帰(notify_up、start_below、live_below)の大きさは、その位置である。
+abbrev pub impl-Acc-2-notify_up-size {𝓁} : given.impl-Acc-2-notify_up-size-type {𝓁}
+impl-Acc-2-notify_up-size self cfg sh k x g r = k
+
+abbrev pub impl-Acc-3-start_below-size {𝓁} : given.impl-Acc-3-start_below-size-type {𝓁}
+impl-Acc-3-start_below-size self sh s k = k
+
+abbrev pub impl-Kernel-5-live_below-size {𝓁} : given.impl-Kernel-5-live_below-size-type {𝓁}
+impl-Kernel-5-live_below-size self sh s k out = k
+
+-- 末尾から1つずつ取り出す再帰(raise、lower)の大きさは、列の長さである。
+abbrev pub raise-size {𝓁} : given.raise-size-type {𝓁}
+raise-size sh s sups = length sups.old
+
+abbrev pub lower-size {𝓁} : given.lower-size-type {𝓁}
+lower-size sh s sups = length sups.old
+
+-- 列を前から読む再帰(end_list、notify_all、climb)の大きさは、残りの長さである。
+abbrev pub impl-Acc-5-end_list-size {𝓁} : given.impl-Acc-5-end_list-size-type {𝓁}
+impl-Acc-5-end_list-size self k i r = length k.now - i
+
+abbrev pub impl-Acc-5-notify_all-size {𝓁} : given.impl-Acc-5-notify_all-size-type {𝓁}
+impl-Acc-5-notify_all-size self cfg sh k i = length k.now - i
+
+abbrev pub impl-Acc-5-climb-size {𝓁} : given.impl-Acc-5-climb-size-type {𝓁}
+impl-Acc-5-climb-size self cfg sh s above i = length above.now - i
