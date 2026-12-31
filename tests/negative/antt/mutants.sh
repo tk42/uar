@@ -98,6 +98,12 @@ mutants=(
   # I-10: a restart at the full budget, a history that keeps the attempts outside the window
   "restart-at-budget|src/Uar/Types.antt|s/(cond (ltb (length (recent now win h)) r) restart escalate)/(cond (ltb (length (recent now win h)) (suc r)) restart escalate)/|policy-restart"
   "history-keeps-old|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Budget.antt,src/Uar/Subtree.antt|s/history = recent σ.now (S.window s) (σ.sup s).history ++ \[ σ.now \]/history = (σ.sup s).history ++ [ σ.now ]/|noted-budget"
+  # I-2 and the order of I-3: a number that is given out and not counted, an
+  # overwritten slot that takes the next number, a message that goes to the front
+  "message-number-not-counted|src/Uar/Step.antt,src/Uar/Moves.antt|/mb ++ \[ (σ.seq, m) \]/,/seq = suc σ.seq;/s/seq = suc σ.seq;/seq = σ.seq;/|numbered-moves"
+  "slot-number-not-counted|src/Uar/Step.antt,src/Uar/Moves.antt|/pending σ.seq g r/,/seq = suc σ.seq;/s/seq = suc σ.seq;/seq = σ.seq;/|numbered-moves"
+  "overwrite-takes-number|src/Uar/Step.antt,src/Uar/Moves.antt|s/on_state (put_slot v x (pending s g r)) a/on_state (put_slot v x (pending a.st.seq g r)) a/;s/P (put_slot S v x (pending s g r) σ) lg/P (put_slot S v x (pending σ.seq g r) σ) lg/|numbered-moves"
+  "message-to-front|src/Uar/Step.antt,src/Uar/Moves.antt|s/mb ++ \[ (σ.seq, m) \]/[ (σ.seq, m) ] ++ mb/|numbered-moves"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

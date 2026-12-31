@@ -1,0 +1,536 @@
+-- I-2 and the order of I-3 (docs/semantics.md, section 7): the sequence
+-- numbers in the mailboxes and in the pending slots are below `seq`, no two
+-- of them are the same, and the numbers of a mailbox go up from its head.
+--
+-- A number is taken from `seq` and `seq` counts on, so a new number is above
+-- every number that is there. Everything else that the model does to a
+-- mailbox or to a slot keeps the numbers or drops some.
+from std.Bool use false, true
+from std.List use List, [], tail, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Nat use suc, zero, ℕ
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use clash, ltb-irrefl, ltb-leb, ltb-self, ltb-step
+from uar.Uar.Io use Input
+from uar.Uar.Moves use Moves, OfState, reachable-moves
+from uar.Uar.Step use
+    LifeOf, Mailbox, Pick, Slots, WS, fresh, lower, put_life, put_slot, put_worker, raise, run,
+    with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Slot, Spec, Stage, State, created, empty, init, initializing, live, ltb, no_gen, pending,
+    ready, running
+from uar.Uar.Update use upd, upd_cases
+
+mod _ (S : Spec) where
+  -- The number `s` is in the mailbox.
+  unfoldable pub InMail : ℕ → Mailbox S → Type 0
+  InMail s [] = ⊥
+  InMail s (e ∷ mb) = (e.0 ≡ s) ⊎ InMail s mb
+
+  -- Every number of the mailbox is below `n`.
+  unfoldable pub Under : ℕ → Mailbox S → Type 0
+  Under n [] = Unit {0}
+  Under n (e ∷ mb) = (ltb e.0 n ≡ true) × Under n mb
+
+  -- Every number of the mailbox is above `s`.
+  unfoldable pub Over : ℕ → Mailbox S → Type 0
+  Over s [] = Unit {0}
+  Over s (e ∷ mb) = (ltb s e.0 ≡ true) × Over s mb
+
+  -- I-3: the numbers of the mailbox go up from its head.
+  unfoldable pub Sorted : Mailbox S → Type 0
+  Sorted [] = Unit {0}
+  Sorted (e ∷ mb) = Over e.0 mb × Sorted mb
+
+  -- The slot is pending with the number `s`.
+  unfoldable pub SlotHas : Slot S.Code → ℕ → Type 0
+  SlotHas empty s = ⊥
+  SlotHas (pending t g r) s = t ≡ s
+
+-- What holds of the mailbox and the slots of one generation, with `n` the
+-- next sequence number.
+pub record Neat (S : Spec) (n : ℕ) (mb : Mailbox S) (sl : Slots S) : Type 0 where
+  pub under : Under S n mb
+  pub sorted : Sorted S mb
+  pub slot_lt : (x : S.Worker) (s : ℕ) → SlotHas S (sl x) s → ltb s n ≡ true
+  pub slot_mail : (x : S.Worker) (s : ℕ) → SlotHas S (sl x) s → InMail S s mb → ⊥
+  pub slot_slot : (x y : S.Worker) (s : ℕ)
+      → ¬ (x ≡ y)
+      → SlotHas S (sl x) s
+      → SlotHas S (sl y) s
+      → ⊥
+
+mod _ (S : Spec) where
+  unfoldable pub NeatLife : ℕ → LifeOf S → Type 0
+  NeatLife n no_gen = Unit {0}
+  NeatLife n (live stg mb sl) = Neat S n mb sl
+
+  -- The number `s` is pending in the generation: in its mailbox, or in one
+  -- of its slots.
+  unfoldable pub Has : LifeOf S → ℕ → Type 0
+  Has no_gen s = ⊥
+  Has (live stg mb sl) s = InMail S s mb ⊎ ((x : S.Worker) × SlotHas S (sl x) s)
+
+-- I-2 and the order of I-3.
+pub record Numbered (S : Spec) (σ : State S) : Type 0 where
+  -- of every worker: its numbers are below `seq`, no two are the same, and
+  -- those of the mailbox go up
+  pub each : (w : S.Worker) → NeatLife S σ.seq (σ.worker w).life
+  -- two workers have no number in common
+  pub apart : (w v : S.Worker) (s : ℕ)
+      → ¬ (w ≡ v)
+      → Has S (σ.worker w).life s
+      → Has S (σ.worker v).life s
+      → ⊥
+
+mod _ (S : Spec) where
+  -- ── Mailboxes ─────────────────────────────────────────────────────────────
+
+  under-lt : (n : ℕ) (mb : Mailbox S) (s : ℕ) → Under S n mb → InMail S s mb → ltb s n ≡ true
+  unfolding Under InMail
+  under-lt n [] s u i = absurd i
+  under-lt n (e ∷ mb) s u i =
+      ⊎_elim (λ p. subst (λ (k : ℕ). ltb k n ≡ true) p u.0) (λ j. under-lt n mb s u.1 j) i
+
+  under-up : (n n' : ℕ) (mb : Mailbox S) → ltb n (suc n') ≡ true → Under S n mb → Under S n' mb
+  unfolding Under
+  under-up n n' [] le u = tt
+  under-up n n' (e ∷ mb) le u = (ltb-leb e.0 n n' u.0 le, under-up n n' mb le u.1)
+
+  under-snoc : (n : ℕ) (mb : Mailbox S) (e : ℕ × S.Msg)
+      → Under S n mb
+      → ltb e.0 n ≡ true
+      → Under S n (mb ++ [ e ])
+  unfolding Under
+  under-snoc n [] e u lt = (lt, tt)
+  under-snoc n (x ∷ mb) e u lt = (u.0, under-snoc n mb e u.1 lt)
+
+  under-tail : (n : ℕ) (mb : Mailbox S) → Under S n mb → Under S n (tail mb)
+  unfolding Under
+  under-tail n [] u = tt
+  under-tail n (x ∷ mb) u = u.1
+
+  over-snoc : (s : ℕ) (mb : Mailbox S) (e : ℕ × S.Msg)
+      → Over S s mb
+      → ltb s e.0 ≡ true
+      → Over S s (mb ++ [ e ])
+  unfolding Over
+  over-snoc s [] e o lt = (lt, tt)
+  over-snoc s (x ∷ mb) e o lt = (o.0, over-snoc s mb e o.1 lt)
+
+  -- A number above all of a sorted mailbox goes to its end.
+  sorted-snoc : (n : ℕ) (mb : Mailbox S) (m : S.Msg)
+      → Sorted S mb
+      → Under S n mb
+      → Sorted S (mb ++ [ (n, m) ])
+  unfolding Sorted Under Over
+  sorted-snoc n [] m so u = (tt, tt)
+  sorted-snoc n (x ∷ mb) m so u =
+      (over-snoc x.0 mb (n, m) so.0 u.0, sorted-snoc n mb m so.1 u.1)
+
+  sorted-tail : (mb : Mailbox S) → Sorted S mb → Sorted S (tail mb)
+  unfolding Sorted
+  sorted-tail [] so = tt
+  sorted-tail (x ∷ mb) so = so.1
+
+  inmail-snoc : (s : ℕ) (mb : Mailbox S) (e : ℕ × S.Msg)
+      → InMail S s (mb ++ [ e ])
+      → InMail S s mb ⊎ (e.0 ≡ s)
+  unfolding InMail
+  inmail-snoc s [] e i = ⊎_elim (λ p. inr p) (λ j. absurd j) i
+  inmail-snoc s (x ∷ mb) e i =
+      ⊎_elim (λ p. inl (inl p))
+        (λ j. ⊎_elim (λ k. inl (inr k)) (λ p. inr p) (inmail-snoc s mb e j))
+        i
+
+  inmail-tail : (s : ℕ) (mb : Mailbox S) → InMail S s (tail mb) → InMail S s mb
+  unfolding InMail
+  inmail-tail s [] i = absurd i
+  inmail-tail s (x ∷ mb) i = inr i
+
+  -- ── Slots ─────────────────────────────────────────────────────────────────
+
+  -- A slot read after one slot is written: the written one, or an old one.
+  slothas-upd : (sl : Slots S) (x : S.Worker) (nw : Slot S.Code) (y : S.Worker) (s : ℕ)
+      → SlotHas S (upd S.dec_worker sl x nw y) s
+      → ((x ≡ y) × SlotHas S nw s) ⊎ SlotHas S (sl y) s
+  slothas-upd sl x nw y s i =
+      upd_cases S.dec_worker
+        (λ (v : Slot S.Code). SlotHas S v s → ((x ≡ y) × SlotHas S nw s) ⊎ SlotHas S (sl y) s)
+        sl x nw y
+        (λ p j. inl (p, j))
+        (λ np j. inr j)
+        i
+
+  -- ── One generation ────────────────────────────────────────────────────────
+
+  neat-up : (n n' : ℕ) (mb : Mailbox S) (sl : Slots S)
+      → ltb n (suc n') ≡ true
+      → Neat S n mb sl
+      → Neat S n' mb sl
+  neat-up n n' mb sl le h = record {
+    under = under-up n n' mb le h.under;
+    sorted = h.sorted;
+    slot_lt = λ x s i. ltb-leb s n n' (h.slot_lt x s i) le;
+    slot_mail = h.slot_mail;
+    slot_slot = h.slot_slot
+  }
+
+  neatlife-up : (n n' : ℕ) (l : LifeOf S)
+      → ltb n (suc n') ≡ true
+      → NeatLife S n l
+      → NeatLife S n' l
+  unfolding NeatLife
+  neatlife-up n n' no_gen le h = tt
+  neatlife-up n n' (live stg mb sl) le h = neat-up n n' mb sl le h
+
+  has-lt : (n : ℕ) (l : LifeOf S) (s : ℕ) → NeatLife S n l → Has S l s → ltb s n ≡ true
+  unfolding NeatLife Has
+  has-lt n no_gen s h i = absurd i
+  has-lt n (live stg mb sl) s h i =
+      ⊎_elim (λ j. under-lt n mb s h.under j) (λ j. h.slot_lt j.0 s j.1) i
+
+  -- a generation that has just started
+  neat-empty : (n : ℕ) → Neat S n [] (λ y. empty)
+  unfolding Under Sorted SlotHas
+  neat-empty n = record {
+    under = tt;
+    sorted = tt;
+    slot_lt = λ x s i. absurd i;
+    slot_mail = λ x s i j. absurd i;
+    slot_slot = λ x y s ne i j. absurd i
+  }
+
+  -- the mailbox takes the message with the next number
+  neat-accept : (n : ℕ) (mb : Mailbox S) (sl : Slots S) (m : S.Msg)
+      → Neat S n mb sl
+      → Neat S (suc n) (mb ++ [ (n, m) ]) sl
+  neat-accept n mb sl m h = record {
+    under =
+      under-snoc (suc n) mb (n, m)
+        (under-up n (suc n) mb (ltb-step n (suc n) (ltb-self n)) h.under)
+        (ltb-self n);
+    sorted = sorted-snoc n mb m h.sorted h.under;
+    slot_lt = λ x s i. ltb-step s n (h.slot_lt x s i);
+    slot_mail = λ x s i j.
+      ⊎_elim (λ k. h.slot_mail x s i k)
+        (λ p.
+          clash (subst (λ (t : ℕ). ltb t n ≡ true) (sym p) (h.slot_lt x s i)) (ltb-irrefl n))
+        (inmail-snoc s mb (n, m) j);
+    slot_slot = h.slot_slot
+  }
+
+  -- a slot takes the next number
+  neat-set : (n : ℕ) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (nw : Slot S.Code)
+      → ((s : ℕ) → SlotHas S nw s → n ≡ s)
+      → Neat S n mb sl
+      → Neat S (suc n) mb (upd S.dec_worker sl x nw)
+  neat-set n mb sl x nw is h = record {
+    under = under-up n (suc n) mb (ltb-step n (suc n) (ltb-self n)) h.under;
+    sorted = h.sorted;
+    slot_lt = λ y s i.
+      ⊎_elim (λ a. subst (λ (t : ℕ). ltb t (suc n) ≡ true) (is s a.1) (ltb-self n))
+        (λ j. ltb-step s n (h.slot_lt y s j))
+        (slothas-upd sl x nw y s i);
+    slot_mail = λ y s i j.
+      ⊎_elim
+        (λ a.
+          clash (under-lt n mb s h.under j)
+            (subst (λ (t : ℕ). ltb t n ≡ false) (is s a.1) (ltb-irrefl n)))
+        (λ k. h.slot_mail y s k j)
+        (slothas-upd sl x nw y s i);
+    slot_slot = λ y z s ne i j.
+      ⊎_elim
+        (λ a.
+          ⊎_elim (λ b. ne (sym a.0 ∙ b.0))
+            (λ k.
+              clash (h.slot_lt z s k)
+                (subst (λ (t : ℕ). ltb t n ≡ false) (is s a.1) (ltb-irrefl n)))
+            (slothas-upd sl x nw z s j))
+        (λ k.
+          ⊎_elim
+            (λ b.
+              clash (h.slot_lt y s k)
+                (subst (λ (t : ℕ). ltb t n ≡ false) (is s b.1) (ltb-irrefl n)))
+            (λ k'. h.slot_slot y z s ne k k')
+            (slothas-upd sl x nw z s j))
+        (slothas-upd sl x nw y s i)
+  }
+
+  -- the mailbox and the slots keep their numbers, or drop some
+  neat-shrink : (n : ℕ) (mb mb' : Mailbox S) (sl sl' : Slots S)
+      → Under S n mb'
+      → Sorted S mb'
+      → ((s : ℕ) → InMail S s mb' → InMail S s mb)
+      → ((y : S.Worker) (s : ℕ) → SlotHas S (sl' y) s → SlotHas S (sl y) s)
+      → Neat S n mb sl
+      → Neat S n mb' sl'
+  neat-shrink n mb mb' sl sl' u so fm fs h = record {
+    under = u;
+    sorted = so;
+    slot_lt = λ y s i. h.slot_lt y s (fs y s i);
+    slot_mail = λ y s i j. h.slot_mail y s (fs y s i) (fm s j);
+    slot_slot = λ y z s ne i j. h.slot_slot y z s ne (fs y s i) (fs z s j)
+  }
+
+  -- a pending slot is overwritten with its own number
+  kept-slot :
+      (sl : Slots S) (x : S.Worker) (nw old : Slot S.Code) (y : S.Worker) (s : ℕ)
+      → sl x ≡ old
+      → ((t : ℕ) → SlotHas S nw t → SlotHas S old t)
+      → SlotHas S (upd S.dec_worker sl x nw y) s
+      → SlotHas S (sl y) s
+  kept-slot sl x nw old y s pn f i =
+      ⊎_elim
+        (λ a.
+          subst (λ (k : S.Worker). SlotHas S (sl k) s) a.0
+            (subst (λ (v : Slot S.Code). SlotHas S v s) (sym pn) (f s a.1)))
+        (λ j. j)
+        (slothas-upd sl x nw y s i)
+
+  -- ── The numbers of a generation after a change ────────────────────────────
+
+  -- A number that is there after the change was there before, or it is not
+  -- below `n`: it is the one that was taken.
+  accept-has :
+      (n : ℕ) (stg stg' : Stage S.St) (mb : Mailbox S) (sl : Slots S) (m : S.Msg) (s : ℕ)
+      → Has S (live stg' (mb ++ [ (n, m) ]) sl) s
+      → Has S (live stg mb sl) s ⊎ (ltb s n ≡ false)
+  unfolding Has
+  accept-has n stg stg' mb sl m s i =
+      ⊎_elim
+        (λ j.
+          ⊎_elim (λ k. inl (inl k))
+            (λ p. inr (subst (λ (t : ℕ). ltb t n ≡ false) p (ltb-irrefl n)))
+            (inmail-snoc s mb (n, m) j))
+        (λ k. inl (inr k))
+        i
+
+  set-has :
+      (n : ℕ) (stg stg' : Stage S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker)
+      (nw : Slot S.Code) (s : ℕ)
+      → ((t : ℕ) → SlotHas S nw t → n ≡ t)
+      → Has S (live stg' mb (upd S.dec_worker sl x nw)) s
+      → Has S (live stg mb sl) s ⊎ (ltb s n ≡ false)
+  unfolding Has
+  set-has n stg stg' mb sl x nw s is i =
+      ⊎_elim (λ j. inl (inl j))
+        (λ k.
+          ⊎_elim
+            (λ a. inr (subst (λ (t : ℕ). ltb t n ≡ false) (is s a.1) (ltb-irrefl n)))
+            (λ j. inl (inr (k.0, j)))
+            (slothas-upd sl x nw k.0 s k.1))
+        i
+
+  shrink-has :
+      (stg stg' : Stage S.St) (mb mb' : Mailbox S) (sl sl' : Slots S) (n s : ℕ)
+      → ((t : ℕ) → InMail S t mb' → InMail S t mb)
+      → ((y : S.Worker) (t : ℕ) → SlotHas S (sl' y) t → SlotHas S (sl y) t)
+      → Has S (live stg' mb' sl') s
+      → Has S (live stg mb sl) s ⊎ (ltb s n ≡ false)
+  unfolding Has
+  shrink-has stg stg' mb mb' sl sl' n s fm fs i =
+      ⊎_elim (λ j. inl (inl (fm s j))) (λ k. inl (inr (k.0, fs k.0 s k.1))) i
+
+  -- ── States ────────────────────────────────────────────────────────────────
+
+  -- The workers and the next number are the same.
+  same : (σ τ : State S) → τ.worker ≡ σ.worker → τ.seq ≡ σ.seq → Numbered S σ → Numbered S τ
+  same σ τ pw ps h = record {
+    each = λ w.
+      subst (λ (n : ℕ). NeatLife S n (τ.worker w).life) (sym ps)
+        (subst (λ (f : S.Worker → WS S). NeatLife S σ.seq (f w).life) (sym pw) (h.each w));
+    apart = λ w v s ne i j.
+      h.apart w v s ne
+        (subst (λ (f : S.Worker → WS S). Has S (f w).life s) pw i)
+        (subst (λ (f : S.Worker → WS S). Has S (f v).life s) pw j)
+  }
+
+  -- A worker read after one worker is written: the written one, or an old one.
+  has-upd : (f : S.Worker → WS S) (w : S.Worker) (ws : WS S) (a : S.Worker) (s : ℕ)
+      → Has S (upd S.dec_worker f w ws a).life s
+      → ((w ≡ a) × Has S ws.life s) ⊎ ((¬ (w ≡ a)) × Has S (f a).life s)
+  has-upd f w ws a s i =
+      upd_cases S.dec_worker
+        (λ (y : WS S).
+          Has S y.life s → ((w ≡ a) × Has S ws.life s) ⊎ ((¬ (w ≡ a)) × Has S (f a).life s))
+        f w ws a
+        (λ p j. inl (p, j))
+        (λ np j. inr (np, j))
+        i
+
+  -- A number of the written worker is none of another worker.
+  new-apart : (σ : State S) (w b : S.Worker) (s : ℕ)
+      → Numbered S σ
+      → ¬ (w ≡ b)
+      → Has S (σ.worker w).life s ⊎ (ltb s σ.seq ≡ false)
+      → Has S (σ.worker b).life s
+      → ⊥
+  new-apart σ w b s h ne o j =
+      ⊎_elim (λ i. h.apart w b s ne i j)
+        (λ nlt. clash (has-lt σ.seq (σ.worker b).life s (h.each b) j) nlt)
+        o
+
+  -- One worker is written. Its numbers are in order, and each of them was
+  -- its own before or is not below the old `seq`.
+  point : (w : S.Worker) (ws : WS S) (σ τ : State S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → NeatLife S τ.seq ws.life
+      → ((s : ℕ) → Has S ws.life s → Has S (σ.worker w).life s ⊎ (ltb s σ.seq ≡ false))
+      → Numbered S σ
+      → Numbered S τ
+  point w ws σ τ pw le hn fh h = record {
+    each = λ v.
+      subst (λ (f : S.Worker → WS S). NeatLife S τ.seq (f v).life) (sym pw)
+        (upd_cases S.dec_worker (λ (y : WS S). NeatLife S τ.seq y.life) σ.worker w ws v
+          (λ p. hn)
+          (λ np. neatlife-up σ.seq τ.seq (σ.worker v).life le (h.each v)));
+    apart = λ a b s ne i j.
+      ⊎_elim
+        (λ x.
+          ⊎_elim (λ y. ne (sym x.0 ∙ y.0))
+            (λ y. new-apart σ w b s h y.0 (fh s x.1) y.1)
+            (has-upd σ.worker w ws b s
+              (subst (λ (f : S.Worker → WS S). Has S (f b).life s) pw j)))
+        (λ x.
+          ⊎_elim (λ y. new-apart σ w a s h x.0 (fh s y.1) x.1)
+            (λ y. h.apart a b s ne x.1 y.1)
+            (has-upd σ.worker w ws b s
+              (subst (λ (f : S.Worker → WS S). Has S (f b).life s) pw j)))
+        (has-upd σ.worker w ws a s (subst (λ (f : S.Worker → WS S). Has S (f a).life s) pw i))
+  }
+
+  -- A live worker gets another mailbox, other slots or another stage.
+  relive :
+      (w : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (l : LifeOf S)
+      (σ τ : State S)
+      → (σ.worker w).life ≡ live stg mb sl
+      → τ.worker ≡ upd S.dec_worker σ.worker w (record (σ.worker w) { life = l })
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → (Neat S σ.seq mb sl → NeatLife S τ.seq l)
+      → ((s : ℕ) → Has S l s → Has S (live stg mb sl) s ⊎ (ltb s σ.seq ≡ false))
+      → Numbered S σ
+      → Numbered S τ
+  unfolding NeatLife
+  relive w stg mb sl l σ τ pl pw le fn fh h =
+      point w (record (σ.worker w) { life = l }) σ τ pw le
+        (fn (subst (λ (k : LifeOf S). NeatLife S σ.seq k) pl (h.each w)))
+        (λ s i.
+          subst (λ (k : LifeOf S). Has S k s ⊎ (ltb s σ.seq ≡ false)) (sym pl) (fh s i))
+        h
+
+  pub numbered-moves : (pick : Pick S) → Moves S pick (OfState S (Numbered S))
+  unfolding put_life put_worker put_slot with_slot raise lower NeatLife Has SlotHas InMail
+  numbered-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h.
+      relive w stg mb sl (live stg (mb ++ [ (σ.seq, m) ]) sl) σ _ pl refl
+        (ltb-step σ.seq (suc σ.seq) (ltb-self σ.seq))
+        (neat-accept σ.seq mb sl m)
+        (accept-has σ.seq stg stg mb sl m)
+        h;
+    exhausted = λ σ lg pp e h. same σ _ refl refl h;
+    ended = λ w r σ lg h.
+      point w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _ refl
+        (ltb-self σ.seq) tt (λ s i. absurd i) h;
+    halted = λ r σ lg dead h. same σ _ refl refl h;
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+      relive v stg mb sl (live stg mb (upd S.dec_worker sl x (pending σ.seq g r))) σ _ pl
+        (ap
+          (λ (l : LifeOf S).
+            upd S.dec_worker σ.worker v
+              (record (σ.worker v) { life = with_slot S l x (pending σ.seq g r) }))
+          pl)
+        (ltb-step σ.seq (suc σ.seq) (ltb-self σ.seq))
+        (neat-set σ.seq mb sl x (pending σ.seq g r) (λ s p. p))
+        (λ s. set-has σ.seq stg stg mb sl x (pending σ.seq g r) s (λ t p. p))
+        h;
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+      relive v stg mb sl (live stg mb (upd S.dec_worker sl x (pending s g r))) σ _ pl
+        (ap
+          (λ (l : LifeOf S).
+            upd S.dec_worker σ.worker v
+              (record (σ.worker v) { life = with_slot S l x (pending s g r) }))
+          pl)
+        (ltb-self σ.seq)
+        (λ nt.
+          neat-shrink σ.seq mb mb sl (upd S.dec_worker sl x (pending s g r)) nt.under nt.sorted
+            (λ t i. i)
+            (λ y t i. kept-slot sl x (pending s g r) (pending s g' r') y t pn (λ u p. p) i)
+            nt)
+        (λ t.
+          shrink-has stg stg mb mb sl (upd S.dec_worker sl x (pending s g r)) σ.seq t
+            (λ u i. i)
+            (λ y u i. kept-slot sl x (pending s g r) (pending s g' r') y u pn (λ z p. p) i))
+        h;
+    started = λ x σ lg ns ne h.
+      point x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ _ refl (ltb-self σ.seq) (neat-empty σ.seq)
+        (λ s i. ⊎_elim (λ j. absurd j) (λ k. absurd k.1) i)
+        h;
+    raised = λ s σ lg h. same σ _ refl refl h;
+    sup_started = λ s σ lg ns h. h;
+    lowered = λ s σ lg ns h. same σ _ refl refl h;
+    judged = λ s c r σ lg h. h;
+    noted = λ s c r σ lg e h. same σ _ refl refl h;
+    init_begun = λ w mb sl σ lg e ns pk pl h.
+      relive w created mb sl (live initializing mb sl) σ _ pl refl (ltb-self σ.seq)
+        (λ nt. nt)
+        (λ t. shrink-has created initializing mb mb sl sl σ.seq t (λ u i. i) (λ y u i. i))
+        h;
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+      relive w (ready st) mb sl (live running (tail mb) sl) σ _ pl refl (ltb-self σ.seq)
+        (λ nt.
+          neat-shrink σ.seq mb (tail mb) sl sl (under-tail σ.seq mb nt.under)
+            (sorted-tail mb nt.sorted)
+            (λ t i. inmail-tail t mb i)
+            (λ y t i. i)
+            nt)
+        (λ t.
+          shrink-has (ready st) running mb (tail mb) sl sl σ.seq t (λ u i. inmail-tail u mb i)
+            (λ y u i. i))
+        h;
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+      relive w (ready st) mb sl (live running mb (upd S.dec_worker sl x empty)) σ _ pl refl
+        (ltb-self σ.seq)
+        (λ nt.
+          neat-shrink σ.seq mb mb sl (upd S.dec_worker sl x empty) nt.under nt.sorted
+            (λ t i. i)
+            (λ y t i. kept-slot sl x empty (pending s g r) y t pn (λ u p. absurd p) i)
+            nt)
+        (λ t.
+          shrink-has (ready st) running mb mb sl (upd S.dec_worker sl x empty) σ.seq t
+            (λ u i. i)
+            (λ y u i. kept-slot sl x empty (pending s g r) y u pn (λ z p. absurd p) i))
+        h;
+    out_added = λ o σ lg g lt h. same σ _ refl refl h;
+    step_done = λ w r σ lg pr al h. same σ _ refl refl h;
+    settled = λ w st act stg mb sl σ lg pl h.
+      relive w stg mb sl (live (ready st) mb sl) σ _ pl refl (ltb-self σ.seq)
+        (λ nt. nt)
+        (λ t. shrink-has stg (ready st) mb mb sl sl σ.seq t (λ u i. i) (λ y u i. i))
+        h;
+    advanced = λ dt σ lg e ns nlt h. same σ _ refl refl h;
+    out_drained = λ σ lg e h. same σ _ refl refl h
+  }
+
+  init-numbered : Numbered S (init S)
+  unfolding init NeatLife Has SlotHas InMail
+  init-numbered = record {
+    each = λ w. neat-empty zero;
+    apart = λ w v s ne i j. ⊎_elim (λ a. absurd a) (λ k. absurd k.1) i
+  }
+
+  -- I-2 and the order of I-3 hold in every state that the initial state
+  -- reaches, by any inputs and under any scheduler.
+  pub reachable-numbered : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Numbered S (run S pick ins (fresh S (init S))).st
+  reachable-numbered wf pick ins =
+      reachable-moves S wf pick (OfState S (Numbered S)) (numbered-moves pick) init-numbered ins
