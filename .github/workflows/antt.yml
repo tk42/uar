@@ -108,7 +108,8 @@ jobs:
             uar.Uar.Example.coalesce-down \
             uar.Uar.Outputs.reachable-balanced \
             uar.Uar.Running.reachable-inv \
-            uar.Uar.Due.reachable-queued
+            uar.Uar.Due.reachable-queued \
+            uar.Uar.Progress.tick_begin-begins
           do
             rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
