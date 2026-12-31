@@ -4,7 +4,12 @@ from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 from std.Nat use ℕ
 from std.Path use refl, subst, sym, ◌≡◌
-from uar.Uar.Types use Spec, State, init, permanent, transient
+from uar.Uar.Io use
+    Input, Obs, advance_in, ctx_emit_in, ctx_send_in, drain_in, fail, init_ok, inject_in, next,
+    of_host, of_step, shutdown_in, tick_begin_in, tick_end_in, to_addr
+from uar.Uar.Model use model
+from uar.Uar.Step use Acc, fresh, run
+from uar.Uar.Types use Phase, Spec, front, init, permanent
 
 pub data W : Type 0 where
   wa wb : W
@@ -76,3 +81,49 @@ spec = record {
 init-queue : (init spec).queue ≡ [ wa, wb ]
 unfolding init
 init-queue = refl
+
+-- ── A run ───────────────────────────────────────────────────────────────────
+-- Both workers start. `wb` takes a job, emits, sends to `wa`, and fails: it is
+-- restarted, and `wa` is told. Later `wb` fails again inside the window; the
+-- budget is one restart, so the root gives up and the runtime stops.
+
+pub scenario : List (Input spec)
+scenario = [
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_host (inject_in tt wb (job 7) refl),
+  of_step tick_begin_in,
+  of_step (ctx_emit_in 7),
+  of_step (ctx_send_in (to_addr tt wa) ping refl),
+  of_step (tick_end_in (fail 9)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (next 1)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (next 2)),
+  of_host (advance_in 3),
+  of_host (inject_in tt wb (job 8) refl),
+  of_step tick_begin_in,
+  of_step (tick_end_in (fail 4)),
+  of_host drain_in,
+  of_host shutdown_in
+]
+
+pub scenario-end : Acc spec
+scenario-end = run spec front scenario (fresh spec (init spec))
+
+-- For `antt nf src/Uar/Example.antt NAME`.
+scenario-log : List (Obs W (Unit {0}) ℕ)
+unfolding model scenario scenario-end
+scenario-log = scenario-end.log
+
+scenario-phase : Phase
+unfolding model scenario scenario-end
+scenario-phase = scenario-end.st.phase
+
+scenario-drained : List ℕ
+unfolding model scenario scenario-end
+scenario-drained = scenario-end.st.drained
