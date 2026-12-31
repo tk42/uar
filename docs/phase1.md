@@ -2,11 +2,11 @@
 
 Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、その上で不変条件と性質を証明する段階である。本書は、何をモデルにしたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。ホスト操作(`tick` ほか)と整形式な入力列も定義した。証明したのは、実行キューの補題、不変条件 I-1〜I-12 のすべて、遷移とトレースの性質 S-1〜S-4、S-6、S-7、S-9、I-6 から出る TickBegin の性質、ホスト操作の入力が Invalid にならないこと、そして有界待ち BW-1 である。S-5、S-8、S-10、S-11、BW-2、BW-3 は未証明である。
+**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。ホスト操作(`tick` ほか)と整形式な入力列も定義した。証明したのは、実行キューの補題、不変条件 I-1〜I-12 のすべて、遷移とトレースの性質 S-1〜S-4、S-6、S-7、S-9、I-6 から出る TickBegin の性質、ホスト操作の入力が Invalid にならないこと、そして有界待ち BW-1 と BW-2 である。BW-2 は上界として証明した(§1.1)。S-5、S-8、S-10、S-11、BW-3 は未証明である。
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52901637601](https://github.com/tk42/uar/actions/runs/52901637601) で、`proofs/` の 1239 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52906580315](https://github.com/tk42/uar/actions/runs/52906580315) で、`proofs/` の 1312 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -34,6 +34,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 | `Uar/Exits.antt` | S-6 の証明 | §8 |
 | `Uar/Restarts.antt` | S-7 と S-9 の証明 | §8 |
 | `Uar/Waiting.antt` | BW-1 の証明 | §9 |
+| `Uar/Handing.antt` | BW-2 の証明 | §9 |
 | `Uar/Host.antt` | ホスト操作、操作の列から入力列への展開、ホスト向け出力。操作の入力が Invalid にならないことの証明 | §3.3 |
 | `Uar/Example.antt` | 小さなツリー(Supervisor 1つ)と、その上での実行 | — |
 | `Uar/Nested.antt` | 2段のツリーと、その上での実行 | — |
@@ -227,6 +228,31 @@ Pid の runtime 識別子は Runtime の存続期間を通じて同じなので�
 
 TickBegin が実際に step を始めることは、I-6 と TickBegin の性質から出る。先頭のワーカーは実行待ちなので、TickBegin が何もせずに戻ることはない。
 
+**BW-2(`Uar/Handing.antt` の `bw2`)。** スケジューラはキューの先頭を取るものとする。初期状態から任意のホスト操作の列 `before` を行った後の状態で、通し番号 s が w の世代の保留イベントの番号であり(`Has`。mailbox のメッセージか、Pending の slot)、その世代の保留イベントのうち番号が s より小さいものが高々 j 個であるとする(`rank` が j 以下)。続く操作の列 `ops` について、最初の操作の前と各操作の後で世代 (w, g) が Live であり(`Throughout`)、`ops` の `tick` のうち w の step を始めるものが j 回より多いなら(`wsteps`)、そのうち最初の j+1 回のどれかが始めた step が s を取る(`Hands`)。
+
+「s を取る」は、その `tick` の後の観測列に、通し番号 s を持つ w の StepBegan があること(`Began`)として述べた。s は `before` の後で保留中なので、それより前の step が s を取ったことはない(`Link` の `gone`)。
+
+文書の述べ方との違いは4点ある。
+
+- 文書は「s より小さいものがちょうど j 個」に対して「j+1 回目の step」と言う。証明したのは上界で、「高々 j 個」に対して「最初の j+1 回のどれか」である。ちょうど j 個のときに j+1 回目より前には渡されないこと(下界)は証明していない。
+- (A1) は仮定していない。(A2) を求めるのは操作の境目だけである。どちらも BW-1 と同じである。
+- w の step は、TickBegin が `StartStep(w, …)` と答えた `tick` として数える(`starts`)。init は数えない。その step が世代 g のものであることは、(A2) から出る。
+- 文書の注記「e が Pending の slot である場合、引き渡される Down の内容は、引渡しの時点の slot の内容である」は、この定理には入っていない。定理が述べるのは通し番号の引渡しである。
+
+`hands` は同じことを、初期状態から到達したとは限らない状態について述べる。必要なのは、step の間にあること(`Calm`)と、始まった step と状態の関係(`Link`、S-2 と S-3 の証明で使ったもの)である。
+
+`rank` は、mailbox のメッセージのうち通し番号が s より小さいものの数と、`workers` の各ワーカーについての slot のうち Pending で通し番号が s より小さいものの数の和である。どのワーカーも `workers` にちょうど1回現れる(`WellFormed` の `every_worker`)ので、slot は1回ずつ数えられる。
+
+証明は、この数を20種類の変更すべてについて追う(`track-moves`)。追う性質は「w の世代番号は g 以上である。世代番号が g で世代が Live なら、w の step がすでに s を取ったか、s が保留中で、s より小さい保留中の番号が m 個未満である」で、`Link` と合わせて保つ。根拠は次のとおりである。
+
+- 新しい通し番号は `seq` から取る。s は保留中なので `seq` より小さい(I-2)。したがって deliver と notify は、s より小さい番号を増やさない。slot の上書きは番号を変えない。
+- TickBegin が w の step を始めるとき、取り出す番号は s であるか、s より小さい。nextEvent は保留中の最小の番号を取るからである(`Uar/Began.antt` の `msg-stays` と `down-stays`)。後者の場合、数は1つ減る。
+- 世代の終了と再起動は、BW-1 と同じく世代番号で扱う。
+
+上界 m の動きは2通りあり、BW-1 と同じ形で扱った。w の step を始める TickBegin では m+1 から m になる。それ以外の入力では m のままである。どちらであるかは TickBegin の出力で分ける。出力が `StartStep(w, …)` なら、キューの先頭は w で、その stage は Created でない(`starts-found`)。これを TickBegin の変更に渡す(`MovesAt` の `B`、ここでは `Turn`)。
+
+BW-1 と違い、I-6 は使わない。数えるのは実際に始まった step だからである。
+
 **実行キューの補題(`Uar/Queue.antt`)。** 判定可能な等号を持つ任意のワーカー型について証明した。Phase 0 の項目7で未確認として残した「ワーカーを固定しない証明の書きやすさ」は、この範囲では問題がなかった。
 
 - `enqueue` は、キューに無かったワーカーをちょうど1回入れ、すでにあるワーカーの回数を変えず、他のワーカーの回数も変えない。
@@ -275,8 +301,8 @@ TickBegin が実際に step を始めることは、I-6 と TickBegin の性質�
 
 ### 1.3 成功が空虚でないことの確認
 
-- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`reachable-taken`(ホスト操作)、`reachable-moves`、`reachable-bounds`(I-1 と I-11)、`reachable-budget`(I-10)、`pid-never-again`(S-1)、`reachable-numbered`(I-2 と I-3 の順序)、`reachable-link`(S-2 と S-3)、`none-after-exit`(S-4)、`down-names-last`(S-6)、`start_worker-fresh`(S-7)、`decided-not-shutdown`(S-9)、`bw1`(BW-1)、`Queue` の補題2つ、`scenario-log-is`、`scenario-answers-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
-- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は63通りで、すべて拒否された。
+- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`reachable-taken`(ホスト操作)、`reachable-moves`、`reachable-bounds`(I-1 と I-11)、`reachable-budget`(I-10)、`pid-never-again`(S-1)、`reachable-numbered`(I-2 と I-3 の順序)、`reachable-link`(S-2 と S-3)、`none-after-exit`(S-4)、`down-names-last`(S-6)、`start_worker-fresh`(S-7)、`decided-not-shutdown`(S-9)、`bw1`(BW-1)、`bw2`(BW-2)、`Queue` の補題2つ、`scenario-log-is`、`scenario-answers-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
+- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は63通り、定理を述べる定義と仮定に対する変異は5通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
   - 2段のツリーでの評価が見つけるもの: 部分木の再起動で、部分木の外のワーカーも始める(`opening-log-is`)、エスカレーションで、部分木の外のワーカーも終了させる(`opening-log-is`)、部分木を宣言順に終了させる(`rootfail-log-is`)、部分木を落とすときに履歴を残す(`opening-mid-history`)。
   - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-outs`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
@@ -298,6 +324,7 @@ TickBegin が実際に step を始めることは、I-6 と TickBegin の性質�
   - S-7 の証明が見つけるもの: 再起動したワーカーを Created 以外の stage にする(`start_worker-fresh`)。
   - S-9 の証明が見つけるもの: StopSelf の世代を Shutdown として terminate に渡す(`end_active-at`)。
   - BW-1 の証明が見つけるもの: 起こされたワーカーをキューの先頭に入れる(`within-wake`)、`enqueue` が先頭に加える(`within-add_if`)。
+  - BW-2 の証明が見つけるもの。この5つはモデルではなく、定理を述べる定義と仮定を変える: どのワーカーの step も w の step として数える(`starts-slot`)、init を step として数える(`starts-life`)、s より小さい番号を数えるときに slot を除く(`kept-down`)、mailbox を除く(`kept-msg`)、step の回数の仮定を1回分弱める(`bw2`)。
   - `Uar/Moves.antt` の証明が見つけるもの: terminate が世代を終了させずに再起動へ進む(`terminate-at`)。この変異は、証明がモデルの式をそのまま書いている箇所で拒否される。「再起動するワーカーは世代を持たない」の根拠が失われることを、拒否の理由として直接は示していない。
   - 補題が見つけるもの: キューに二重に入れる。
 
@@ -325,7 +352,7 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 ## 3. まだ無いもの
 
-- **証明。** S-5、S-8、S-10、S-11、BW-2、BW-3。不変条件(I-1〜I-12)はすべて済んだ。
+- **証明。** S-5、S-8、S-10、S-11、BW-3。BW-2 の下界(ちょうど j 個のときに j+1 回目より前には渡されないこと)。不変条件(I-1〜I-12)はすべて済んだ。
 - **ツリーの整形式性の残り。** いまあるのは「どのワーカーも `workers` にちょうど1回現れる」と「祖先の列は、空であるか、親と親の祖先の列をつないだものである」の2つである。根が1つである、watches が自分自身を含まず重複しない、`cap ≥ 1`、`W ≥ 1` は、それを使う証明を書くときに `WellFormed` に加える。`Runtime::new` の検査(§2.2)に対応する。
 - **整形式性の逆向き。** Invalid と答えられない入力列が、必ず操作の列の展開であること(§1.1)。
 
@@ -335,10 +362,9 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 Rattle の契約からモデルを参照する(設計書 §14.1 の項目8)ときに、Rattle の整数がどちらの自然数に対応するかで、この選択は決まる可能性が高い。項目8の結果を見てから決める。算術を含まない不変条件(I-8、I-9)は済んだ。残る不変条件は、どれも数の順序か長さの比較を含む。
 
-項目8は Rattle のビルドを待つので、残りの証明をそれまで止めることはしない。順序についての事実を少数の補題(`Uar/Cases.antt`)にまとめ、不変条件の証明はその補題だけを使って書く。表現を変えることになった場合に書き直すのは、その補題である。I-1、I-2、I-3、I-10、I-11、S-1〜S-4、S-6、S-7、S-9、BW-1 はこの進め方で書けた。補題は13個で、どれも数行の帰納法である。
+項目8は Rattle のビルドを待つので、残りの証明をそれまで止めることはしない。順序についての事実を少数の補題(`Uar/Cases.antt`)にまとめ、不変条件の証明はその補題だけを使って書く。表現を変えることになった場合に書き直すのは、その補題である。I-1、I-2、I-3、I-10、I-11、S-1〜S-4、S-6、S-7、S-9、BW-1、BW-2 はこの進め方で書けた。補題は13個で、どれも数行の帰納法である。
 
 ## 5. 次の作業
 
-1. BW-2 を述べ、証明する。通し番号の順序(`Uar/Numbers.antt`)と、nextEvent が最小の通し番号を取ること(`Uar/Began.antt`)を使う。
-2. BW-3 を、BW-1 と BW-2 から組み立てる。
-3. 残りの S-5、S-8、S-10、S-11 に進む。
+1. BW-3 を、BW-1 と BW-2 から組み立てる。
+2. 残りの S-5、S-8、S-10、S-11 に進む。
