@@ -1,0 +1,24 @@
+# Mutants of refine/ (see mutants.sh). Each changes the kernel over native
+# numbers so that it no longer does what the model does; the proof named at
+# the end must be refused.
+#
+# name | file(s) | sed expression | declaration that must be refused
+
+# deliver
+seq-not-advanced|src/Kernel.antt|s/^              seq = suc c\.seq;$/              seq = c.seq;/|live-sim
+cap-off-by-one|src/Kernel.antt|s/cond (ltb (length mb) (get_or cfg\.caps w zero))/cond (ltb (length mb) (suc (get_or cfg.caps w zero)))/|live-sim
+message-number-ahead|src/Kernel.antt|s/life = c_live stg (mb ++ \[ (c\.seq, m) \]) sl });$/life = c_live stg (mb ++ [ (suc c.seq, m) ]) sl });/|live-sim
+worker-in-wrong-place|src/Kernel.antt|s/workers = set c\.workers w (record/workers = set c.workers (suc w) (record/|live-sim
+created-is-woken|src/Kernel.antt|s/^c_wake created w q = q$/c_wake created w q = c_enqueue w q/|wake-sim
+enqueue-twice|src/Kernel.antt|s/^c_enqueue w q = cond (c_has w q) q (q ++ \[ w \])$/c_enqueue w q = q ++ [ w ]/|enqueue-sim
+pid-ignores-generation|src/Kernel.antt|s/^c_gen_ok (c_pid r w g') g = eqb g' g$/c_gen_ok (c_pid r w g') g = true/|gen-sim
+addr-reports-gone|src/Kernel.antt|s/^c_miss (c_addr r w) m = not_running m$/c_miss (c_addr r w) m = gone m/|miss-sim
+stopped-accepts|src/Kernel.antt|s/^  c_deliver_phase d m c (stopped r) = (c, send_stopped m)$/  c_deliver_phase d m c (stopped r) = (c, accepted)/|phase-sim
+wrong-runtime-delivers|src/Kernel.antt|s/cond (eqb (c_dest_rid d) cfg\.rid) (c_deliver_phase/cond true (c_deliver_phase/|deliver-sim
+
+# the numbers
+unary-forgets-one|src/Numbers.antt|s/^unary (suc n) = M\.suc (unary n)$/unary (suc n) = unary n/|back
+
+# the sample: what the kernel computes on a concrete state
+sample-is-full|src/Kernel.antt|s/^        (c, full m)$/        (c, accepted)/|live-sim
+sample-second-mailbox|src/Sample.antt|s/^ix_w E\.wa = zero$/ix_w E.wa = suc zero/|ix-apart

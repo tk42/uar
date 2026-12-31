@@ -14,10 +14,13 @@
 # made in each. Uar/Moves.antt restates the changes of the model, so a mutant
 # of the model that is to reach a proof built on it changes both alike.
 #
-# usage: mutants.sh ANTT PROOFS_DIR
+# usage: mutants.sh ANTT PROOFS_DIR [LIST]
 #   ANTT        path of the antt binary
 #   PROOFS_DIR  the proofs directory; the copy is made beside it, because the
 #               project file mounts the standard library by a relative path
+#   LIST        a file of mutants for another project (refine/), one on a
+#               line in the form of the entries below; without it the
+#               mutants are those of proofs/, listed in this file
 set -u
 
 antt=$(realpath "$1")
@@ -166,6 +169,10 @@ mutants=(
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
+
+if [ $# -ge 3 ]; then
+  mapfile -t mutants < <(grep -v -e '^#' -e '^$' "$3")
+fi
 
 check() {
   local status=0

@@ -6,3 +6,4 @@
 pub mod Deliver
 pub mod Kernel
 pub mod Numbers
+pub mod Sample

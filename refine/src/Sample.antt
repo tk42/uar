@@ -1,0 +1,120 @@
+-- A tree of the model that is numbered, and one deliver on it.
+--
+-- The tree is that of proofs/src/Uar/Example.antt: one supervisor, the
+-- workers `wa` and `wb`. This module shows that the hypotheses of
+-- Deliver.antt can be met (`frame`, `first-sim`), and what the kernel
+-- computes on a concrete state.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from native.List use get_or, length
+from native.Nat use suc-ne-zero
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, sym, ◌≡◌
+use uar.Uar.Example as E
+from uar.Uar.Io use accepted, to_addr
+from uar.Uar.Step use deliver
+from uar.Uar.Types use active, created, init
+from uar_refine.Deliver use Agree, Frame, KS, LSim, Sim, WSim, deliver-sim, dest_down, ixs, mb_up
+from uar_refine.Kernel use
+    c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_gen_ok, c_live,
+    c_wake
+from uar_refine.Numbers use unary
+
+-- `wa` is at the place 0, `wb` at the place 1.
+abbrev pub ix_w : E.W → ℕ
+ix_w E.wa = zero
+ix_w E.wb = suc zero
+
+ix-apart : (v w : E.W) → ix_w v ≡ ix_w w → v ≡ w
+ix-apart E.wa E.wa e = refl
+ix-apart E.wa E.wb e = absurd (suc-ne-zero zero (sym e))
+ix-apart E.wb E.wa e = absurd (suc-ne-zero zero e)
+ix-apart E.wb E.wb e = refl
+
+cap-same : (w : E.W) → E.spec.cap w ≡ unary (get_or [ 2, 2 ] (ix_w w) zero)
+cap-same E.wa = refl
+cap-same E.wb = refl
+
+-- The slots are not read by deliver; any relation on them does here.
+abbrev pub frame : Frame E.spec
+frame = record {
+  cfg = record { rid = zero; caps = [ 2, 2 ]; seq_max = 8 };
+  ix = ix_w;
+  rx = λ r. zero;
+  Slots = λ w sl sl'. Unit {0};
+  apart = ix-apart;
+  rid_apart = λ a b e. refl;
+  same_rid = refl;
+  same_cap = cap-same;
+  same_seq_max = refl;
+}
+
+-- The first state of the kernel: both workers created, both in the queue.
+abbrev pub first : KS E.spec
+first = record {
+  phase = active;
+  now = zero;
+  seq = zero;
+  workers = [
+    record { gen = zero; life = c_live created [] [] },
+    record { gen = zero; life = c_live created [] [] }
+  ];
+  sups = [ record { up = true; history = [] } ];
+  queue = [ zero, suc zero ];
+  running = none;
+  outbox = [];
+}
+
+first-worker : (w : E.W)
+    → WSim E.spec frame w (get_or first.workers (ix_w w) c_dead) ((init E.spec).worker w)
+unfolding init LSim mb_up
+first-worker E.wa = (refl, (refl, (refl, tt)))
+first-worker E.wb = (refl, (refl, (refl, tt)))
+
+first-inside : (w : E.W) → ix_w w < length first.workers
+first-inside E.wa = omega
+first-inside E.wb = omega
+
+-- It stands for the first state of the model.
+pub first-sim : Sim E.spec frame first (init E.spec)
+unfolding init ixs
+first-sim = record {
+  phase = refl;
+  now = refl;
+  seq = refl;
+  worker = first-worker;
+  inside = first-inside;
+  queue = refl;
+  outbox = refl;
+}
+
+-- `ping` is delivered to `wa` in the first state: the kernel and the model
+-- stay together and answer the same.
+pub sample-agrees :
+    Agree E.spec frame
+      (c_deliver frame.cfg (dest_down E.spec frame (to_addr tt E.wa)) E.ping first)
+      (deliver E.spec (to_addr tt E.wa) E.ping (init E.spec))
+sample-agrees = deliver-sim E.spec frame (to_addr tt E.wa) E.ping first (init E.spec) first-sim
+
+-- What the kernel computes: the message is accepted,
+sample-answer : (c_deliver frame.cfg (c_addr zero zero) E.ping first).1 ≡ accepted
+unfolding c_deliver c_deliver_phase c_deliver_life c_deliver_live c_gen_ok
+sample-answer = refl
+
+-- it takes the number 0 and stands in the mailbox at the place 0,
+sample-mailbox :
+    (get_or (c_deliver frame.cfg (c_addr zero zero) E.ping first).0.workers zero c_dead).life
+    ≡ c_live created [ (zero, E.ping) ] []
+unfolding c_deliver c_deliver_phase c_deliver_life c_deliver_live c_gen_ok
+sample-mailbox = refl
+
+-- the next number is 1, and the queue is as it was: a worker that is created
+-- is in the queue already.
+sample-seq : (c_deliver frame.cfg (c_addr zero zero) E.ping first).0.seq ≡ suc zero
+unfolding c_deliver c_deliver_phase c_deliver_life c_deliver_live c_gen_ok
+sample-seq = refl
+
+sample-queue : (c_deliver frame.cfg (c_addr zero zero) E.ping first).0.queue ≡ [ zero, suc zero ]
+unfolding c_deliver c_deliver_phase c_deliver_life c_deliver_live c_gen_ok c_wake
+sample-queue = refl

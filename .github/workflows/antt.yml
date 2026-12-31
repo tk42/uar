@@ -194,6 +194,13 @@ jobs:
         run: |
           uar/tests/negative/antt/mutants.sh rattle/antt/target/release/antt uar/proofs
 
+      - name: Mutation tests of the refinement
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache-refine-mutants
+        run: |
+          mkdir -p "$ANTT_CACHE_DIR"
+          uar/tests/negative/antt/mutants.sh rattle/antt/target/release/antt uar/refine uar/tests/negative/antt/refine.mutants
+
       - name: Summarize check
         if: always()
         run: |

@@ -20,14 +20,13 @@ from std.Logic use ite
 use std.Nat as M
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Cases use never
-from uar.Uar.Io use
-    accepted, full, gone, not_running, send_stopped, to_addr, to_pid, wrong_runtime
+from uar.Uar.Io use to_addr, to_pid
 from uar.Uar.Queue use add_if, bump, count, enqueue
 from uar.Uar.Step use
     DestOf, LifeOf, Mailbox, Send, Slots, WS, deliver, deliver_life, deliver_live, deliver_phase,
     gen_ok, miss, put_life, put_worker, wake_stage
 from uar.Uar.Types use
-    Phase, Slot, Spec, Stage, State, active, counter_exhausted, created, eqb as model_eqb,
+    Phase, Slot, Spec, Stage, State, active, created, eqb as model_eqb,
     initializing, live, ltb as model_ltb, no_gen, pos, ready, running, stopped, stopping
 from uar.Uar.Update use upd, upd-other, upd-same
 from uar_refine.Kernel use
