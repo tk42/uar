@@ -6,7 +6,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52883494883](https://github.com/tk42/uar/actions/runs/52883494883) で、`proofs/` の 707 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52884300378](https://github.com/tk42/uar/actions/runs/52884300378) で、`proofs/` の 746 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -24,7 +24,8 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 | `Uar/Local.antt` | ワーカーごとの不変条件のための汎用の定理 | — |
 | `Uar/Mailbox.antt` | I-4 と、I-3 の容量の部分の証明 | §7 |
 | `Uar/Subtree.antt` | I-9 の証明 | §7 |
-| `Uar/Example.antt` | 小さなツリーと、その上での実行 | — |
+| `Uar/Example.antt` | 小さなツリー(Supervisor 1つ)と、その上での実行 | — |
+| `Uar/Nested.antt` | 2段のツリーと、その上での実行 | — |
 
 ### 1.1 証明したもの
 
@@ -117,11 +118,25 @@ Core Semantics §7 の文言に合わせた形は、ここから導いて別の�
 
 2つ目の実行は、`wb` を優先するスケジューラで行った。遷移関数が `pick` を引数に取ることの確認でもある。
 
+2段のツリーでも実行した(`Uar/Nested.antt`)。根 `top` の下にワーカー `wa` と Supervisor `mid` があり、`mid` の下にワーカー `wb` と `wc` がある。`wa` は `wc` を watch する。どの Supervisor も、5 の窓の中で再起動を1回まで許す。このツリーが `WellFormed` を満たすことを `spec-wf` で示した。`chain` の、祖先の列が空でない場合の実例になる。
+
+| 定理 | 確かめたこと |
+| --- | --- |
+| `opening-log-is` | `mid` が再起動を諦めると、まず `mid` の部分木が終了し、次に親の `top` が、理由 RestartLimit で `mid` について判断する。`top` は部分木を再起動する。部分木のワーカーは宣言順に、それぞれ新しい世代で始まる。部分木の外の `wa` は再起動されない |
+| `opening-mid-up`、`opening-mid-history`、`opening-top-history` | 再起動された `mid` は稼働中で、履歴は空である。試行は `top` の履歴に残る |
+| `nested-log-is` | `wa` は `wc` の Down を、終了した世代と理由 Shutdown とともに受け取る。再起動後の `wb` の最初の失敗には、`mid` が再起動で応じる(履歴が空から始まるため)。`mid` が再び諦めると、`top` には再起動の余りが無く、エスカレーションは根に達して Runtime が止まる |
+| `rootfail-log-is` | 根が諦めるとき、部分木のワーカーは宣言の逆順に終了する。観測される SupExited は根のものだけである |
+
+期待する観測イベントの列は、Core Semantics から手で導いて書いた。モデルの計算結果を写したものではない。3つの列とも、書き直すことなく受理された。
+
+この評価は、I-9 の証明と同じ手続き(`climb`、`kill_subtree`、`start_subtree`)を通る。証明は「落ちた Supervisor の下に何も残らない」ことを示すが、「正しいワーカーを、正しい順序で終了させ、再起動する」ことは示さない。後者をこの評価が確かめる。
+
 ### 1.3 成功が空虚でないことの確認
 
-- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`Queue` の補題2つ、`scenario-log-is`、`coalesce-down` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
-- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は26通りで、すべて拒否された。
+- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`Queue` の補題2つ、`scenario-log-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
+- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は30通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
+  - 2段のツリーでの評価が見つけるもの: 部分木の再起動で、部分木の外のワーカーも始める(`opening-log-is`)、エスカレーションで、部分木の外のワーカーも終了させる(`opening-log-is`)、部分木を宣言順に終了させる(`rootfail-log-is`)、部分木を落とすときに履歴を残す(`opening-mid-history`)。
   - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-outs`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
   - I-5 と I-7 の証明が見つけるもの: halt がキューを空にしない(`halt-calm`)、Inject がカウンタ枯渇の後に halt しない(`do_inject-inv`)、TickBegin が `running` を設定しない(`begin_life-inv`)、TickEnd が stage を Ready に戻さない(`settle_life-quiet`)。
   - I-6 の証明が見つけるもの: 世代の終了でキューから除かない(`end_generation-queued`)、TickBegin でキューから除かない(`begin_life-queued`)、メッセージの受理で起こさない(`deliver_live-queued`)、Down の通知で起こさない(`notify_slot-queued`)、保留イベントが無いのにキューへ戻す(`settle_life-queued`)。
@@ -153,7 +168,6 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 - **証明。** I-1、I-2、I-3 の順序の部分、I-8、I-10、I-11、S-1〜S-11、BW-1〜BW-3。
 - **ツリーの整形式性の残り。** いまあるのは「どのワーカーも `workers` にちょうど1回現れる」と「祖先の列は、空であるか、親と親の祖先の列をつないだものである」の2つである。根が1つである、watches が自分自身を含まず重複しない、`cap ≥ 1`、`W ≥ 1` は、それを使う証明を書くときに `WellFormed` に加える。`Runtime::new` の検査(§2.2)に対応する。
 - **ホスト操作 `tick`。** いまあるのは入力1つごとの遷移である。TickBegin から TickEnd までをまとめた操作と、その結果(Progress、Idle、Stopped)は未定義である。整形式な入力列の定義(§3.3)もまだ無い。
-- **監視ツリーが2段以上の例。** 例は Supervisor が1つなので、親への再帰的なエスカレーションと部分木の再起動は、評価では確かめていない。`WellFormed` の `chain` も、祖先の列が空の場合でしか実例を示していない。
 
 ## 4. 決める必要があること
 
@@ -163,8 +177,7 @@ Rattle の契約からモデルを参照する(設計書 §14.1 の項目8)と�
 
 ## 5. 次の作業
 
-1. 監視ツリーが2段の例を加える。`WellFormed` を示し、親へのエスカレーションと部分木の再起動を評価で確かめる。
-2. I-8 を証明する。
-3. ホスト操作 `tick` と整形式な入力列を定義する。BW-1〜BW-3 の言明に要る。
-4. 数の表現を決めた後、I-1、I-2、I-3 の順序の部分、I-10、I-11 を証明する。
-5. S-1〜S-11、BW-1〜BW-3 に進む。
+1. I-8 を証明する。
+2. ホスト操作 `tick` と整形式な入力列を定義する。BW-1〜BW-3 の言明に要る。
+3. 数の表現を決めた後、I-1、I-2、I-3 の順序の部分、I-10、I-11 を証明する。
+4. S-1〜S-11、BW-1〜BW-3 に進む。

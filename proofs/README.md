@@ -28,6 +28,7 @@ on the Rattle implementation.
     src/Uar/Mailbox.antt   proof of I-4 and of the bound of I-3
     src/Uar/Subtree.antt   proof of I-9
     src/Uar/Example.antt   a small tree, and runs of the model on it
+    src/Uar/Nested.antt    a tree of two levels, and runs of the model on it
 
 `docs/phase1.md` records what is modelled, what is proved, and what is not.
 

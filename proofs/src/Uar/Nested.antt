@@ -1,7 +1,7 @@
 -- A tree of two levels on which the model is evaluated. The supervisor `top`
 -- has the worker `wa` and the supervisor `mid`; `mid` has the workers `wb`
 -- and `wc`. The worker `wa` watches `wc`.
-from std.Bool use Bool, true
+from std.Bool use true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Nat use ℕ
@@ -19,8 +19,8 @@ from uar.Uar.Step use Acc, fresh, run
 from uar.Uar.Subtree use Tidy, reachable-tidy
 from uar.Uar.Tree use WellFormed
 from uar.Uar.Types use
-    Phase, Spec, escalate, failed, front, init, is_stopped, permanent, restart,
-    root_restart_limit, shutdown, stopped
+    Spec, escalate, failed, front, init, is_stopped, permanent, restart, root_restart_limit,
+    shutdown, stopped
 
 pub data W : Type 0 where
   wa wb wc : W
