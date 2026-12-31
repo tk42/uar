@@ -111,6 +111,10 @@ mutants=(
   "step-shows-another-number|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Began.antt|s/(of_msg s)/(of_msg (suc s))/|link-moves"
   # S-4: an exit that is observed with the number of the next generation
   "exit-shows-next-generation|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Began.antt|s/exited w (a.st.worker w).gen r/exited w (suc (a.st.worker w).gen) r/;s/exited w (σ.worker w).gen r/exited w (suc (σ.worker w).gen) r/|past-ended"
+  # S-6: a Down that is observed with the number of the next generation, a
+  # restart of a worker whose generation has not ended
+  "down-shows-next-generation|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Began.antt,src/Uar/Exits.antt|s/(of_down s x g r)/(of_down s x (suc g) r)/|down-recent"
+  "restart-without-exit|src/Uar/Step.antt|s/(notify w (a.st.worker w).gen r (end_generation w r a))/(notify w (a.st.worker w).gen r a)/|terminate-at"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
