@@ -1,0 +1,669 @@
+-- refine/ の notify、startWorker、startSubtree、方針、decide、escalate、terminate
+-- (Core Semantics §4.4〜§4.7)の定義の式と、それが使う列の補題。
+--
+-- `Equations.antt` と同じく、定義の式を1つずつ補題にし、`Lib.antt` でタクティクの規則に
+-- 加える。列を前から(`upto`)または後ろから(`countdown`)回る手続きには、末尾に1つ足した列の
+-- 式を帰納法で示し、Rattle の再帰が1つ進んだときの式にした。
+from RattleGenerated.Prelude use ThisTarget
+mod Supervision ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use
+    drop, drop-eq-get_or-cons, get_elem?, get_or, length, replicate, set, take, take-length,
+    take-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use either
+from uar.Uar.Types use
+    Class, Decision, Mode, Reason, Stage, choose, classify, counter_exhausted, created,
+    ends_abnormal, ends_normal, ends_planned, escalate, failed, is_stopped, normal, permanent,
+    resource_exceeded, restart, restart_limit, root_restart_limit, shutdown, stop, temporary,
+    transient, wants
+from uar_refine.Kernel use
+    CAcc, CLife, CNode, CSlot, CState, CSup, CWorker, Config, c_a_sup, c_a_worker, c_dead,
+    c_decided, c_empty, c_end_generation, c_end_if_live, c_end_list, c_enqueue, c_halt, c_has,
+    c_is_live, c_live, c_none, c_pending, c_restarted, c_sdead, c_sup_exited, c_sup_restarted,
+    c_wake, countdown
+from uar_refine.Watch use
+    Shape, c_notify, c_notify_each, c_notify_life, c_notify_one, c_notify_slot, c_put_slot,
+    c_with_slot, upto
+from uar_refine.Restart use
+    c_below, c_covers, c_empties, c_raise, c_raise_from, c_say_sup_restarted, c_start_below,
+    c_start_subtree, c_start_worker, c_unless_stopped
+from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, c_recent, c_start_node
+from uar_refine.Escalate use
+    c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower, c_lower_from,
+    c_notify_all, c_say_decided, c_say_sup_exited, c_terminate
+from Rattle.uar_kernel.specs use gens, gens_le
+from Rattle.uar_kernel.crate.proofs.Equations use get_or-at
+
+-- ── 列 ──────────────────────────────────────────────────────────────────────
+
+cons-if : (b : Bool) (y : ℕ) (s t : List ℕ) → y ∷ cond b s t ≡ cond b (y ∷ s) (y ∷ t)
+cons-if true y s t = refl
+cons-if false y s t = refl
+
+-- 列の `i` 番目から後ろ。Rattle の再帰が1つ進むときの式。
+pub drop-next : {A : Type 0} (l : List A) (i : ℕ) (d : A) → i < length l
+    → drop i l ≡ get_or l i d ∷ drop (i + 1) l
+drop-next {A = A} l i d h =
+    let e : suc i ≡ i + 1 = omega in
+    drop-eq-get_or-cons l i d h ∙ ap (λ (n : ℕ). get_or l i d ∷ drop n l) e
+
+pub append-nil : {A : Type 0} (l : List A) → l ++ [] ≡ l
+append-nil [] = refl
+append-nil {A = A} (y ∷ ys) = ap (λ (r : List A). y ∷ r) (append-nil ys)
+
+pub drop-zero : {A : Type 0} (l : List A) → drop 0 l ≡ l
+drop-zero l = refl
+
+pub snoc-append : {A : Type 0} (s : List A) (x : A) (t : List A) → (s ++ [ x ]) ++ t ≡ s ++ (x ∷ t)
+snoc-append [] x t = refl
+snoc-append {A = A} (y ∷ ys) x t = ap (λ (r : List A). y ∷ r) (snoc-append ys x t)
+
+some-lt : {A : Type 0} (l : List A) (n : ℕ) (u : A) → get_elem? l n ≡ some u → n < length l
+some-lt [] n u h = absurd grind
+some-lt (y ∷ ys) zero u h = omega
+some-lt (y ∷ ys) (suc n) u h = let r = some-lt ys n u h in omega
+
+-- `Vec::pop` が返した最後の要素と、残り。
+pub split-last : {A : Type 0} (l : List A) (u : A) → get_elem? l (length l - 1) ≡ some u
+    → l ≡ take (length l - 1) l ++ [ u ]
+split-last {A = A} l u h =
+    let lt = some-lt l (length l - 1) u h in
+    let e : length l ≡ suc (length l - 1) = omega in
+    sym (take-length l)
+    ∙ ap (λ (k : ℕ). take k l) e
+    ∙ take-suc l (length l - 1) u lt
+    ∙ ap (λ (v : A). take (length l - 1) l ++ [ v ]) (get_or-at l (length l - 1) u u h)
+
+-- ── 世代の上限 ──────────────────────────────────────────────────────────────
+
+-- 世代を変えずに書き換えても、世代の列は変わらない。
+pub gens-keep :
+    {Msg St Code : Type 0} (ws : List (CWorker Msg St Code)) (x : ℕ) (l : CLife Msg St Code)
+    → gens (set ws x (record { gen = (get_or ws x c_dead).gen; life = l })) ≡ gens ws
+unfolding gens
+gens-keep [] x l = refl
+gens-keep (w ∷ ws) zero l = refl
+gens-keep (w ∷ ws) (suc x) l = ap (λ (t : List ℕ). w.gen ∷ t) (gens-keep ws x l)
+
+-- 同じことを、Rattle の `get_mut` が述べる形で。
+pub gens-keep-at :
+    {Msg St Code : Type 0} (ws : List (CWorker Msg St Code)) (x : ℕ) (w : CWorker Msg St Code)
+    (l : CLife Msg St Code)
+    → get_elem? ws x ≡ some w
+    → gens (set ws x (record { gen = w.gen; life = l })) ≡ gens ws
+gens-keep-at {Msg = Msg} {St = St} {Code = Code} ws x w l h =
+    ap (λ (v : CWorker Msg St Code). gens (set ws x (record { gen = v.gen; life = l })))
+      (sym (get_or-at ws x w c_dead h))
+    ∙ gens-keep ws x l
+
+pub bounded-at :
+    {Msg St Code : Type 0} (m : ℕ) (ws : List (CWorker Msg St Code)) (x : ℕ)
+    → gens_le m (gens ws) ≡ true → (get_or ws x c_dead).gen ≤ m
+unfolding gens gens_le
+bounded-at m [] x h = omega
+bounded-at m (w ∷ ws) zero h = grind
+bounded-at m (w ∷ ws) (suc x) h =
+    let rest : gens_le m (gens ws) ≡ true = grind in
+    bounded-at m ws x rest
+
+-- 上限より小さい世代を1つ進めても、上限を越えない。
+pub bounded-next :
+    {Msg St Code : Type 0} (m : ℕ) (ws : List (CWorker Msg St Code)) (x : ℕ) (l : CLife Msg St Code)
+    → gens_le m (gens ws) ≡ true
+    → (get_or ws x c_dead).gen < m
+    → gens_le m (gens (set ws x (record { gen = (get_or ws x c_dead).gen + 1; life = l }))) ≡ true
+unfolding gens gens_le
+bounded-next m [] x l h lt = refl
+bounded-next m (w ∷ ws) zero l h lt = grind
+bounded-next m (w ∷ ws) (suc x) l h lt =
+    let rest : gens_le m (gens ws) ≡ true = grind in
+    let next = bounded-next m ws x l rest lt in
+    grind
+
+-- ── 4.4 notify ──────────────────────────────────────────────────────────────
+
+pub with_slot-none :
+    {Msg St Code : Type 0} (x : ℕ) (n : CSlot Code)
+    → c_with_slot {Msg = Msg} {St = St} c_none x n ≡ c_none
+unfolding c_with_slot
+with_slot-none x n = refl
+
+pub with_slot-live :
+    {Msg St Code : Type 0} (stg : Stage St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    (x : ℕ) (n : CSlot Code)
+    → c_with_slot (c_live stg mb sl) x n ≡ c_live stg mb (set sl x n)
+unfolding c_with_slot
+with_slot-live stg mb sl x n = refl
+
+pub put_slot-is :
+    {Msg Out St Code : Type 0} (v x : ℕ) (n : CSlot Code) (c : CState Msg Out St Code)
+    → c_put_slot v x n c
+      ≡ record c {
+          workers = set c.workers v (record {
+            gen = (get_or c.workers v c_dead).gen;
+            life = c_with_slot (get_or c.workers v c_dead).life x n
+          })
+        }
+unfolding c_put_slot
+put_slot-is v x n c = refl
+
+pub notify_slot-empty :
+    {Msg Out St Code : Type 0} (cfg : Config) (v x g : ℕ) (r : Reason Code) (stg : Stage St)
+    (a : CAcc Msg Out St Code)
+    → c_notify_slot cfg v x g r stg c_empty a
+      ≡ cond (eqb a.st.seq cfg.seq_max) (c_halt counter_exhausted a)
+          (record {
+            st = record (c_put_slot v x (c_pending a.st.seq g r) a.st) {
+              seq = suc a.st.seq;
+              queue = c_wake stg v a.st.queue
+            };
+            log = a.log
+          })
+unfolding c_notify_slot
+notify_slot-empty cfg v x g r stg a = refl
+
+pub notify_slot-pending :
+    {Msg Out St Code : Type 0} (cfg : Config) (v x g : ℕ) (r : Reason Code) (stg : Stage St)
+    (s g' : ℕ) (r' : Reason Code) (a : CAcc Msg Out St Code)
+    → c_notify_slot cfg v x g r stg (c_pending s g' r') a
+      ≡ record { st = c_put_slot v x (c_pending s g r) a.st; log = a.log }
+unfolding c_notify_slot
+notify_slot-pending cfg v x g r stg s g' r' a = refl
+
+pub notify_life-none :
+    {Msg Out St Code : Type 0} (cfg : Config) (v x g : ℕ) (r : Reason Code)
+    (a : CAcc Msg Out St Code)
+    → c_notify_life cfg v x g r c_none a ≡ a
+unfolding c_notify_life
+notify_life-none cfg v x g r a = refl
+
+pub notify_life-live :
+    {Msg Out St Code : Type 0} (cfg : Config) (v x g : ℕ) (r : Reason Code) (stg : Stage St)
+    (mb : List (ℕ × Msg)) (sl : List (CSlot Code)) (a : CAcc Msg Out St Code)
+    → c_notify_life cfg v x g r (c_live stg mb sl) a
+      ≡ c_notify_slot cfg v x g r stg (get_or sl x c_empty) a
+unfolding c_notify_life
+notify_life-live cfg v x g r stg mb sl a = refl
+
+pub notify_one-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (v x g : ℕ) (r : Reason Code)
+    (a : CAcc Msg Out St Code)
+    → c_notify_one cfg sh v x g r a
+      ≡ cond (is_stopped a.st.phase) a
+          (cond (c_has x (get_or sh.watches v []))
+            (c_notify_life cfg v x g r (get_or a.st.workers v c_dead).life a)
+            a)
+unfolding c_notify_one
+notify_one-is cfg sh v x g r a = refl
+
+pub notify_each-snoc :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (l : List ℕ) (v x g : ℕ)
+    (r : Reason Code) (a : CAcc Msg Out St Code)
+    → c_notify_each cfg sh (l ++ [ v ]) x g r a ≡ c_notify_one cfg sh v x g r (c_notify_each cfg sh l x g r a)
+unfolding c_notify_each
+notify_each-snoc cfg sh [] v x g r a = refl
+notify_each-snoc cfg sh (u ∷ l) v x g r a = notify_each-snoc cfg sh l v x g r (c_notify_one cfg sh u x g r a)
+
+pub notify_up-zero :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (x g : ℕ) (r : Reason Code)
+    (a : CAcc Msg Out St Code)
+    → c_notify_each cfg sh (upto 0) x g r a ≡ a
+unfolding upto c_notify_each
+notify_up-zero cfg sh x g r a = refl
+
+pub notify_up-pred :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (k x g : ℕ) (r : Reason Code)
+    (a : CAcc Msg Out St Code)
+    → 0 < k
+    → c_notify_each cfg sh (upto k) x g r a
+      ≡ c_notify_one cfg sh (k - 1) x g r (c_notify_each cfg sh (upto (k - 1)) x g r a)
+unfolding upto
+notify_up-pred cfg sh zero x g r a h = absurd omega
+notify_up-pred cfg sh (suc j) x g r a h =
+    let e : suc j - 1 ≡ j = omega in
+    subst (λ (n : ℕ).
+        c_notify_each cfg sh (upto (suc j)) x g r a
+        ≡ c_notify_one cfg sh n x g r (c_notify_each cfg sh (upto n) x g r a))
+      (sym e) (notify_each-snoc cfg sh (upto j) j x g r a)
+
+pub notify-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (x g : ℕ) (r : Reason Code)
+    (a : CAcc Msg Out St Code)
+    → c_notify cfg sh x g r a ≡ c_notify_each cfg sh (upto (length a.st.workers)) x g r a
+unfolding c_notify
+notify-is cfg sh x g r a = refl
+
+-- ── 4.5 startWorker と startSubtree ─────────────────────────────────────────
+
+pub empties-replicate : {Code : Type 0} (n : ℕ) → c_empties {Code = Code} n ≡ replicate n c_empty
+unfolding c_empties replicate
+empties-replicate zero = refl
+empties-replicate {Code = Code} (suc k) =
+    ap (λ (t : List (CSlot Code)). c_empty ∷ t) (empties-replicate k)
+
+pub start_worker-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (x : ℕ) (a : CAcc Msg Out St Code)
+    → c_start_worker sh x a
+      ≡ cond (is_stopped a.st.phase) a
+          (cond (eqb (get_or a.st.workers x c_dead).gen sh.gen_max) (c_halt counter_exhausted a)
+            (record {
+              st = record a.st {
+                workers = set a.st.workers x (record {
+                  gen = suc (get_or a.st.workers x c_dead).gen;
+                  life = c_live created [] (c_empties (length a.st.workers))
+                });
+                queue = c_enqueue x a.st.queue
+              };
+              log = a.log ++ [ c_restarted x (suc (get_or a.st.workers x c_dead).gen) ]
+            }))
+unfolding c_start_worker
+start_worker-is sh x a = refl
+
+raise_from-snoc : (sh : Shape) (s i : ℕ) (l : List CSup) (u : CSup)
+    → c_raise_from sh s i (l ++ [ u ])
+      ≡ c_raise_from sh s i l ++ [ cond (c_covers sh s (i + length l)) (record u { up = true }) u ]
+unfolding c_raise_from
+raise_from-snoc sh s i [] u =
+    let e : i ≡ i + 0 = omega in
+    ap (λ (n : ℕ). [ cond (c_covers sh s n) (record u { up = true }) u ]) e
+raise_from-snoc sh s i (y ∷ ys) u =
+    let e : suc i + length ys ≡ i + suc (length ys) = omega in
+    ap (λ (t : List CSup). cond (c_covers sh s i) (record y { up = true }) y ∷ t)
+      (raise_from-snoc sh s (suc i) ys u
+        ∙ ap (λ (n : ℕ). c_raise_from sh s (suc i) ys ++ [ cond (c_covers sh s n) (record u { up = true }) u ]) e)
+
+-- `raise` が末尾から1つ取り出したところ。
+pub raise_from-pop : (sh : Shape) (s : ℕ) (l : List CSup) (u : CSup)
+    → get_elem? l (length l - 1) ≡ some u
+    → c_raise_from sh s 0 l
+      ≡ c_raise_from sh s 0 (take (length l - 1) l)
+        ++ [ cond (c_covers sh s (length (take (length l - 1) l))) (record u { up = true }) u ]
+raise_from-pop sh s l u h =
+    let e : 0 + length (take (length l - 1) l) ≡ length (take (length l - 1) l) = omega in
+    ap (λ (t : List CSup). c_raise_from sh s 0 t) (split-last l u h)
+    ∙ raise_from-snoc sh s 0 (take (length l - 1) l) u
+    ∙ ap (λ (n : ℕ).
+          c_raise_from sh s 0 (take (length l - 1) l) ++ [ cond (c_covers sh s n) (record u { up = true }) u ])
+        e
+
+pub raise_from-nil : (sh : Shape) (s i : ℕ) → c_raise_from sh s i [] ≡ []
+unfolding c_raise_from
+raise_from-nil sh s i = refl
+
+pub raise-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (c : CState Msg Out St Code)
+    → c_raise sh s c ≡ record c { sups = c_raise_from sh s 0 c.sups }
+unfolding c_raise
+raise-is sh s c = refl
+
+start_below-snoc :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (l : List ℕ) (x : ℕ) (a : CAcc Msg Out St Code)
+    → c_start_below sh s (l ++ [ x ]) a
+      ≡ cond (c_below sh s x) (c_start_worker sh x (c_start_below sh s l a)) (c_start_below sh s l a)
+unfolding c_start_below
+start_below-snoc sh s [] x a = refl
+start_below-snoc sh s (y ∷ ys) x a =
+    start_below-snoc sh s ys x (cond (c_below sh s y) (c_start_worker sh y a) a)
+
+pub start_below-zero :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (a : CAcc Msg Out St Code)
+    → c_start_below sh s (upto 0) a ≡ a
+unfolding upto c_start_below
+start_below-zero sh s a = refl
+
+pub start_below-pred :
+    {Msg Out St Code : Type 0} (sh : Shape) (s k : ℕ) (a : CAcc Msg Out St Code)
+    → 0 < k
+    → c_start_below sh s (upto k) a
+      ≡ cond (c_below sh s (k - 1))
+          (c_start_worker sh (k - 1) (c_start_below sh s (upto (k - 1)) a))
+          (c_start_below sh s (upto (k - 1)) a)
+unfolding upto
+start_below-pred sh s zero a h = absurd omega
+start_below-pred sh s (suc j) a h =
+    let e : suc j - 1 ≡ j = omega in
+    subst (λ (n : ℕ).
+        c_start_below sh s (upto (suc j)) a
+        ≡ cond (c_below sh s n) (c_start_worker sh n (c_start_below sh s (upto n) a))
+            (c_start_below sh s (upto n) a))
+      (sym e) (start_below-snoc sh s (upto j) j a)
+
+pub unless_stopped-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (f : CAcc Msg Out St Code → CAcc Msg Out St Code)
+    (a : CAcc Msg Out St Code)
+    → c_unless_stopped sh f a ≡ cond (is_stopped a.st.phase) a (f a)
+unfolding c_unless_stopped
+unless_stopped-is sh f a = refl
+
+pub say_sup_restarted-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (a : CAcc Msg Out St Code)
+    → c_say_sup_restarted sh s a ≡ record { st = a.st; log = a.log ++ [ c_sup_restarted s ] }
+unfolding c_say_sup_restarted
+say_sup_restarted-is sh s a = refl
+
+pub start_subtree-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (a : CAcc Msg Out St Code)
+    → c_start_subtree sh s a
+      ≡ c_unless_stopped sh (c_say_sup_restarted sh s)
+          (c_start_below sh s (upto (length a.st.workers)) (record { st = c_raise sh s a.st; log = a.log }))
+unfolding c_start_subtree
+start_subtree-is sh s a = refl
+
+-- ── 4.6 方針 ────────────────────────────────────────────────────────────────
+
+pub classify-normal : {Code : Type 0} → classify {Code = Code} normal ≡ ends_normal
+unfolding classify
+classify-normal = refl
+
+pub classify-failed : {Code : Type 0} (c : Code) → classify (failed c) ≡ ends_abnormal
+unfolding classify
+classify-failed c = refl
+
+pub classify-shutdown : {Code : Type 0} → classify {Code = Code} shutdown ≡ ends_planned
+unfolding classify
+classify-shutdown = refl
+
+pub classify-restart_limit : {Code : Type 0} → classify {Code = Code} restart_limit ≡ ends_abnormal
+unfolding classify
+classify-restart_limit = refl
+
+pub classify-resource_exceeded : {Code : Type 0} → classify {Code = Code} resource_exceeded ≡ ends_abnormal
+unfolding classify
+classify-resource_exceeded = refl
+
+pub wants-permanent-normal : wants permanent ends_normal ≡ true
+unfolding wants
+wants-permanent-normal = refl
+
+pub wants-permanent-abnormal : wants permanent ends_abnormal ≡ true
+unfolding wants
+wants-permanent-abnormal = refl
+
+pub wants-permanent-planned : wants permanent ends_planned ≡ false
+unfolding wants
+wants-permanent-planned = refl
+
+pub wants-transient-normal : wants transient ends_normal ≡ false
+unfolding wants
+wants-transient-normal = refl
+
+pub wants-transient-abnormal : wants transient ends_abnormal ≡ true
+unfolding wants
+wants-transient-abnormal = refl
+
+pub wants-transient-planned : wants transient ends_planned ≡ false
+unfolding wants
+wants-transient-planned = refl
+
+pub wants-temporary : (c : Class) → wants temporary c ≡ false
+unfolding wants
+wants-temporary c = refl
+
+pub recent-nil : (n w : ℕ) → c_recent n w [] ≡ []
+unfolding c_recent
+recent-nil n w = refl
+
+recent-snoc : (n w : ℕ) (l : List ℕ) (t : ℕ)
+    → c_recent n w (l ++ [ t ]) ≡ cond (ltb (n - t) w) (c_recent n w l ++ [ t ]) (c_recent n w l)
+unfolding c_recent
+recent-snoc n w [] t = refl
+recent-snoc n w (y ∷ ys) t =
+    either (ltb (n - y) w)
+      (λ yes.
+        subst (λ (b : Bool).
+            cond b (y ∷ c_recent n w (ys ++ [ t ])) (c_recent n w (ys ++ [ t ]))
+            ≡ cond (ltb (n - t) w) (cond b (y ∷ c_recent n w ys) (c_recent n w ys) ++ [ t ])
+                (cond b (y ∷ c_recent n w ys) (c_recent n w ys)))
+          (sym yes)
+          (ap (λ (r : List ℕ). y ∷ r) (recent-snoc n w ys t)
+            ∙ cons-if (ltb (n - t) w) y (c_recent n w ys ++ [ t ]) (c_recent n w ys)))
+      (λ no.
+        subst (λ (b : Bool).
+            cond b (y ∷ c_recent n w (ys ++ [ t ])) (c_recent n w (ys ++ [ t ]))
+            ≡ cond (ltb (n - t) w) (cond b (y ∷ c_recent n w ys) (c_recent n w ys) ++ [ t ])
+                (cond b (y ∷ c_recent n w ys) (c_recent n w ys)))
+          (sym no) (recent-snoc n w ys t))
+
+-- 履歴を1つ先まで読んだところ。`history[index]` の値は `get_or-at` が与える。
+pub recent-take : (n w : ℕ) (h : List ℕ) (i : ℕ) → i < length h
+    → c_recent n w (take (i + 1) h)
+      ≡ cond (ltb (n - get_or h i 0) w) (c_recent n w (take i h) ++ [ get_or h i 0 ]) (c_recent n w (take i h))
+recent-take n w h i lt =
+    let e : i + 1 ≡ suc i = omega in
+    ap (λ (k : ℕ). c_recent n w (take k h)) e
+    ∙ ap (λ (t : List ℕ). c_recent n w t) (take-suc h i 0 lt)
+    ∙ recent-snoc n w (take i h) (get_or h i 0)
+
+pub policy-is :
+    (mode : Mode) (c : Class) (h : List ℕ) (now r win : ℕ)
+    → c_policy mode c h now r win
+      ≡ cond (wants mode c) (cond (ltb (length (c_recent now win h)) r) restart escalate) stop
+unfolding c_policy
+policy-is mode c h now r win = refl
+
+pub node_mode-worker : (sh : Shape) (w : ℕ) → c_node_mode sh (c_a_worker w) ≡ get_or sh.worker_modes w temporary
+unfolding c_node_mode
+node_mode-worker sh w = refl
+
+pub node_mode-sup : (sh : Shape) (t : ℕ) → c_node_mode sh (c_a_sup t) ≡ get_or sh.sup_modes t temporary
+unfolding c_node_mode
+node_mode-sup sh t = refl
+
+pub decision-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (c : CNode) (r : Reason Code)
+    (st : CState Msg Out St Code)
+    → c_decision sh s c r st
+      ≡ c_policy (c_node_mode sh c) (classify r) (get_or st.sups s c_sdead).history st.now
+          (get_or sh.max_restarts s zero) (get_or sh.windows s zero)
+unfolding c_decision
+decision-is sh s c r st = refl
+
+pub start_node-worker :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (a : CAcc Msg Out St Code)
+    → c_start_node sh (c_a_worker w) a ≡ c_start_worker sh w a
+unfolding c_start_node
+start_node-worker sh w a = refl
+
+pub start_node-sup :
+    {Msg Out St Code : Type 0} (sh : Shape) (t : ℕ) (a : CAcc Msg Out St Code)
+    → c_start_node sh (c_a_sup t) a ≡ c_start_subtree sh t a
+unfolding c_start_node
+start_node-sup sh t a = refl
+
+pub do_restart-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (c : CNode) (a : CAcc Msg Out St Code)
+    → c_do_restart sh s c a
+      ≡ c_start_node sh c (record {
+          st = record a.st {
+            sups = set a.st.sups s (record (get_or a.st.sups s c_sdead) {
+              history =
+                  c_recent a.st.now (get_or sh.windows s zero) (get_or a.st.sups s c_sdead).history
+                  ++ [ a.st.now ]
+            })
+          };
+          log = a.log
+        })
+unfolding c_do_restart
+do_restart-is sh s c a = refl
+
+pub choose-stop : {A : Type 0} (x y z : A) → choose stop x y z ≡ x
+unfolding choose
+choose-stop x y z = refl
+
+pub choose-restart : {A : Type 0} (x y z : A) → choose restart x y z ≡ y
+unfolding choose
+choose-restart x y z = refl
+
+pub choose-escalate : {A : Type 0} (x y z : A) → choose escalate x y z ≡ z
+unfolding choose
+choose-escalate x y z = refl
+
+-- ── 4.6 escalate、4.7 terminate ─────────────────────────────────────────────
+
+lower_from-snoc : (sh : Shape) (s i : ℕ) (l : List CSup) (u : CSup)
+    → c_lower_from sh s i (l ++ [ u ])
+      ≡ c_lower_from sh s i l ++ [ cond (c_covers sh s (i + length l)) (record { up = false; history = [] }) u ]
+unfolding c_lower_from
+lower_from-snoc sh s i [] u =
+    let e : i ≡ i + 0 = omega in
+    ap (λ (n : ℕ). [ cond (c_covers sh s n) (record { up = false; history = [] }) u ]) e
+lower_from-snoc sh s i (y ∷ ys) u =
+    let e : suc i + length ys ≡ i + suc (length ys) = omega in
+    ap (λ (t : List CSup). cond (c_covers sh s i) (record { up = false; history = [] }) y ∷ t)
+      (lower_from-snoc sh s (suc i) ys u
+        ∙ ap (λ (n : ℕ).
+              c_lower_from sh s (suc i) ys ++ [ cond (c_covers sh s n) (record { up = false; history = [] }) u ])
+            e)
+
+pub lower_from-pop : (sh : Shape) (s : ℕ) (l : List CSup) (u : CSup)
+    → get_elem? l (length l - 1) ≡ some u
+    → c_lower_from sh s 0 l
+      ≡ c_lower_from sh s 0 (take (length l - 1) l)
+        ++ [ cond (c_covers sh s (length (take (length l - 1) l))) (record { up = false; history = [] }) u ]
+lower_from-pop sh s l u h =
+    let e : 0 + length (take (length l - 1) l) ≡ length (take (length l - 1) l) = omega in
+    ap (λ (t : List CSup). c_lower_from sh s 0 t) (split-last l u h)
+    ∙ lower_from-snoc sh s 0 (take (length l - 1) l) u
+    ∙ ap (λ (n : ℕ).
+          c_lower_from sh s 0 (take (length l - 1) l)
+          ++ [ cond (c_covers sh s n) (record { up = false; history = [] }) u ])
+        e
+
+pub lower_from-nil : (sh : Shape) (s i : ℕ) → c_lower_from sh s i [] ≡ []
+unfolding c_lower_from
+lower_from-nil sh s i = refl
+
+pub lower-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (c : CState Msg Out St Code)
+    → c_lower sh s c ≡ record c { sups = c_lower_from sh s 0 c.sups }
+unfolding c_lower
+lower-is sh s c = refl
+
+pub live_below-zero :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (c : CState Msg Out St Code)
+    → c_live_below sh s c (countdown 0) ≡ []
+unfolding countdown c_live_below
+live_below-zero sh s c = refl
+
+pub live_below-pred :
+    {Msg Out St Code : Type 0} (sh : Shape) (s : ℕ) (c : CState Msg Out St Code) (k : ℕ)
+    → 0 < k
+    → c_live_below sh s c (countdown k)
+      ≡ cond (c_below sh s (k - 1) && c_is_live (get_or c.workers (k - 1) c_dead).life)
+          ((k - 1) ∷ c_live_below sh s c (countdown (k - 1)))
+          (c_live_below sh s c (countdown (k - 1)))
+unfolding countdown c_live_below
+live_below-pred sh s c zero h = absurd omega
+live_below-pred sh s c (suc j) h =
+    let e : suc j - 1 ≡ j = omega in
+    subst (λ (n : ℕ).
+        c_live_below sh s c (countdown (suc j))
+        ≡ cond (c_below sh s n && c_is_live (get_or c.workers n c_dead).life)
+            (n ∷ c_live_below sh s c (countdown n))
+            (c_live_below sh s c (countdown n)))
+      (sym e) refl
+
+pub end_list-nil :
+    {Msg Out St Code : Type 0} (r : Reason Code) (a : CAcc Msg Out St Code) → c_end_list [] r a ≡ a
+unfolding c_end_list
+end_list-nil r a = refl
+
+pub end_list-cons :
+    {Msg Out St Code : Type 0} (x : ℕ) (xs : List ℕ) (r : Reason Code) (a : CAcc Msg Out St Code)
+    → c_end_list (x ∷ xs) r a ≡ c_end_list xs r (c_end_if_live x r a)
+unfolding c_end_list
+end_list-cons x xs r a = refl
+
+pub notify_all-nil :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (a : CAcc Msg Out St Code)
+    → c_notify_all cfg sh [] a ≡ a
+unfolding c_notify_all
+notify_all-nil cfg sh a = refl
+
+pub notify_all-cons :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (x : ℕ) (xs : List ℕ)
+    (a : CAcc Msg Out St Code)
+    → c_notify_all cfg sh (x ∷ xs) a
+      ≡ c_notify_all cfg sh xs (c_notify cfg sh x (get_or a.st.workers x c_dead).gen shutdown a)
+unfolding c_notify_all
+notify_all-cons cfg sh x xs a = refl
+
+pub say_sup_exited-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (s : ℕ) (b : CAcc Msg Out St Code)
+    → c_say_sup_exited cfg sh s b ≡ record { st = c_lower sh s b.st; log = b.log ++ [ c_sup_exited s ] }
+unfolding c_say_sup_exited
+say_sup_exited-is cfg sh s b = refl
+
+pub kill_with-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (s : ℕ) (k : List ℕ)
+    (a : CAcc Msg Out St Code)
+    → c_kill_with cfg sh s k a
+      ≡ c_unless_stopped sh (c_say_sup_exited cfg sh s) (c_notify_all cfg sh k (c_end_list k shutdown a))
+unfolding c_kill_with
+kill_with-is cfg sh s k a = refl
+
+pub kill_subtree-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (s : ℕ) (a : CAcc Msg Out St Code)
+    → c_kill_subtree cfg sh s a
+      ≡ c_kill_with cfg sh s (c_live_below sh s a.st (countdown (length a.st.workers))) a
+unfolding c_kill_subtree
+kill_subtree-is cfg sh s a = refl
+
+pub say_decided-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (s : ℕ) (c : CNode) (d : Decision)
+    (a : CAcc Msg Out St Code)
+    → c_say_decided cfg sh s c d a ≡ record { st = a.st; log = a.log ++ [ c_decided s c d ] }
+unfolding c_say_decided
+say_decided-is cfg sh s c d a = refl
+
+pub climb-nil :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (s : ℕ) (a : CAcc Msg Out St Code)
+    → c_climb cfg sh s [] a ≡ c_unless_stopped sh (c_halt root_restart_limit) (c_kill_subtree cfg sh s a)
+unfolding c_climb
+climb-nil cfg sh s a = refl
+
+pub climb-cons :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (s p : ℕ) (ps : List ℕ)
+    (a : CAcc Msg Out St Code)
+    → c_climb cfg sh s (p ∷ ps) a
+      ≡ cond (is_stopped (c_kill_subtree cfg sh s a).st.phase) (c_kill_subtree cfg sh s a)
+          (choose (c_decision sh p (c_a_sup s) restart_limit (c_kill_subtree cfg sh s a).st)
+            (c_say_decided cfg sh p (c_a_sup s)
+              (c_decision sh p (c_a_sup s) restart_limit (c_kill_subtree cfg sh s a).st)
+              (c_kill_subtree cfg sh s a))
+            (c_do_restart sh p (c_a_sup s)
+              (c_say_decided cfg sh p (c_a_sup s)
+                (c_decision sh p (c_a_sup s) restart_limit (c_kill_subtree cfg sh s a).st)
+                (c_kill_subtree cfg sh s a)))
+            (c_climb cfg sh p ps
+              (c_say_decided cfg sh p (c_a_sup s)
+                (c_decision sh p (c_a_sup s) restart_limit (c_kill_subtree cfg sh s a).st)
+                (c_kill_subtree cfg sh s a))))
+unfolding c_climb
+climb-cons cfg sh s p ps a = refl
+
+pub decide-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (s : ℕ) (c : CNode) (r : Reason Code)
+    (a : CAcc Msg Out St Code)
+    → c_decide cfg sh s c r a
+      ≡ choose (c_decision sh s c r a.st)
+          (c_say_decided cfg sh s c (c_decision sh s c r a.st) a)
+          (c_do_restart sh s c (c_say_decided cfg sh s c (c_decision sh s c r a.st) a))
+          (c_climb cfg sh s (get_or sh.ancestors s []) (c_say_decided cfg sh s c (c_decision sh s c r a.st) a))
+unfolding c_decide
+decide-is cfg sh s c r a = refl
+
+pub terminate-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (r : Reason Code)
+    (a : CAcc Msg Out St Code)
+    → c_terminate cfg sh w r a
+      ≡ c_unless_stopped sh (c_decide cfg sh (get_or sh.parents w zero) (c_a_worker w) r)
+          (c_notify cfg sh w (get_or a.st.workers w c_dead).gen r (c_end_generation w r a))
+unfolding c_terminate
+terminate-is cfg sh w r a = refl

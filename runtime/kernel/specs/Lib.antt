@@ -1,21 +1,48 @@
 -- Actor Kernel の仕様。
 --
--- 契約は、refine/ の手続き(`uar_refine.Kernel`)に対して述べる。その手続きが Phase 1 の
+-- 契約は、refine/ の手続き(`uar_refine.Kernel` など)に対して述べる。その手続きが Phase 1 の
 -- モデルと一致することは refine/ で証明してある(docs/phase2.md)。ここでは、契約が引く
--- 名前を取り込むだけで、新しい定義を書かない。
-pub from native.List use replicate
+-- 名前を取り込む。新しく定義するのは、契約の `requires` が使う世代の上限の述語(`gens`、
+-- `gens_le`)だけである。
+pub from native.List use drop, get_or, replicate
 pub from uar.Uar.Io use
     HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, full, gone, host_invalid,
     injected, not_running, send_stopped, shut_down, tick_idle, tick_progress, tick_stopped,
     wrong_runtime
 pub from uar.Uar.Types use
-    Phase, Reason, Stage, StopReason, active, counter_exhausted, created, failed, host_shutdown,
-    initializing, normal, ready, resource_exceeded, restart_limit, root_restart_limit, running,
-    shutdown, stopped, stopping
+    Class, Decision, Mode, Phase, Reason, Stage, StopReason, active, classify, counter_exhausted,
+    created, ends_abnormal, ends_normal, ends_planned, escalate, failed, host_shutdown,
+    initializing, normal, permanent, ready, resource_exceeded, restart, restart_limit,
+    root_restart_limit, running, shutdown, stop, stopped, stopping, temporary, transient, wants
 pub from uar_refine.Kernel use
-    CAcc, CDest, CLife, CObs, CSlot, CState, CSup, CWorker, Config, c_addr, c_dead, c_deliver,
-    c_dest_rid, c_dest_worker, c_empty, c_end_down, c_end_generation, c_end_if_live, c_exited,
-    c_halt, c_live, c_miss, c_none, c_pending, c_pid, c_remove, c_runtime_stopped, c_sdead, c_stop
+    CAcc, CDest, CLife, CNode, CObs, CSlot, CState, CSup, CWorker, Config, c_a_sup, c_a_worker,
+    c_addr, c_dead, c_decided, c_deliver, c_dest_rid, c_dest_worker, c_empty, c_end_down,
+    c_end_generation, c_end_if_live, c_end_list, c_enqueue, c_exited, c_halt, c_is_live, c_live,
+    c_miss, c_none, c_pending, c_pid, c_remove, c_restarted, c_runtime_stopped, c_sdead,
+    c_stop, c_sup_exited, c_sup_restarted, c_wake, countdown
 pub from uar_refine.Ops use
     CResult, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_idle, c_inject,
     c_shut_result, c_shutdown
+pub from uar_refine.Watch use
+    Shape, c_notify, c_notify_each, c_notify_one, c_notify_slot, c_put_slot, upto
+pub from uar_refine.Restart use
+    c_below, c_covers, c_raise_from, c_start_below, c_start_subtree, c_start_worker
+pub from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, c_recent, c_start_node
+pub from uar_refine.Escalate use
+    c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower_from, c_notify_all,
+    c_terminate
+
+from Prim.Native.Nat use ℕ
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+
+-- ワーカーの世代の列。
+unfoldable pub gens : {Msg St Code : Type 0} → List (CWorker Msg St Code) → List ℕ
+gens [] = []
+gens (w ∷ ws) = w.gen ∷ gens ws
+
+-- どの世代も `m` 以下である。
+unfoldable pub gens_le : ℕ → List ℕ → Bool
+gens_le m [] = true
+gens_le m (g ∷ gs) = cond (ltb m g) false (gens_le m gs)

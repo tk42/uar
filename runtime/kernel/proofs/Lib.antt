@@ -14,8 +14,23 @@ from Rattle.uar_kernel.crate.proofs.Equations use
     adv_out-active, adv_out-stopping, adv_out-stopped, shut_out-active, shut_out-stopping,
     shut_out-stopped, fresh-is, idle-is, adv_result-is, shut_result-is, injected-is, drain-is,
     shutdown-is, advance-is, inject-is
-from native.List use get_or-eq_default, set_of_length-le, take_of_length-le
+from Rattle.uar_kernel.crate.proofs.Supervision use
+    append-nil, drop-next, drop-zero, snoc-append, gens-keep, gens-keep-at, bounded-at, bounded-next,
+    with_slot-none, with_slot-live, put_slot-is, notify_slot-empty, notify_slot-pending,
+    notify_life-none, notify_life-live, notify_one-is, notify_up-zero, notify_up-pred, notify-is,
+    empties-replicate, start_worker-is, raise_from-pop, raise_from-nil, raise-is, start_below-zero,
+    start_below-pred, unless_stopped-is, say_sup_restarted-is, start_subtree-is, classify-normal,
+    classify-failed, classify-shutdown, classify-restart_limit, classify-resource_exceeded,
+    wants-permanent-normal, wants-permanent-abnormal, wants-permanent-planned,
+    wants-transient-normal, wants-transient-abnormal, wants-transient-planned, wants-temporary,
+    recent-nil, recent-take, policy-is, node_mode-worker, node_mode-sup, decision-is,
+    start_node-worker, start_node-sup, do_restart-is, choose-stop, choose-restart, choose-escalate,
+    lower_from-pop, lower_from-nil, lower-is, live_below-zero, live_below-pred, end_list-nil,
+    end_list-cons, notify_all-nil, notify_all-cons, say_sup_exited-is, kill_with-is,
+    kill_subtree-is, say_decided-is, climb-nil, climb-cons, decide-is, terminate-is
+from native.List use drop_of_length-le, get_or-eq_default, set_of_length-le, take_of_length-le
 pub mod Equations
+pub mod Supervision
 
 pub ruleset default_tactic = (
     auto, deliver-is, deliver_phase-active, deliver_phase-stopping, deliver_phase-stopped,
@@ -27,5 +42,18 @@ pub ruleset default_tactic = (
     halt_if-stopped, none-is, some-is, stopped-active, stopped-stopping, stopped-stopped,
     adv_out-active, adv_out-stopping, adv_out-stopped, shut_out-active, shut_out-stopping,
     shut_out-stopped, fresh-is, idle-is, adv_result-is, shut_result-is, injected-is, drain-is,
-    shutdown-is, advance-is, inject-is, set_of_length-le, take_of_length-le
+    shutdown-is, advance-is, inject-is, set_of_length-le, take_of_length-le, drop_of_length-le,
+    append-nil, drop-next, drop-zero, snoc-append, gens-keep, gens-keep-at, bounded-at, bounded-next,
+    with_slot-none, with_slot-live, put_slot-is, notify_slot-empty, notify_slot-pending,
+    notify_life-none, notify_life-live, notify_one-is, notify_up-zero, notify_up-pred, notify-is,
+    empties-replicate, start_worker-is, raise_from-pop, raise_from-nil, raise-is, start_below-zero,
+    start_below-pred, unless_stopped-is, say_sup_restarted-is, start_subtree-is, classify-normal,
+    classify-failed, classify-shutdown, classify-restart_limit, classify-resource_exceeded,
+    wants-permanent-normal, wants-permanent-abnormal, wants-permanent-planned,
+    wants-transient-normal, wants-transient-abnormal, wants-transient-planned, wants-temporary,
+    recent-nil, recent-take, policy-is, node_mode-worker, node_mode-sup, decision-is,
+    start_node-worker, start_node-sup, do_restart-is, choose-stop, choose-restart, choose-escalate,
+    lower_from-pop, lower_from-nil, lower-is, live_below-zero, live_below-pred, end_list-nil,
+    end_list-cons, notify_all-nil, notify_all-cons, say_sup_exited-is, kill_with-is,
+    kill_subtree-is, say_decided-is, climb-nil, climb-cons, decide-is, terminate-is
   )
