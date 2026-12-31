@@ -62,7 +62,7 @@ Google Cloud の VM `rattle-build` で、上流のコミット `3237c1496bb75666
 
 - **コンパイラのブートストラップ。** `rattle/bootstrap.sh` が Stage 0 から Stage 5 まで進み、正常に終了した。所要時間は 4時間8分(12 vCPU、48 GiB)。上流の目安(12コア、32 GiB で4〜6時間)の範囲である。
 - **上流サンプル。** `echo hello | bazel run //tests/programs/cat` が成功し、`hello` を出力した。Bazel は59個のアクションを実行し、所要時間は6分19秒だった。アクションには `//library/core:core`、`//library/os:os`、`//library/std:std` の契約と定理の検査と、`//tests/programs/cat:cat` の判定の検査が含まれる。
-- **全体。** VM の起動から電源断まで 15,355 秒(4時間16分)。ディスクの使用量は 22 GB。
+- **全体。** 起動スクリプトの開始から終了まで 15,355 秒(4時間16分)。ディスクの使用量は 58 GB のうち 22 GB。
 
 各段階の開始時刻(UTC)は次のとおり。
 
