@@ -118,6 +118,7 @@ jobs:
             uar.Uar.Bounds.reachable-bounds \
             uar.Uar.Later.pid-never-again \
             uar.Uar.Budget.reachable-budget \
+            uar.Uar.Numbers.reachable-numbered \
             uar.Uar.Example.scenario-answers-is \
             uar.Uar.Nested.nested-log-is
           do
