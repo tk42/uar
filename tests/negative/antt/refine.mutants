@@ -34,7 +34,7 @@ sample-second-mailbox|src/Sample.antt|s/^ix_w E\.wa = zero$/ix_w E.wa = suc zero
 
 # the host operations
 advance-ignores-clock|src/Ops.antt|s/(cond (ltb (cfg\.time_max - c\.now) dt)/(cond (ltb cfg.time_max dt)/|advance-sim
-advance-keeps-clock|src/Ops.antt|s/(c_adv_result (c_fresh (record c { now = c\.now + dt })))))/(c_adv_result (c_fresh c)))))/|advance-sim
+advance-keeps-clock|src/Ops.antt|s/(c_adv_result (c_fresh (record c { now = c\.now + dt })))))/(c_adv_result (c_fresh c))))/|advance-sim
 advance-stopped-is-ok|src/Ops.antt|s/^c_adv_out (stopped r) = adv_stopped r$/c_adv_out (stopped r) = adv_ok/|adv-out-same
 inject-swaps-address|src/Ops.antt|s/(c_injected (c_deliver cfg (c_addr r w) m c))/(c_injected (c_deliver cfg (c_addr w r) m c))/|inject-sim
 inject-does-not-halt|src/Ops.antt|s/^  c_halt_if_stopping (stopping sr) a = c_halt sr a$/  c_halt_if_stopping (stopping sr) a = a/|ifs-sim
