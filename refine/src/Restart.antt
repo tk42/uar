@@ -1,0 +1,38 @@
+-- startWorker and startSubtree (docs/semantics.md, section 4.5) in the
+-- kernel over native numbers.
+--
+-- The model's procedures (proofs/src/Uar/Step.antt) written over what a
+-- Rattle contract sees. That they agree with the model is proved in
+-- Started.antt.
+from Prim.Native.Nat use suc, zero, ℕ
+from native.Bool use eqb
+from native.List use get_or, length, set
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from uar.Uar.Types use counter_exhausted, created, is_stopped
+from uar_refine.Kernel use
+    CAcc, CSlot, c_dead, c_empty, c_enqueue, c_halt, c_live, c_restarted
+from uar_refine.Watch use Shape
+
+-- the slots of a new generation: one empty entry for each of `n` workers
+unfoldable pub c_empties : {Code : Type 0} → ℕ → List (CSlot Code)
+c_empties zero = []
+c_empties (suc k) = c_empty ∷ c_empties k
+
+mod _ {Msg Out St Code : Type 0} (sh : Shape) where
+  -- a new generation of the worker at the place `x`, created, at the tail
+  -- of the queue
+  unfoldable pub c_start_worker : ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_start_worker x a =
+      cond (is_stopped a.st.phase) a
+        (cond (eqb (get_or a.st.workers x c_dead).gen sh.gen_max) (c_halt counter_exhausted a)
+          (record {
+            st = record a.st {
+              workers = set a.st.workers x (record {
+                gen = suc (get_or a.st.workers x c_dead).gen;
+                life = c_live created [] (c_empties (length a.st.workers))
+              });
+              queue = c_enqueue x a.st.queue
+            };
+            log = a.log ++ [ c_restarted x (suc (get_or a.st.workers x c_dead).gen) ]
+          }))

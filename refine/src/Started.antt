@@ -1,0 +1,104 @@
+-- startWorker (docs/semantics.md, section 4.5): the kernel over native
+-- numbers does what the model does, and observes the same.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from native.Bool use eqb
+from native.Bridge use from_ℕ
+from native.List use get_or, length, length-set
+from std.List use List, [], ◌++◌
+use std.Nat as M
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use restarted
+from uar.Uar.Step use Acc, on_state, put_worker, say, start_worker
+from uar.Uar.Types use Phase, Spec, counter_exhausted, created, empty, eqb as model_eqb, is_stopped, live
+from uar_refine.Halt use halt-sim
+from uar_refine.Kernel use CObs, CSlot, c_dead, c_empty, c_enqueue, c_live, c_restarted
+from uar_refine.Numbers use eqb-agrees, from-unary, unary
+from uar_refine.Restart use c_empties, c_start_worker
+from uar_refine.Sim use
+    ASim, Frame, KA, LSim, SlotSim, cond-sim, enqueue-sim, logs-snoc, mb_up, obs_down, slot_up, written
+
+-- ── The kernel alone ────────────────────────────────────────────────────────
+
+pub empties-at : {Code : Type 0} (n i : ℕ) → get_or (c_empties {Code = Code} n) i c_empty ≡ c_empty
+unfolding c_empties
+empties-at zero i = refl
+empties-at (suc k) zero = refl
+empties-at (suc k) (suc i) = empties-at k i
+
+pub length-empties : {Code : Type 0} (n : ℕ) → length (c_empties {Code = Code} n) ≡ n
+unfolding c_empties
+length-empties zero = refl
+length-empties (suc k) = ap suc (length-empties k)
+
+-- ── With the model ──────────────────────────────────────────────────────────
+
+mod _ (S : Spec) (F : Frame S) where
+  -- the slots of a new generation stand for the model's, all empty
+  pub empties-sim : (n : ℕ) → n ≡ F.count
+      → SlotSim S F (c_empties n) (λ (y : S.Worker). empty)
+  unfolding slot_up
+  empties-sim n e =
+      (λ y. ap (λ (t : CSlot S.Code). slot_up S t) (sym (empties-at n (F.ix y))),
+        length-empties n ∙ e)
+
+  -- 4.5 startWorker: the kernel and the model stay together, and observe the same.
+  pub start-sim : (x : S.Worker) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_start_worker F.shape (F.ix x) ca) (start_worker S x a)
+  unfolding c_start_worker start_worker say on_state put_worker obs_down mb_up LSim
+  start-sim x ca a h =
+      cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+        (is_stopped ca.st.phase) (is_stopped a.st.phase)
+        (ap (λ (ph : Phase). is_stopped ph) h.0.phase)
+        h
+        (cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+          (eqb (get_or ca.st.workers (F.ix x) c_dead).gen F.shape.gen_max)
+          (model_eqb (a.st.worker x).gen S.gen_max)
+          (ap₂ (λ (p : M.ℕ). λ (q : M.ℕ). model_eqb p q) (h.0.worker x).0 F.same_gen_max
+            ∙ sym (eqb-agrees (get_or ca.st.workers (F.ix x) c_dead).gen F.shape.gen_max))
+          (halt-sim S F counter_exhausted ca a h)
+          ((record {
+              phase = h.0.phase;
+              now = h.0.now;
+              seq = h.0.seq;
+              worker = λ v.
+                  written S F ca.st a.st h.0 x
+                    (record {
+                      gen = suc (get_or ca.st.workers (F.ix x) c_dead).gen;
+                      life = c_live created [] (c_empties (length ca.st.workers))
+                    })
+                    (record {
+                      gen = M.suc (a.st.worker x).gen;
+                      life = live created [] (λ (y : S.Worker). empty);
+                      last_reason = (a.st.worker x).last_reason
+                    })
+                    (ap M.suc (h.0.worker x).0,
+                      (refl, (refl, empties-sim (length ca.st.workers) h.0.size)))
+                    v (S.dec_worker x v);
+              inside = λ v.
+                  subst (λ (n : ℕ). F.ix v < n)
+                    (sym (length-set ca.st.workers (F.ix x)
+                      (record {
+                        gen = suc (get_or ca.st.workers (F.ix x) c_dead).gen;
+                        life = c_live created [] (c_empties (length ca.st.workers))
+                      })))
+                    (h.0.inside v);
+              size =
+                  length-set ca.st.workers (F.ix x)
+                    (record {
+                      gen = suc (get_or ca.st.workers (F.ix x) c_dead).gen;
+                      life = c_live created [] (c_empties (length ca.st.workers))
+                    })
+                  ∙ h.0.size;
+              sup = h.0.sup;
+              sup_inside = h.0.sup_inside;
+              queue =
+                  enqueue-sim S F x a.st.queue
+                  ∙ ap (λ (t : List ℕ). c_enqueue (F.ix x) t) h.0.queue;
+              running = h.0.running;
+              outbox = h.0.outbox
+            },
+            ap₂ (λ (l : List (CObs S.Code)). λ (g : ℕ). l ++ [ c_restarted (F.ix x) g ]) h.1
+              (sym (ap (λ (n : M.ℕ). from_ℕ (M.suc n)) (h.0.worker x).0
+                ∙ from-unary (suc (get_or ca.st.workers (F.ix x) c_dead).gen)))
+            ∙ sym (logs-snoc S F a.log (restarted x (M.suc (a.st.worker x).gen))))))
