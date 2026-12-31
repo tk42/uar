@@ -110,7 +110,8 @@ jobs:
             uar.Uar.Running.reachable-inv \
             uar.Uar.Due.reachable-queued \
             uar.Uar.Progress.tick_begin-begins \
-            uar.Uar.Mailbox.reachable-good
+            uar.Uar.Mailbox.reachable-good \
+            uar.Uar.Subtree.reachable-tidy
           do
             rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")

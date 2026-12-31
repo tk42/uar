@@ -1,0 +1,993 @@
+-- I-9 (docs/semantics.md, section 7).
+--
+-- A supervisor that is down has no history, and nothing in its subtree is
+-- left: no worker of the subtree is live, and no supervisor of it is up.
+-- `Tidy` says this of a state. It holds of the initial state, and every
+-- transition keeps it.
+--
+-- Three places in the model need more than `Tidy` to keep it. A worker starts
+-- only under a supervisor that is up; a subtree is raised only under
+-- supervisors that are up; an attempt is recorded only by a supervisor that
+-- is up. The proof carries these facts from the worker that ends up to the
+-- supervisor that decides, across the procedures that can halt the runtime.
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], length, reverse, tail, ◌++◌, ◌∷◌
+from std.Logic use dite, ⊎_elim
+from std.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use choose_holds, clash, cond_cases, cond_holds, either, never, pos-suc
+from uar.Uar.Io use
+    HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, drain_in, fail, init_err, init_ok, inject_in, next, of_host, of_step, outcome,
+    shutdown_in, step_ended, stop_self, tick_begin_in, tick_end_in, to_addr
+from uar.Uar.Queue use count, count-reverse, remove
+from uar.Uar.Running use
+    Kept, deliver-kept, end_each-dead, end_each-dead-keep, end_generation-dead, halt-dead, sees
+from uar.Uar.Step use
+    Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Out, Pick, Result, ResultOf, Slots, WS,
+    adv_result, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot, below,
+    climb, covers, ctx_emit, ctx_send, decide, decision, deliver, do_advance, do_drain,
+    do_inject, do_restart, do_shutdown, end_active, end_each, end_generation, end_if_live,
+    end_phase, end_stopping, fresh, halt, halt_if_stopping, host, idle, in_step_of, kill_subtree,
+    least_slot, live_below, lower, next_event, notify, notify_all, notify_each, notify_life,
+    notify_one, notify_slot, nothing, on_state, put_life, put_slot, put_worker, raise, run, say,
+    settle, settle_life, shut_result, start_below, start_node, start_subtree, start_worker, step,
+    take_msg, take_slot, terminate, tick_begin, tick_end, tick_end_at, tick_end_of,
+    unless_stopped, with_slot
+from uar.Uar.Tree use
+    WellFormed, above-covers, above-not-below, chain-tail, covers-compare, covers-refl,
+    covers-trans, has, has-cases, has-here, has-nil, has-there
+from uar.Uar.Types use
+    Life, Phase, Reason, SState, Slot, Spec, Stage, State, StopReason, active, counter_exhausted,
+    created, empty, eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped,
+    live, ltb, no_gen, normal, pending, pos, ready, recent, restart_limit, root_restart_limit,
+    running, shutdown, stopped, stopping
+from uar.Uar.Update use upd, upd_cases
+
+-- ── The invariant ───────────────────────────────────────────────────────────
+
+-- I-9, for every supervisor of a state.
+pub record Tidy (S : Spec) (σ : State S) : Type 0 where
+  pub no_history : (s : S.Sup) → (σ.sup s).up ≡ false → (σ.sup s).history ≡ []
+  pub sups_down : (s t : S.Sup)
+      → (σ.sup s).up ≡ false
+      → covers S s t ≡ true
+      → (σ.sup t).up ≡ false
+  pub none_live : (s : S.Sup) (x : S.Worker)
+      → (σ.sup s).up ≡ false
+      → below S s x ≡ true
+      → is_live (σ.worker x).life ≡ false
+
+-- What the procedures that end generations and notify watchers do to the
+-- supervisors and to the workers. If the runtime has not stopped after one,
+-- it had not stopped before and its supervisors are as they were. A worker
+-- that had no live generation has none. `Tidy` is kept.
+pub record Mild (S : Spec) (σ τ : State S) : Type 0 where
+  pub stay : is_stopped τ.phase ≡ false → (is_stopped σ.phase ≡ false) × (τ.sup ≡ σ.sup)
+  pub still : (v : S.Worker)
+      → is_live (σ.worker v).life ≡ false
+      → is_live (τ.worker v).life ≡ false
+  pub tidy : Tidy S σ → Tidy S τ
+
+-- ── Small facts ─────────────────────────────────────────────────────────────
+
+both : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+both true b p q = q
+both false b p q = never p
+
+pick-true : (b : Bool) (x y : SState) → b ≡ true → cond b x y ≡ x
+pick-true true x y h = refl
+pick-true false x y h = never h
+
+pick-false : (b : Bool) (x y : SState) → b ≡ false → cond b x y ≡ y
+pick-false true x y h = clash refl h
+pick-false false x y h = refl
+
+live-sees : {Worker Msg St Code : Type 0} (l : Life Worker Msg St Code)
+    → is_live l ≡ sees (λ (stg : Stage St). true) l
+unfolding sees is_live
+live-sees no_gen = refl
+live-sees (live stg mb sl) = refl
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- ── States with the same supervisors ──────────────────────────────────────
+
+  tidy-sups : (σ τ : State S)
+      → τ.sup ≡ σ.sup
+      → Tidy S σ
+      → ((s : S.Sup) (x : S.Worker)
+          → (σ.sup s).up ≡ false
+          → below S s x ≡ true
+          → is_live (τ.worker x).life ≡ false)
+      → Tidy S τ
+  tidy-sups σ τ es td nl = record {
+    no_history = λ s h.
+      ap (λ (f : S.Sup → SState). (f s).history) es
+      ∙ td.no_history s (sym (ap (λ (f : S.Sup → SState). (f s).up) es) ∙ h);
+    sups_down = λ s t h c.
+      ap (λ (f : S.Sup → SState). (f t).up) es
+      ∙ td.sups_down s t (sym (ap (λ (f : S.Sup → SState). (f s).up) es) ∙ h) c;
+    none_live = λ s x h c. nl s x (sym (ap (λ (f : S.Sup → SState). (f s).up) es) ∙ h) c
+  }
+
+  -- No worker gets a generation.
+  tidy-keep : (σ τ : State S)
+      → τ.sup ≡ σ.sup
+      → ((v : S.Worker) → is_live (σ.worker v).life ≡ false → is_live (τ.worker v).life ≡ false)
+      → Tidy S σ
+      → Tidy S τ
+  tidy-keep σ τ es dd td = tidy-sups σ τ es td (λ s x h c. dd x (td.none_live s x h c))
+
+  -- A change to a worker that has a live generation.
+  tidy-point : (σ τ : State S) (w : S.Worker) (ws : WS S)
+      → τ.sup ≡ σ.sup
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → is_live (σ.worker w).life ≡ true
+      → Tidy S σ
+      → Tidy S τ
+  tidy-point σ τ w ws es ew hl td =
+      tidy-keep σ τ es
+        (λ v h.
+          subst (λ (f : S.Worker → WS S). is_live (f v).life ≡ false) (sym ew)
+            (upd_cases S.dec_worker (λ (y : WS S). is_live y.life ≡ false) σ.worker w ws v
+              (λ e. clash hl (ap (λ (k : S.Worker). is_live (σ.worker k).life) e ∙ h))
+              (λ ne. h)))
+        td
+
+  -- Every supervisor above one that is up is up.
+  pub up-above : (σ : State S) → Tidy S σ → (s u : S.Sup)
+      → (σ.sup s).up ≡ true
+      → covers S u s ≡ true
+      → (σ.sup u).up ≡ true
+  up-above σ td s u hs c = either ((σ.sup u).up) (λ e. e) (λ e. clash hs (td.sups_down u s e c))
+
+  -- The supervisor of a live worker is up.
+  pub live-up : (σ : State S) → Tidy S σ → (x : S.Worker)
+      → is_live (σ.worker x).life ≡ true
+      → (σ.sup (S.parent x)).up ≡ true
+  unfolding below
+  live-up σ td x hl =
+      either ((σ.sup (S.parent x)).up) (λ e. e)
+        (λ e. clash hl (td.none_live (S.parent x) x e (covers-refl S wf (S.parent x))))
+
+  -- A new generation for a worker whose supervisor is up.
+  tidy-revive : (σ τ : State S) (x : S.Worker)
+      → τ.sup ≡ σ.sup
+      → ((v : S.Worker)
+          → ¬ (x ≡ v)
+          → is_live (σ.worker v).life ≡ false
+          → is_live (τ.worker v).life ≡ false)
+      → (σ.sup (S.parent x)).up ≡ true
+      → Tidy S σ
+      → Tidy S τ
+  unfolding below
+  tidy-revive σ τ x es others up td =
+      tidy-sups σ τ es td
+        (λ s v h c.
+          dite (S.dec_worker x v)
+            (λ p.
+              clash
+                (up-above σ td (S.parent x) s up
+                  (subst (λ (k : S.Worker). covers S s (S.parent k) ≡ true) (sym p) c))
+                h)
+            (λ np. others v np (td.none_live s v h c)))
+
+  -- ── Mild changes ──────────────────────────────────────────────────────────
+
+  mild-refl : (σ : State S) → Mild S σ σ
+  mild-refl σ = record { stay = λ ns. (ns, refl); still = λ v h. h; tidy = λ td. td }
+
+  mild-trans : (σ τ υ : State S) → Mild S σ τ → Mild S τ υ → Mild S σ υ
+  mild-trans σ τ υ m n = record {
+    stay = λ ns. ((m.stay (n.stay ns).0).0, (n.stay ns).1 ∙ (m.stay (n.stay ns).0).1);
+    still = λ v h. n.still v (m.still v h);
+    tidy = λ td. n.tidy (m.tidy td)
+  }
+
+  mild-keep : (σ τ : State S)
+      → is_stopped τ.phase ≡ is_stopped σ.phase
+      → τ.sup ≡ σ.sup
+      → ((v : S.Worker) → is_live (σ.worker v).life ≡ false → is_live (τ.worker v).life ≡ false)
+      → Mild S σ τ
+  mild-keep σ τ ep es dd = record {
+    stay = λ ns. (sym ep ∙ ns, es);
+    still = dd;
+    tidy = tidy-keep σ τ es dd
+  }
+
+  -- ── Section 4.7: halt ─────────────────────────────────────────────────────
+
+  -- Halt leaves every supervisor down with no history, and no live worker.
+  halt-tidy : (r : StopReason) (a : Acc S) → Tidy S (halt S r a).st
+  unfolding halt say on_state
+  halt-tidy r a = record {
+    no_history = λ s h. refl;
+    sups_down = λ s t h c. refl;
+    none_live = λ s x h c. halt-dead S wf a x
+  }
+
+  halt-mild : (r : StopReason) (a : Acc S) → Mild S a.st (halt S r a).st
+  unfolding halt say on_state is_stopped
+  halt-mild r a = record {
+    stay = λ ns. clash refl ns;
+    still = λ v h. halt-dead S wf a v;
+    tidy = λ td. halt-tidy r a
+  }
+
+  -- ── Section 4.3: endGeneration ────────────────────────────────────────────
+
+  end_generation-mild : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Mild S a.st (end_generation S w r a).st
+  unfolding end_generation say on_state put_worker
+  end_generation-mild w r a =
+      mild-keep a.st (end_generation S w r a).st refl refl
+        (λ v h. end_generation-dead S wf w r a v (λ ne. h))
+
+  end_if_live-mild : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Mild S a.st (end_if_live S w r a).st
+  unfolding end_if_live
+  end_if_live-mild w r a =
+      cond_holds (λ (y : Acc S). Mild S a.st y.st) (is_live (a.st.worker w).life)
+        (end_generation-mild w r a) (mild-refl a.st)
+
+  end_each-mild : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Mild S a.st (end_each S xs r a).st
+  unfolding end_each
+  end_each-mild [] r a = mild-refl a.st
+  end_each-mild (x ∷ xs) r a =
+      mild-trans a.st (end_if_live S x r a).st (end_each S xs r (end_if_live S x r a)).st
+        (end_if_live-mild x r a) (end_each-mild xs r (end_if_live S x r a))
+
+  -- ── Section 4.4: notify ───────────────────────────────────────────────────
+
+  with_slot-live : (l : LifeOf S) (x : S.Worker) (n : Slot S.Code)
+      → is_live (with_slot S l x n) ≡ is_live l
+  unfolding with_slot is_live
+  with_slot-live no_gen x n = refl
+  with_slot-live (live stg mb sl) x n = refl
+
+  put_slot-dead : (v x : S.Worker) (n : Slot S.Code) (σ : State S) (u : S.Worker)
+      → is_live (σ.worker u).life ≡ false
+      → is_live ((put_slot S v x n σ).worker u).life ≡ false
+  unfolding put_slot put_life put_worker
+  put_slot-dead v x n σ u h =
+      upd_cases S.dec_worker (λ (ws : WS S). is_live ws.life ≡ false) σ.worker v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x n }) u
+        (λ e.
+          with_slot-live (σ.worker v).life x n
+          ∙ ap (λ (k : S.Worker). is_live (σ.worker k).life) e
+          ∙ h)
+        (λ ne. h)
+
+  notify_slot-mild :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (n : Slot S.Code) (a : Acc S)
+      → Mild S a.st (notify_slot S v x g r stg n a).st
+  unfolding notify_slot on_state put_slot put_life put_worker
+  notify_slot-mild v x g r stg empty a =
+      cond_holds (λ (y : Acc S). Mild S a.st y.st) (eqb a.st.seq S.seq_max)
+        (halt-mild counter_exhausted a)
+        (mild-keep a.st _ refl refl (λ u h. put_slot-dead v x (pending a.st.seq g r) a.st u h))
+  notify_slot-mild v x g r stg (pending s g' r') a =
+      mild-keep a.st (notify_slot S v x g r stg (pending s g' r') a).st refl refl
+        (λ u h. put_slot-dead v x (pending s g r) a.st u h)
+
+  notify_life-mild : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (a : Acc S)
+      → Mild S a.st (notify_life S v x g r l a).st
+  unfolding notify_life
+  notify_life-mild v x g r no_gen a = mild-refl a.st
+  notify_life-mild v x g r (live stg mb sl) a = notify_slot-mild v x g r stg (sl x) a
+
+  notify_one-mild : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Mild S a.st (notify_one S v x g r a).st
+  unfolding notify_one
+  notify_one-mild v x g r a =
+      cond_holds (λ (y : Acc S). Mild S a.st y.st) (is_stopped a.st.phase)
+        (mild-refl a.st)
+        (cond_holds (λ (y : Acc S). Mild S a.st y.st) (pos (count S.dec_worker x (S.watches v)))
+          (notify_life-mild v x g r (a.st.worker v).life a) (mild-refl a.st))
+
+  notify_each-mild : (vs : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Mild S a.st (notify_each S vs x g r a).st
+  unfolding notify_each
+  notify_each-mild [] x g r a = mild-refl a.st
+  notify_each-mild (v ∷ vs) x g r a =
+      mild-trans a.st (notify_one S v x g r a).st
+        (notify_each S vs x g r (notify_one S v x g r a)).st
+        (notify_one-mild v x g r a) (notify_each-mild vs x g r (notify_one S v x g r a))
+
+  notify-mild : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Mild S a.st (notify S x g r a).st
+  unfolding notify
+  notify-mild x g r a = notify_each-mild S.workers x g r a
+
+  notify_all-mild : (xs : List S.Worker) (a : Acc S) → Mild S a.st (notify_all S xs a).st
+  unfolding notify_all
+  notify_all-mild [] a = mild-refl a.st
+  notify_all-mild (x ∷ xs) a =
+      mild-trans a.st (notify S x (a.st.worker x).gen shutdown a).st
+        (notify_all S xs (notify S x (a.st.worker x).gen shutdown a)).st
+        (notify-mild x (a.st.worker x).gen shutdown a)
+        (notify_all-mild xs (notify S x (a.st.worker x).gen shutdown a))
+
+  -- ── Section 4.5: startWorker and startSubtree ─────────────────────────────
+
+  -- If the runtime has not stopped after startWorker, it had not stopped
+  -- before, and the supervisors are as they were.
+  start_worker-stay : (x : S.Worker) (a : Acc S)
+      → is_stopped (start_worker S x a).st.phase ≡ false
+      → (is_stopped a.st.phase ≡ false) × ((start_worker S x a).st.sup ≡ a.st.sup)
+  unfolding start_worker say on_state put_worker
+  start_worker-stay x a =
+      cond_cases
+        (λ (y : Acc S).
+          is_stopped y.st.phase ≡ false → (is_stopped a.st.phase ≡ false) × (y.st.sup ≡ a.st.sup))
+        (is_stopped a.st.phase)
+        (λ sp ns. (ns, refl))
+        (λ nsa.
+          cond_holds
+            (λ (y : Acc S).
+              is_stopped y.st.phase ≡ false
+              → (is_stopped a.st.phase ≡ false) × (y.st.sup ≡ a.st.sup))
+            (eqb (a.st.worker x).gen S.gen_max)
+            (halt-mild counter_exhausted a).stay
+            (λ ns. (nsa, refl)))
+
+  -- A worker starts under a supervisor that is up.
+  start_worker-tidy : (x : S.Worker) (a : Acc S)
+      → Tidy S a.st
+      → (is_stopped a.st.phase ≡ false → (a.st.sup (S.parent x)).up ≡ true)
+      → Tidy S (start_worker S x a).st
+  unfolding start_worker say on_state put_worker
+  start_worker-tidy x a td up =
+      cond_cases (λ (y : Acc S). Tidy S y.st) (is_stopped a.st.phase)
+        (λ sp. td)
+        (λ ns.
+          cond_holds (λ (y : Acc S). Tidy S y.st) (eqb (a.st.worker x).gen S.gen_max)
+            (halt-tidy counter_exhausted a)
+            (tidy-revive a.st _ x refl
+              (λ v np h.
+                upd_cases S.dec_worker (λ (ws : WS S). is_live ws.life ≡ false) a.st.worker x
+                  (record {
+                    gen = suc (a.st.worker x).gen;
+                    life = live created [] (λ y. empty);
+                    last_reason = (a.st.worker x).last_reason
+                  })
+                  v (λ e. absurd (np e)) (λ ne. h))
+              (up ns) td))
+
+  -- The workers of subtree(s) start while every supervisor of it is up.
+  start_below-tidy : (s : S.Sup) (xs : List S.Worker) (a : Acc S)
+      → Tidy S a.st
+      → (is_stopped a.st.phase ≡ false → (t : S.Sup) → covers S s t ≡ true → (a.st.sup t).up ≡ true)
+      → Tidy S (start_below S s xs a).st
+  unfolding start_below below
+  start_below-tidy s [] a td up = td
+  start_below-tidy s (x ∷ xs) a td up =
+      start_below-tidy s xs (cond (below S s x) (start_worker S x a) a)
+        (cond_cases (λ (y : Acc S). Tidy S y.st) (below S s x)
+          (λ e. start_worker-tidy x a td (λ ns. up ns (S.parent x) e))
+          (λ e. td))
+        (cond_holds
+          (λ (y : Acc S).
+            is_stopped y.st.phase ≡ false
+            → (t : S.Sup) → covers S s t ≡ true → (y.st.sup t).up ≡ true)
+          (below S s x)
+          (λ ns t c.
+            subst (λ (f : S.Sup → SState). (f t).up ≡ true) (sym (start_worker-stay x a ns).1)
+              (up (start_worker-stay x a ns).0 t c))
+          up)
+
+  raise-in : (s : S.Sup) (σ : State S) (t : S.Sup)
+      → covers S s t ≡ true
+      → ((raise S s σ).sup t).up ≡ true
+  unfolding raise
+  raise-in s σ t c =
+      ap (λ (y : SState). y.up)
+        (pick-true (covers S s t) (record (σ.sup t) { up = true }) (σ.sup t) c)
+
+  raise-out : (s : S.Sup) (σ : State S) (t : S.Sup)
+      → covers S s t ≡ false
+      → (raise S s σ).sup t ≡ σ.sup t
+  unfolding raise
+  raise-out s σ t c = pick-false (covers S s t) (record (σ.sup t) { up = true }) (σ.sup t) c
+
+  -- A supervisor that is down after raise(s) is outside subtree(s), and was down.
+  raise-down : (s : S.Sup) (σ : State S) (t : S.Sup)
+      → ((raise S s σ).sup t).up ≡ false
+      → (covers S s t ≡ false) × ((σ.sup t).up ≡ false)
+  raise-down s σ t h =
+      either (covers S s t)
+        (λ c. clash (raise-in s σ t c) h)
+        (λ c. (c, sym (ap (λ (y : SState). y.up) (raise-out s σ t c)) ∙ h))
+
+  -- A subtree is raised under supervisors that are up.
+  raise-tidy : (s : S.Sup) (σ : State S)
+      → Tidy S σ
+      → ((u : S.Sup) → has S.dec_sup u (S.ancestors s) ≡ true → (σ.sup u).up ≡ true)
+      → Tidy S (raise S s σ)
+  unfolding raise
+  raise-tidy s σ td above = record {
+    no_history = λ t h.
+      ap (λ (y : SState). y.history) (raise-out s σ t (raise-down s σ t h).0)
+      ∙ td.no_history t (raise-down s σ t h).1;
+    sups_down = λ u t h c.
+      either (covers S s t)
+        (λ ct.
+          ⊎_elim
+            (λ (cu : covers S s u ≡ true). clash cu (raise-down s σ u h).0)
+            (λ (au : has S.dec_sup u (S.ancestors s) ≡ true).
+              clash (above u au) (raise-down s σ u h).1)
+            (covers-compare S wf s u t ct c))
+        (λ ct.
+          ap (λ (y : SState). y.up) (raise-out s σ t ct)
+          ∙ td.sups_down u t (raise-down s σ u h).1 c);
+    none_live = λ u x h c. td.none_live u x (raise-down s σ u h).1 c
+  }
+
+  start_subtree-tidy : (s : S.Sup) (a : Acc S)
+      → Tidy S a.st
+      → ((u : S.Sup) → has S.dec_sup u (S.ancestors s) ≡ true → (a.st.sup u).up ≡ true)
+      → Tidy S (start_subtree S s a).st
+  unfolding start_subtree unless_stopped say on_state
+  start_subtree-tidy s a td above =
+      cond_holds (λ (y : Acc S). Tidy S y.st)
+        (is_stopped (start_below S s S.workers (on_state S (raise S s) a)).st.phase)
+        (start_below-tidy s S.workers (on_state S (raise S s) a) (raise-tidy s a.st td above)
+          (λ ns t c. raise-in s a.st t c))
+        (start_below-tidy s S.workers (on_state S (raise S s) a) (raise-tidy s a.st td above)
+          (λ ns t c. raise-in s a.st t c))
+
+  -- ── Section 4.6: decide and escalate ──────────────────────────────────────
+
+  -- `nd` is a child of the supervisor `s`.
+  unfoldable pub Child : S.Sup → NodeOf S → Type 0
+  Child s (a_worker w) = S.parent w ≡ s
+  Child s (a_sup t) = S.ancestors t ≡ s ∷ S.ancestors s
+
+  -- The state after `s` has recorded an attempt.
+  abbrev noted : S.Sup → State S → State S
+  noted s σ = record σ {
+      sup = upd S.dec_sup σ.sup s (record (σ.sup s) {
+          history = recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+        })
+    }
+
+  noted-up : (s : S.Sup) (σ : State S) (t : S.Sup) → ((noted s σ).sup t).up ≡ (σ.sup t).up
+  noted-up s σ t =
+      upd_cases S.dec_sup (λ (y : SState). y.up ≡ (σ.sup t).up) σ.sup s
+        (record (σ.sup s) {
+          history = recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+        })
+        t
+        (λ e. ap (λ (k : S.Sup). (σ.sup k).up) e)
+        (λ ne. refl)
+
+  -- An attempt is recorded by a supervisor that is up.
+  noted-tidy : (s : S.Sup) (σ : State S) → (σ.sup s).up ≡ true → Tidy S σ → Tidy S (noted s σ)
+  noted-tidy s σ up td = record {
+    no_history = λ t.
+      upd_cases S.dec_sup (λ (y : SState). y.up ≡ false → y.history ≡ []) σ.sup s
+        (record (σ.sup s) {
+          history = recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+        })
+        t
+        (λ e q. clash up q)
+        (λ ne q. td.no_history t q);
+    sups_down = λ u t d c. noted-up s σ t ∙ td.sups_down u t (sym (noted-up s σ u) ∙ d) c;
+    none_live = λ u x d c. td.none_live u x (sym (noted-up s σ u) ∙ d) c
+  }
+
+  do_restart-tidy : (s : S.Sup) (nd : NodeOf S) (a : Acc S)
+      → Tidy S a.st
+      → (a.st.sup s).up ≡ true
+      → Child s nd
+      → Tidy S (do_restart S s nd a).st
+  unfolding do_restart start_node on_state Child covers
+  do_restart-tidy s (a_worker w) a td up ch =
+      start_worker-tidy w (on_state S (noted s) a) (noted-tidy s a.st up td)
+        (λ ns.
+          subst (λ (k : S.Sup). ((noted s a.st).sup k).up ≡ true) (sym ch)
+            (noted-up s a.st s ∙ up))
+  do_restart-tidy s (a_sup t) a td up ch =
+      start_subtree-tidy t (on_state S (noted s) a) (noted-tidy s a.st up td)
+        (λ u h.
+          up-above (noted s a.st) (noted-tidy s a.st up td) s u (noted-up s a.st s ∙ up)
+            (subst (λ (l : List S.Sup). has S.dec_sup u l ≡ true) ch h))
+
+  lower-in-up : (s : S.Sup) (σ : State S) (t : S.Sup)
+      → covers S s t ≡ true
+      → ((lower S s σ).sup t).up ≡ false
+  unfolding lower
+  lower-in-up s σ t c =
+      ap (λ (y : SState). y.up)
+        (pick-true (covers S s t) (record { up = false; history = [] }) (σ.sup t) c)
+
+  lower-in-history : (s : S.Sup) (σ : State S) (t : S.Sup)
+      → covers S s t ≡ true
+      → ((lower S s σ).sup t).history ≡ []
+  unfolding lower
+  lower-in-history s σ t c =
+      ap (λ (y : SState). y.history)
+        (pick-true (covers S s t) (record { up = false; history = [] }) (σ.sup t) c)
+
+  lower-out : (s : S.Sup) (σ : State S) (t : S.Sup)
+      → covers S s t ≡ false
+      → (lower S s σ).sup t ≡ σ.sup t
+  unfolding lower
+  lower-out s σ t c =
+      pick-false (covers S s t) (record { up = false; history = [] }) (σ.sup t) c
+
+  -- A subtree is lowered when none of its workers is live.
+  lower-tidy : (s : S.Sup) (σ : State S)
+      → Tidy S σ
+      → ((x : S.Worker) → below S s x ≡ true → is_live (σ.worker x).life ≡ false)
+      → Tidy S (lower S s σ)
+  unfolding lower below
+  lower-tidy s σ td dead = record {
+    no_history = λ t h.
+      either (covers S s t)
+        (λ c. lower-in-history s σ t c)
+        (λ c.
+          ap (λ (y : SState). y.history) (lower-out s σ t c)
+          ∙ td.no_history t (sym (ap (λ (y : SState). y.up) (lower-out s σ t c)) ∙ h));
+    sups_down = λ u t h c.
+      either (covers S s t)
+        (λ ct. lower-in-up s σ t ct)
+        (λ ct.
+          ap (λ (y : SState). y.up) (lower-out s σ t ct)
+          ∙ td.sups_down u t
+              (either (covers S s u)
+                (λ cu. clash (covers-trans S wf s u t cu c) ct)
+                (λ cu. sym (ap (λ (y : SState). y.up) (lower-out s σ u cu)) ∙ h))
+              c);
+    none_live = λ u x h c.
+      either (covers S s u)
+        (λ cu. dead x (covers-trans S wf s u (S.parent x) cu c))
+        (λ cu. td.none_live u x (sym (ap (λ (y : SState). y.up) (lower-out s σ u cu)) ∙ h) c)
+  }
+
+  -- A live worker of subtree(s) is among those that escalate ends.
+  live_below-has : (s : S.Sup) (σ : State S) (xs : List S.Worker) (x : S.Worker)
+      → has S.dec_worker x xs ≡ true
+      → below S s x ≡ true
+      → is_live (σ.worker x).life ≡ true
+      → has S.dec_worker x (live_below S s σ xs) ≡ true
+  unfolding live_below
+  live_below-has s σ [] x h hb hl = has-nil S.dec_worker x h
+  live_below-has s σ (y ∷ xs) x h hb hl =
+      ⊎_elim
+        (λ (p : x ≡ y).
+          cond_cases (λ (l : List S.Worker). has S.dec_worker x l ≡ true)
+            (below S s y && is_live (σ.worker y).life)
+            (λ e. has-here S.dec_worker x y (live_below S s σ xs) p)
+            (λ e.
+              clash
+                (subst (λ (k : S.Worker). (below S s k && is_live (σ.worker k).life) ≡ true) p
+                  (both (below S s x) (is_live (σ.worker x).life) hb hl))
+                e))
+        (λ (h' : has S.dec_worker x xs ≡ true).
+          cond_holds (λ (l : List S.Worker). has S.dec_worker x l ≡ true)
+            (below S s y && is_live (σ.worker y).life)
+            (has-there S.dec_worker x y (live_below S s σ xs)
+              (live_below-has s σ xs x h' hb hl))
+            (live_below-has s σ xs x h' hb hl))
+        (has-cases S.dec_worker x y xs h)
+
+  ended-if-has : (xs : List S.Worker) (a : Acc S) (x : S.Worker)
+      → has S.dec_worker x xs ≡ true
+      → is_live ((end_each S xs shutdown a).st.worker x).life ≡ false
+  ended-if-has xs a x h =
+      end_each-dead S wf xs shutdown a x (pos-suc (count S.dec_worker x xs) h).0
+        (pos-suc (count S.dec_worker x xs) h).1
+
+  -- The live workers of subtree(s), in the reverse of the declaration order.
+  abbrev doomed : S.Sup → Acc S → List S.Worker
+  doomed s a = live_below S s a.st (reverse S.workers)
+
+  abbrev ended : S.Sup → Acc S → Acc S
+  ended s a = end_each S (doomed s a) shutdown a
+
+  abbrev told : S.Sup → Acc S → Acc S
+  told s a = notify_all S (doomed s a) (ended s a)
+
+  -- Every worker is declared, so escalate ends every live worker of subtree(s).
+  below-ended : (s : S.Sup) (a : Acc S) (x : S.Worker)
+      → below S s x ≡ true
+      → is_live ((ended s a).st.worker x).life ≡ false
+  unfolding pos
+  below-ended s a x hb =
+      either (is_live (a.st.worker x).life)
+        (λ hl.
+          ended-if-has (doomed s a) a x
+            (live_below-has s a.st (reverse S.workers) x
+              (ap pos (count-reverse S.dec_worker x S.workers zero (wf.every_worker x)).1)
+              hb hl))
+        (λ hd. end_each-dead-keep S wf (doomed s a) shutdown a x hd)
+
+  told-mild : (s : S.Sup) (a : Acc S) → Mild S a.st (told s a).st
+  told-mild s a =
+      mild-trans a.st (ended s a).st (told s a).st
+        (end_each-mild (doomed s a) shutdown a)
+        (notify_all-mild (doomed s a) (ended s a))
+
+  kill_subtree-tidy : (s : S.Sup) (a : Acc S) → Tidy S a.st → Tidy S (kill_subtree S s a).st
+  unfolding kill_subtree unless_stopped say on_state
+  kill_subtree-tidy s a td =
+      cond_holds (λ (y : Acc S). Tidy S y.st) (is_stopped (told s a).st.phase)
+        ((told-mild s a).tidy td)
+        (lower-tidy s (told s a).st ((told-mild s a).tidy td)
+          (λ x hb. (notify_all-mild (doomed s a) (ended s a)).still x (below-ended s a x hb)))
+
+  -- If the runtime has not stopped, the supervisors outside subtree(s) are as
+  -- they were.
+  kill_subtree-out : (s : S.Sup) (a : Acc S)
+      → is_stopped (kill_subtree S s a).st.phase ≡ false
+      → (u : S.Sup) → covers S s u ≡ false
+      → (kill_subtree S s a).st.sup u ≡ a.st.sup u
+  unfolding kill_subtree unless_stopped say on_state
+  kill_subtree-out s a =
+      cond_cases
+        (λ (y : Acc S).
+          is_stopped y.st.phase ≡ false
+          → (u : S.Sup) → covers S s u ≡ false → y.st.sup u ≡ a.st.sup u)
+        (is_stopped (told s a).st.phase)
+        (λ sp ns u c. clash sp ns)
+        (λ nsm ns u c.
+          lower-out s (told s a).st u c
+          ∙ ap (λ (f : S.Sup → SState). f u) ((told-mild s a).stay nsm).1)
+
+  -- The supervisors above `s` are up after its subtree has ended.
+  kept-above : (s : S.Sup) (ps : List S.Sup) (a : Acc S)
+      → S.ancestors s ≡ ps
+      → ((u : S.Sup) → has S.dec_sup u ps ≡ true → (a.st.sup u).up ≡ true)
+      → is_stopped (kill_subtree S s a).st.phase ≡ false
+      → (u : S.Sup) → has S.dec_sup u ps ≡ true
+      → ((kill_subtree S s a).st.sup u).up ≡ true
+  kept-above s ps a e above ns u h =
+      ap (λ (y : SState). y.up)
+        (kill_subtree-out s a ns u
+          (above-not-below S wf s u
+            (subst (λ (l : List S.Sup). has S.dec_sup u l ≡ true) (sym e) h)))
+      ∙ above u h
+
+  -- escalate(s) goes up through supervisors that are up.
+  climb-tidy : (s : S.Sup) (ps : List S.Sup) (a : Acc S)
+      → S.ancestors s ≡ ps
+      → Tidy S a.st
+      → ((u : S.Sup) → has S.dec_sup u ps ≡ true → (a.st.sup u).up ≡ true)
+      → Tidy S (climb S s ps a).st
+  unfolding climb unless_stopped say Child
+  climb-tidy s [] a e td above =
+      cond_holds (λ (y : Acc S). Tidy S y.st) (is_stopped (kill_subtree S s a).st.phase)
+        (kill_subtree-tidy s a td)
+        (halt-tidy root_restart_limit (kill_subtree S s a))
+  climb-tidy s (p ∷ ps) a e td above =
+      cond_cases (λ (y : Acc S). Tidy S y.st) (is_stopped (kill_subtree S s a).st.phase)
+        (λ sp. kill_subtree-tidy s a td)
+        (λ ns.
+          choose_holds (λ (y : Acc S). Tidy S y.st)
+            (decision S p (a_sup s) restart_limit (kill_subtree S s a).st)
+            (kill_subtree-tidy s a td)
+            (do_restart-tidy p (a_sup s) _ (kill_subtree-tidy s a td)
+              (kept-above s (p ∷ ps) a e above ns p (has-here S.dec_sup p p ps refl))
+              (e ∙ ap (λ (l : List S.Sup). p ∷ l) (sym (chain-tail S wf s p ps e))))
+            (climb-tidy p ps _ (chain-tail S wf s p ps e) (kill_subtree-tidy s a td)
+              (λ u h. kept-above s (p ∷ ps) a e above ns u (has-there S.dec_sup u p ps h))))
+
+  -- The supervisor that decides is up.
+  decide-tidy : (s : S.Sup) (nd : NodeOf S) (r : Reason S.Code) (a : Acc S)
+      → Tidy S a.st
+      → (a.st.sup s).up ≡ true
+      → Child s nd
+      → Tidy S (decide S s nd r a).st
+  unfolding decide say
+  decide-tidy s nd r a td up ch =
+      choose_holds (λ (y : Acc S). Tidy S y.st) (decision S s nd r a.st)
+        td
+        (do_restart-tidy s nd _ td up ch)
+        (climb-tidy s (S.ancestors s) _ refl td
+          (λ u h. up-above a.st td s u up (above-covers S wf u s h)))
+
+  -- ── Section 4.7: terminate, for a worker that has a live generation ───────
+
+  parted-mild : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Mild S a.st (notify S w (a.st.worker w).gen r (end_generation S w r a)).st
+  parted-mild w r a =
+      mild-trans a.st (end_generation S w r a).st
+        (notify S w (a.st.worker w).gen r (end_generation S w r a)).st
+        (end_generation-mild w r a)
+        (notify-mild w (a.st.worker w).gen r (end_generation S w r a))
+
+  terminate-tidy : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Tidy S a.st
+      → is_live (a.st.worker w).life ≡ true
+      → Tidy S (terminate S w r a).st
+  unfolding terminate unless_stopped Child
+  terminate-tidy w r a td hl =
+      cond_cases (λ (y : Acc S). Tidy S y.st)
+        (is_stopped (notify S w (a.st.worker w).gen r (end_generation S w r a)).st.phase)
+        (λ sp. (parted-mild w r a).tidy td)
+        (λ ns.
+          decide-tidy (S.parent w) (a_worker w) r
+            (notify S w (a.st.worker w).gen r (end_generation S w r a))
+            ((parted-mild w r a).tidy td)
+            (subst (λ (f : S.Sup → SState). (f (S.parent w)).up ≡ true)
+              (sym ((parted-mild w r a).stay ns).1)
+              (live-up a.st td w hl))
+            refl)
+
+  -- ── Section 4.2: deliver ──────────────────────────────────────────────────
+
+  kept-tidy : (σ τ : State S) → Kept S σ τ → Tidy S σ → Tidy S τ
+  kept-tidy σ τ k td =
+      tidy-keep σ τ k.same_sup
+        (λ v h.
+          live-sees (τ.worker v).life
+          ∙ k.same_stages (λ (stg : Stage S.St). true) v
+          ∙ sym (live-sees (σ.worker v).life)
+          ∙ h)
+        td
+
+  -- ── Section 5.1: TickBegin ────────────────────────────────────────────────
+
+  begun-tidy : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → is_live (σ.worker w).life ≡ true
+      → Tidy S σ
+      → Tidy S
+          (record (put_life S w l σ) { running = some w; queue = remove S.dec_worker w σ.queue })
+  unfolding put_life put_worker
+  begun-tidy w σ l hl td =
+      tidy-point σ
+        (record (put_life S w l σ) { running = some w; queue = remove S.dec_worker w σ.queue })
+        w (record (σ.worker w) { life = l }) refl refl hl td
+
+  begin_slot-tidy :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S) (x : S.Worker)
+      (n : Slot S.Code)
+      → is_live (σ.worker w).life ≡ true
+      → Tidy S σ
+      → Tidy S (begin_slot S w st mb sl σ x n).state
+  unfolding begin_slot idle
+  begin_slot-tidy w st mb sl σ x empty hl td = td
+  begin_slot-tidy w st mb sl σ x (pending s g r) hl td =
+      begun-tidy w σ (live running mb (upd S.dec_worker sl x empty)) hl td
+
+  begin_ready-tidy :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
+      (n : Next S.Worker S.Msg)
+      → is_live (σ.worker w).life ≡ true
+      → Tidy S σ
+      → Tidy S (begin_ready S w st mb sl σ n).state
+  unfolding begin_ready idle
+  begin_ready-tidy w st mb sl σ nothing hl td = td
+  begin_ready-tidy w st mb sl σ (take_msg s m) hl td =
+      begun-tidy w σ (live running (tail mb) sl) hl td
+  begin_ready-tidy w st mb sl σ (take_slot x) hl td = begin_slot-tidy w st mb sl σ x (sl x) hl td
+
+  begin_life-tidy : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → (σ.worker w).life ≡ l
+      → Tidy S σ
+      → Tidy S (begin_life S w σ l).state
+  unfolding begin_life idle is_live
+  begin_life-tidy w σ no_gen e td = td
+  begin_life-tidy w σ (live created mb sl) e td =
+      begun-tidy w σ (live initializing mb sl) (ap (λ (k : LifeOf S). is_live k) e) td
+  begin_life-tidy w σ (live initializing mb sl) e td = td
+  begin_life-tidy w σ (live (ready st) mb sl) e td =
+      begin_ready-tidy w st mb sl σ (next_event S mb (least_slot S (S.watches w) sl))
+        (ap (λ (k : LifeOf S). is_live k) e) td
+  begin_life-tidy w σ (live running mb sl) e td = td
+
+  begin_pick-tidy : (σ : State S) (o : Option S.Worker)
+      → Tidy S σ
+      → Tidy S (begin_pick S σ o).state
+  unfolding begin_pick idle
+  begin_pick-tidy σ none td = td
+  begin_pick-tidy σ (some w) td = begin_life-tidy w σ (σ.worker w).life refl td
+
+  tick_begin-tidy : (pick : Pick S) (σ : State S) → Tidy S σ → Tidy S (tick_begin S pick σ).state
+  unfolding tick_begin idle
+  tick_begin-tidy pick σ td =
+      cond_holds (λ (x : Result S (Out S)). Tidy S x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Tidy S x.state) (is_stopped σ.phase)
+          td (begin_pick-tidy σ (pick σ.queue) td))
+        td
+
+  -- ── Section 5.2: CtxSend and CtxEmit ──────────────────────────────────────
+
+  ctx_send-tidy : (d : DestOf S) (m : S.Msg) (σ : State S) → Tidy S σ → Tidy S (ctx_send S d m σ).state
+  unfolding ctx_send idle
+  ctx_send-tidy d m σ td =
+      cond_holds (λ (x : Result S (Out S)). Tidy S x.state) (in_step_of S σ σ.running)
+        (kept-tidy σ (deliver S d m σ).0 (deliver-kept S wf d m σ) td) td
+
+  ctx_emit-tidy : (o : S.Out) (σ : State S) → Tidy S σ → Tidy S (ctx_emit S o σ).state
+  unfolding ctx_emit idle
+  ctx_emit-tidy o σ td =
+      cond_holds (λ (x : Result S (Out S)). Tidy S x.state) (in_step_of S σ σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Tidy S x.state) (ltb (length σ.outbox) S.k_out)
+          (tidy-keep σ (record σ { outbox = σ.outbox ++ [ o ]; emitted = σ.emitted ++ [ o ] })
+            refl (λ v h. h) td)
+          td)
+        td
+
+  -- ── Section 5.3: TickEnd ──────────────────────────────────────────────────
+
+  settle_life-tidy : (w : S.Worker) (st : S.St) (act : Bool) (l : LifeOf S) (σ : State S)
+      → (σ.worker w).life ≡ l
+      → Tidy S σ
+      → Tidy S (settle_life S w st act l σ)
+  unfolding settle_life put_life put_worker is_live
+  settle_life-tidy w st act no_gen σ e td = td
+  settle_life-tidy w st act (live stg mb sl) σ e td =
+      tidy-point σ (settle_life S w st act (live stg mb sl) σ) w
+        (record (σ.worker w) { life = live (ready st) mb sl }) refl refl
+        (ap (λ (k : LifeOf S). is_live k) e) td
+
+  settle-tidy : (w : S.Worker) (st : S.St) (act : Bool) (a : Acc S)
+      → Tidy S a.st
+      → Tidy S (settle S w st act a).st
+  unfolding settle on_state
+  settle-tidy w st act a td = settle_life-tidy w st act (a.st.worker w).life a.st refl td
+
+  end_active-tidy : (w : S.Worker) (r : ResultOf S) (a : Acc S)
+      → Tidy S a.st
+      → is_live (a.st.worker w).life ≡ true
+      → Tidy S (end_active S w r a).st
+  unfolding end_active
+  end_active-tidy w (init_ok st) a td hl = settle-tidy w st true a td
+  end_active-tidy w (init_err c) a td hl = terminate-tidy w (failed c) a td hl
+  end_active-tidy w (next st) a td hl = settle-tidy w st true a td
+  end_active-tidy w stop_self a td hl = terminate-tidy w normal a td hl
+  end_active-tidy w (fail c) a td hl = terminate-tidy w (failed c) a td hl
+
+  end_stopping-tidy : (w : S.Worker) (sr : StopReason) (r : ResultOf S) (a : Acc S)
+      → Tidy S a.st
+      → Tidy S (end_stopping S w sr r a).st
+  unfolding end_stopping
+  end_stopping-tidy w sr (init_ok st) a td = td
+  end_stopping-tidy w sr (init_err c) a td = td
+  end_stopping-tidy w sr (next st) a td = halt-tidy sr (settle S w st false a)
+  end_stopping-tidy w sr stop_self a td = halt-tidy sr (end_generation S w normal a)
+  end_stopping-tidy w sr (fail c) a td = halt-tidy sr (end_generation S w (failed c) a)
+
+  end_phase-tidy : (w : S.Worker) (r : ResultOf S) (ph : Phase) (a : Acc S)
+      → Tidy S a.st
+      → is_live (a.st.worker w).life ≡ true
+      → Tidy S (end_phase S w r ph a).st
+  unfolding end_phase
+  end_phase-tidy w r active a td hl = end_active-tidy w r a td hl
+  end_phase-tidy w r (stopping sr) a td hl = end_stopping-tidy w sr r a td
+  end_phase-tidy w r (stopped sr) a td hl = td
+
+  -- A result is taken only from a worker that has a live generation.
+  allowed-live : (ph : Phase) (l : LifeOf S) (r : ResultOf S)
+      → allowed_life S ph l r ≡ true
+      → is_live l ≡ true
+  unfolding allowed_life is_live
+  allowed-live ph no_gen r h = never h
+  allowed-live ph (live stg mb sl) r h = refl
+
+  tick_end_at-tidy : (w : S.Worker) (r : ResultOf S) (σ : State S)
+      → Tidy S σ
+      → Tidy S (tick_end_at S w r σ).state
+  unfolding tick_end_at idle
+  tick_end_at-tidy w r σ td =
+      cond_cases (λ (x : Result S (Out S)). Tidy S x.state)
+        (allowed_life S σ.phase (σ.worker w).life r)
+        (λ e.
+          end_phase-tidy w r σ.phase
+            (record {
+              st = record σ { running = none };
+              log = [ step_ended w (σ.worker w).gen (outcome r) ]
+            })
+            (tidy-keep σ (record σ { running = none }) refl (λ v h. h) td)
+            (allowed-live σ.phase (σ.worker w).life r e))
+        (λ e. td)
+
+  tick_end_of-tidy : (r : ResultOf S) (σ : State S) (o : Option S.Worker)
+      → Tidy S σ
+      → Tidy S (tick_end_of S r σ o).state
+  unfolding tick_end_of idle
+  tick_end_of-tidy r σ none td = td
+  tick_end_of-tidy r σ (some w) td = tick_end_at-tidy w r σ td
+
+  tick_end-tidy : (r : ResultOf S) (σ : State S) → Tidy S σ → Tidy S (tick_end S r σ).state
+  unfolding tick_end
+  tick_end-tidy r σ td = tick_end_of-tidy r σ σ.running td
+
+  -- ── Sections 5.4 to 5.7: the host's inputs ────────────────────────────────
+
+  do_advance-tidy : (dt : ℕ) (σ : State S) → Tidy S σ → Tidy S (do_advance S dt σ).state
+  unfolding do_advance adv_result fresh idle
+  do_advance-tidy dt σ td =
+      cond_holds (λ (x : Result S (HostOutOf S)). Tidy S x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Tidy S x.state) (is_stopped σ.phase)
+          td
+          (cond_holds (λ (x : Result S (HostOutOf S)). Tidy S x.state)
+            (ltb (S.time_max - σ.now) dt)
+            (halt-tidy counter_exhausted (fresh S σ))
+            (tidy-keep σ (record σ { now = σ.now + dt }) refl (λ v h. h) td)))
+        td
+
+  halt_if_stopping-tidy : (ph : Phase) (a : Acc S)
+      → Tidy S a.st
+      → Tidy S (halt_if_stopping S ph a).st
+  unfolding halt_if_stopping
+  halt_if_stopping-tidy active a td = td
+  halt_if_stopping-tidy (stopping sr) a td = halt-tidy sr a
+  halt_if_stopping-tidy (stopped sr) a td = td
+
+  do_inject-tidy : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → Tidy S σ
+      → Tidy S (do_inject S r w m σ).state
+  unfolding do_inject fresh idle
+  do_inject-tidy r w m σ td =
+      cond_holds (λ (x : Result S (HostOutOf S)). Tidy S x.state) (is_none σ.running)
+        (halt_if_stopping-tidy (deliver S (to_addr r w) m σ).0.phase
+          (fresh S (deliver S (to_addr r w) m σ).0)
+          (kept-tidy σ (deliver S (to_addr r w) m σ).0 (deliver-kept S wf (to_addr r w) m σ) td))
+        td
+
+  do_drain-tidy : (σ : State S) → Tidy S σ → Tidy S (do_drain S σ).state
+  unfolding do_drain idle
+  do_drain-tidy σ td =
+      cond_holds (λ (x : Result S (HostOutOf S)). Tidy S x.state) (is_none σ.running)
+        (tidy-keep σ (record σ { drained = σ.drained ++ σ.outbox; outbox = [] }) refl (λ v h. h) td)
+        td
+
+  do_shutdown-tidy : (σ : State S) → Tidy S σ → Tidy S (do_shutdown S σ).state
+  unfolding do_shutdown shut_result fresh idle
+  do_shutdown-tidy σ td =
+      cond_holds (λ (x : Result S (HostOutOf S)). Tidy S x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Tidy S x.state) (is_stopped σ.phase)
+          td (halt-tidy host_shutdown (fresh S σ)))
+        td
+
+  -- ── Every transition keeps the invariant ──────────────────────────────────
+
+  step-tidy : (pick : Pick S) (inp : StepInput S) (σ : State S)
+      → Tidy S σ
+      → Tidy S (step S pick inp σ).state
+  unfolding step
+  step-tidy pick tick_begin_in σ td = tick_begin-tidy pick σ td
+  step-tidy pick (ctx_send_in d m e) σ td = ctx_send-tidy d m σ td
+  step-tidy pick (ctx_emit_in o) σ td = ctx_emit-tidy o σ td
+  step-tidy pick (tick_end_in r) σ td = tick_end-tidy r σ td
+
+  host-tidy : (inp : HostInput S) (σ : State S) → Tidy S σ → Tidy S (host S inp σ).state
+  unfolding host
+  host-tidy (advance_in dt) σ td = do_advance-tidy dt σ td
+  host-tidy (inject_in r w m e) σ td = do_inject-tidy r w m σ td
+  host-tidy drain_in σ td = do_drain-tidy σ td
+  host-tidy shutdown_in σ td = do_shutdown-tidy σ td
+
+  pub apply-tidy : (pick : Pick S) (inp : Input S) (a : Acc S)
+      → Tidy S a.st
+      → Tidy S (apply S pick inp a).st
+  unfolding apply
+  apply-tidy pick (of_step inp) a td = step-tidy pick inp a.st td
+  apply-tidy pick (of_host inp) a td = host-tidy inp a.st td
+
+  run-tidy : (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+      → Tidy S a.st
+      → Tidy S (run S pick ins a).st
+  unfolding run
+  run-tidy pick [] a td = td
+  run-tidy pick (inp ∷ ins) a td = run-tidy pick ins (apply S pick inp a) (apply-tidy pick inp a td)
+
+  -- Every supervisor is up at the start.
+  pub init-tidy : Tidy S (init S)
+  unfolding init
+  init-tidy = record {
+    no_history = λ s h. refl;
+    sups_down = λ s t h c. clash refl h;
+    none_live = λ s x h c. clash refl h
+  }
+
+  -- I-9 holds in every state that the initial state reaches, by any inputs
+  -- and under any scheduler.
+  pub reachable-tidy : (pick : Pick S) (ins : List (Input S))
+      → Tidy S (run S pick ins (fresh S (init S))).st
+  unfolding fresh
+  reachable-tidy pick ins = run-tidy pick ins (fresh S (init S)) init-tidy

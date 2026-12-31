@@ -58,6 +58,12 @@ mutants=(
   # I-3 and I-4: a full mailbox takes one more; a mailbox loses nothing when a message is taken
   "no-full-check|src/Uar/Step.antt|s/cond (ltb (length mb) (S.cap w))/cond true/|deliver_live-each"
   "take-keeps-message|src/Uar/Step.antt|s/state = record (put_life w (live running (tail mb) sl) σ) {/state = record (put_life w (live running mb sl) σ) {/|begin_ready-each"
+  # I-9: a supervisor that is down keeps something, or something starts under it
+  "lower-keeps-history|src/Uar/Step.antt|s/cond (covers s t) (record { up = false; history = \[\] }) (σ.sup t)/cond (covers s t) (record (σ.sup t) { up = false }) (σ.sup t)/|lower-in-history"
+  "halt-keeps-sups|src/Uar/Step.antt|/^              sup = λ t. record { up = false; history = \[\] };\$/d|halt-tidy"
+  "escalate-records-below|src/Uar/Step.antt|s/choose d c (do_restart p (a_sup s) c) (climb p ps c))/choose d c (do_restart s (a_sup s) c) (climb p ps c))/|climb-tidy"
+  "kill-spares-workers|src/Uar/Step.antt|s/(notify_all k (end_each k shutdown a))/(notify_all k a)/|kill_subtree-tidy"
+  "raise-above|src/Uar/Step.antt|s/cond (covers s t) (record (σ.sup t) { up = true })/cond (covers t s) (record (σ.sup t) { up = true })/|raise-in"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
