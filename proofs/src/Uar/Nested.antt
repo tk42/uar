@@ -11,6 +11,7 @@ from uar.Uar.Io use
     exited, fail, init_err, init_ok, inject_in, next, of_down, of_host, of_init, of_msg, of_step,
     restarted, runtime_stopped, step_began, step_ended, sup_exited, sup_restarted, tick_begin_in,
     tick_end_in
+from uar.Uar.Down use All, Last, Told, pending-current, reachable-told, slots_of
 from uar.Uar.Due use Queued, reachable-queued
 from uar.Uar.Model use model
 from uar.Uar.Queue use count
@@ -19,8 +20,8 @@ from uar.Uar.Step use Acc, fresh, run
 from uar.Uar.Subtree use Tidy, reachable-tidy
 from uar.Uar.Tree use WellFormed
 from uar.Uar.Types use
-    Spec, escalate, failed, front, init, is_stopped, permanent, restart, root_restart_limit,
-    shutdown, stopped
+    Spec, escalate, failed, front, init, is_stopped, pending, permanent, restart,
+    root_restart_limit, shutdown, stopped
 
 pub data W : Type 0 where
   wa wb wc : W
@@ -238,6 +239,17 @@ opening-queue : opening-end.st.queue ≡ [ wa, wb, wc ]
 unfolding model opening opening-end
 opening-queue = refl
 
+-- I-8 at this point, from the theorem for all runs. `wa` holds a Down for
+-- `wc`; so the last exit of `wc` is the one that the Down carries: generation
+-- 0, Shutdown. The state of `wc` is not looked at.
+opening-slot : slots_of spec (opening-end.st.worker wa).life wc ≡ pending 1 0 shutdown
+unfolding model opening opening-end slots_of
+opening-slot = refl
+
+opening-down : Last spec (opening-end.st.worker wc) 0 shutdown
+unfolding opening-end
+opening-down = (pending-current spec spec-wf front opening wa wc 1 0 shutdown opening-slot).1
+
 -- What the whole run shows:
 --   `wa` gets the Down for `wc`, with the generation that ended and Shutdown;
 --   the first failure of the new `wb` is answered by a restart, since the
@@ -293,8 +305,8 @@ nested-phase-is : nested-end.st.phase ≡ stopped root_restart_limit
 unfolding model opening closing nested nested-end
 nested-phase-is = refl
 
--- I-5 and I-7, I-6 and I-9 at the end of this run, from the theorems for all
--- runs: the run is not evaluated.
+-- I-5 and I-7, I-6, I-8 and I-9 at the end of this run, from the theorems for
+-- all runs: the run is not evaluated.
 nested-inv : Inv spec nested-end.st
 unfolding nested-end
 nested-inv = reachable-inv spec spec-wf front nested
@@ -306,6 +318,10 @@ nested-queued = reachable-queued spec spec-wf front nested
 nested-tidy : Tidy spec nested-end.st
 unfolding nested-end
 nested-tidy = reachable-tidy spec spec-wf front nested
+
+nested-told : Told spec (All spec) nested-end.st
+unfolding nested-end
+nested-told = reachable-told spec spec-wf front nested
 
 nested-halted : Halted spec nested-end.st
 unfolding is_stopped

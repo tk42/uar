@@ -38,13 +38,13 @@ from uar.Uar.Step use
     next_event, notify, notify_all, notify_each, notify_life, notify_one, notify_slot, nothing,
     on_state, put_life, put_slot, put_worker, raise, run, say, settle, settle_life, shut_result,
     start_below, start_node, start_subtree, start_worker, step, take_msg, take_slot, terminate,
-    tick_begin, tick_end, tick_end_at, tick_end_of, unless_stopped, wake_stage, with_slot
+    tick_begin, tick_end, tick_end_at, tick_end_of, unless_stopped, with_slot
 from uar.Uar.Subtree use
     Mild, doomed, end_each-mild, ended, kill_subtree-dead, noted, notify-mild, notify_one-mild,
     told, with_slot-live
 from uar.Uar.Tree use WellFormed, has, has-cases, has-here, has-nil, has-there
 from uar.Uar.Types use
-    Life, Phase, Reason, Slot, Spec, Stage, State, StopReason, WState, active, counter_exhausted,
+    Phase, Reason, Slot, Spec, Stage, State, StopReason, WState, active, counter_exhausted,
     created, empty, eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped,
     live, ltb, no_gen, normal, pending, pos, ready, restart_limit, root_restart_limit, running,
     shutdown, stopped, stopping

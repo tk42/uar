@@ -69,6 +69,11 @@ mutants=(
   "escalate-records-below|src/Uar/Step.antt|s/choose d c (do_restart p (a_sup s) c) (climb p ps c))/choose d c (do_restart s (a_sup s) c) (climb p ps c))/|climb-tidy"
   "kill-spares-workers|src/Uar/Step.antt|s/(notify_all k (end_each k shutdown a))/(notify_all k a)/|kill_subtree-tidy"
   "raise-above|src/Uar/Step.antt|s/cond (covers s t) (record (σ.sup t) { up = true })/cond (covers t s) (record (σ.sup t) { up = true })/|raise-in"
+  # I-8: a pending Down that does not carry the last exit of its target
+  "end-forgets-reason|src/Uar/Step.antt|s/{ life = no_gen; last_reason = some r }) σ) {/{ life = no_gen }) σ) {/|ended-last"
+  "notify-unwatched|src/Uar/Step.antt|s/^        (cond (pos (count S.dec_worker x (S.watches v)))\$/        (cond true/|notify_one-told"
+  "restart-same-generation|src/Uar/Step.antt|s/^                    gen = suc (σ.worker x).gen;\$/                    gen = (σ.worker x).gen;/|start_worker-told"
+  "overwrite-keeps-old-exit|src/Uar/Step.antt|s/a = on_state (put_slot v x (pending s g r)) a/a = on_state (put_slot v x (pending s g' r')) a/|notify_slot-told"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

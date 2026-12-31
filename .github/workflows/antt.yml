@@ -112,6 +112,7 @@ jobs:
             uar.Uar.Progress.tick_begin-begins \
             uar.Uar.Mailbox.reachable-good \
             uar.Uar.Subtree.reachable-tidy \
+            uar.Uar.Down.reachable-told \
             uar.Uar.Nested.nested-log-is
           do
             rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
