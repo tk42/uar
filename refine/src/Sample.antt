@@ -18,7 +18,7 @@ from uar_refine.Watch use
 use uar.Uar.Example as E
 from uar.Uar.Io use
     accepted, adv_stopped, drained_out, fits, init_ok, inject_in, injected, is_init_result,
-    ended_init_ok, shut_down, tick_progress, to_addr
+    ended_init_ok, outcome, shut_down, tick_progress, to_addr
 from uar.Uar.Step use deliver, fresh, host, notify, start_subtree, terminate, tick_begin, tick_end
 from uar.Uar.Types use
     Reason, active, choose, classify, empty, failed, permanent, restart, root_restart_limit,
@@ -506,5 +506,5 @@ unfolding
     c_tick c_run c_apply c_tick_inputs c_reply c_init_result c_step c_tick_begin c_begin_pick
     c_begin_life c_first is_none is_stopped c_remove c_put_life c_tick_end c_tick_end_of
     c_tick_end_at c_allowed_life c_allowed fits is_init_result c_end_phase c_end_active c_settle
-    c_settle_life c_has_pending c_least_slot c_better c_fresh c_begins c_tick_out c_sidle
+    c_settle_life c_has_pending c_least_slot c_better c_fresh c_begins c_tick_out c_sidle outcome
 sample-tick-log = refl
