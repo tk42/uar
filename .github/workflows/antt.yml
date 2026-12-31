@@ -163,6 +163,29 @@ jobs:
             test "$verdict" = passed
           done
 
+      # The refinement uses native numbers, so its re-check allows the
+      # extension. The line before the verdict says how much of the answer
+      # rests on native code.
+      - name: Re-check the refinement with the slow kernel
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache-refine
+        run: |
+          set -o pipefail
+          echo "## Slow kernel, refinement" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          for name in \
+            uar_refine.Deliver.deliver-sim \
+            uar_refine.Sample.first-sim \
+            uar_refine.Sample.sample-agrees
+          do
+            rattle/antt/target/release/antt-core --allow-native-ext nat --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
+            verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
+            basis=$(tail -n 2 "$RUNNER_TEMP/recheck.log" | head -n 1)
+            echo "$name: $verdict  $basis"
+            echo "- \`$name\`: $verdict ($basis)" >> "$GITHUB_STEP_SUMMARY"
+            test "$verdict" = passed
+          done
+
       # Phase 0 item 9: the model runs. Print the events that it computes
       # for the input `demo`.
       - name: Evaluate the model on a concrete input
