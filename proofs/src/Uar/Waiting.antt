@@ -128,7 +128,7 @@ mod _ (S : Spec) where
   reply-past act invalid = tt
 
   -- If TickBegin begins init or a step, a worker is running after it.
-  begun-busy : (σ τ : State S) (o : Out S)
+  pub begun-busy : (σ τ : State S) (o : Out S)
       → Begun S σ τ o
       → begins o ≡ true
       → is_none τ.running ≡ false
@@ -379,7 +379,7 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
         (λ e l. h) )
 
   -- (A2) holds before the first operation of a row.
-  first : (ops : List (Op S)) (a : Acc S) → Throughout ops a → Alive a.st
+  pub first : (ops : List (Op S)) (a : Acc S) → Throughout ops a → Alive a.st
   unfolding Throughout
   first [] a th = th
   first (op ∷ ops) a th = th.0

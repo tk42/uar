@@ -8,6 +8,7 @@ pub mod Down
 pub mod Due
 pub mod Example
 pub mod Exits
+pub mod Handing
 pub mod Host
 pub mod Io
 pub mod Later

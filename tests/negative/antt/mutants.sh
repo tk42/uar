@@ -123,6 +123,14 @@ mutants=(
   # head
   "wake-to-front|src/Uar/Step.antt|s/wake_stage (ready st) w q = enqueue S.dec_worker w q/wake_stage (ready st) w q = w ∷ q/|within-wake"
   "enqueue-to-front|src/Uar/Queue.antt|s/add_if zero w q = q ++ \\[ w \\]/add_if zero w q = w ∷ q/|within-add_if"
+  # BW-2: a step of any worker counts as a step of `w`; init counts as a
+  # step; the pending slots, or the mailbox, are left out of the count; the
+  # row may have one step fewer
+  "step-of-any-worker|src/Uar/Handing.antt|s/starts (start_step x st e) = agreed (S.dec_worker x w)/starts (start_step x st e) = true/|starts-slot"
+  "init-counts-as-step|src/Uar/Handing.antt|s/starts (start_init x k) = false/starts (start_init x k) = agreed (S.dec_worker x w)/|starts-life"
+  "rank-without-slots|src/Uar/Handing.antt|s/rank (live stg mb sl) = lows mb (slows sl S.workers)/rank (live stg mb sl) = lows mb zero/|kept-down"
+  "rank-without-mailbox|src/Uar/Handing.antt|s/rank (live stg mb sl) = lows mb (slows sl S.workers)/rank (live stg mb sl) = slows sl S.workers/|kept-msg"
+  "one-step-short|src/Uar/Handing.antt|s/→ ltb j (wsteps S w ops (play S front before (fresh S (init S)))) ≡ true/→ ltb j (suc (wsteps S w ops (play S front before (fresh S (init S))))) ≡ true/|bw2"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
