@@ -4,7 +4,8 @@
 -- stand for each other, the same answer, and the same observations.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from native.Bool use ltb
-from std.List use List, []
+from std.Bool use true
+from std.List use List, [], ◌++◌
 use std.Nat as M
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
