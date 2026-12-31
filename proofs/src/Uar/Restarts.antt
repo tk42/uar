@@ -1,0 +1,263 @@
+-- S-7 and S-9 (docs/semantics.md, section 8): what a restart starts, and
+-- what the policy is asked about.
+--
+-- S-7. startWorker writes Restarted(x, g) and, in the same change, the
+-- generation `g` of `x`: Created, with an empty mailbox and every slot Empty.
+-- No other change of the model writes Restarted (Uar/Moves.antt lists them).
+-- "Right after" is meant of this change: a later input may put a message
+-- into the mailbox without an observation.
+--
+-- S-9. decide is not called for a generation that exited with Shutdown: a
+-- Decided about the worker `x` comes when the last exit of `x` among the
+-- observations has a reason other than Shutdown. The model asks the policy
+-- about a worker in terminate only, with the reason of the exit that it has
+-- just recorded, which is Normal or Failed. Uar/Moves.antt hands this to the
+-- change that writes Decided; the state records the last exit of a worker as
+-- the observations show it (Uar/Exits.antt).
+from std.Bool use Bool, cond, false
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Nat use suc, ℕ
+from std.Path use ap, refl, subst, sym, ◌≡◌
+from uar.Uar.Cases use clash, cond_cases
+from uar.Uar.Down use All, Told, apply-told, init-told
+from uar.Uar.Exits use LastExit, Recent, init-recent, recent-moves
+from uar.Uar.Io use
+    Input, Node, a_sup, a_worker, decided, exited, of_down, of_init, of_msg, outcome, restarted,
+    runtime_stopped, step_began, step_ended, sup_exited, sup_restarted
+from uar.Uar.Moves use Cause, MovesAt, is_shutdown, reachable-moves-at
+from uar.Uar.Step use
+    Acc, NodeOf, Ob, Pick, WS, decision, fresh, on_state, put_worker, run, say, start_worker
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Reason, Spec, State, created, empty, eqb, init, is_stopped, live
+from uar.Uar.Update use upd-same
+
+-- The node is the worker `x`.
+unfoldable pub NodeIs : {Worker Sup : Type 0} → Node Worker Sup → Worker → Type 0
+NodeIs (a_worker v) x = v ≡ x
+NodeIs (a_sup t) x = ⊥
+
+-- ── S-7 ─────────────────────────────────────────────────────────────────────
+
+-- What startWorker leaves when it starts `x`, from `a` to `b`: one more
+-- observation, and the next generation of `x`, fresh.
+pub record Fresh (S : Spec) (x : S.Worker) (a b : Acc S) : Type 0 where
+  pub seen : b.log ≡ a.log ++ [ restarted x (suc (a.st.worker x).gen) ]
+  pub number : (b.st.worker x).gen ≡ suc (a.st.worker x).gen
+  pub born : (b.st.worker x).life ≡ live created [] (λ y. empty)
+
+mod _ (S : Spec) where
+  -- S-7. startWorker starts a worker unless the runtime has stopped or the
+  -- numbers of generations are used up (then it halts, and writes no
+  -- Restarted).
+  pub start_worker-fresh : (x : S.Worker) (a : Acc S)
+      → is_stopped a.st.phase ≡ false
+      → eqb (a.st.worker x).gen S.gen_max ≡ false
+      → Fresh S x a (start_worker S x a)
+  unfolding start_worker say on_state put_worker
+  start_worker-fresh x a ns ne =
+      cond_cases (λ (b : Acc S). Fresh S x a b) (is_stopped a.st.phase)
+        (λ e. clash e ns)
+        (λ e.
+          cond_cases (λ (b : Acc S). Fresh S x a b) (eqb (a.st.worker x).gen S.gen_max)
+            (λ e'. clash e' ne)
+            (λ e'. record {
+              seen = refl;
+              number =
+                ap (λ (ws : WS S). ws.gen)
+                  (upd-same S.dec_worker a.st.worker x
+                    (record {
+                      gen = suc (a.st.worker x).gen;
+                      life = live created [] (λ y. empty);
+                      last_reason = (a.st.worker x).last_reason
+                    }));
+              born =
+                ap (λ (ws : WS S). ws.life)
+                  (upd-same S.dec_worker a.st.worker x
+                    (record {
+                      gen = suc (a.st.worker x).gen;
+                      life = live created [] (λ y. empty);
+                      last_reason = (a.st.worker x).last_reason
+                    }))
+            }))
+
+  -- ── S-9 ───────────────────────────────────────────────────────────────────
+
+  -- The observation is a decision about the worker `x`.
+  unfoldable pub AskedOf : Ob S → S.Worker → Type 0
+  AskedOf (step_began v g k) x = ⊥
+  AskedOf (step_ended v g o) x = ⊥
+  AskedOf (exited v g r) x = ⊥
+  AskedOf (decided t c d) x = NodeIs c x
+  AskedOf (sup_exited t) x = ⊥
+  AskedOf (restarted v g) x = ⊥
+  AskedOf (sup_restarted t) x = ⊥
+  AskedOf (runtime_stopped r) x = ⊥
+
+  -- The last exit of `x` among the observations has a reason other than
+  -- Shutdown.
+  abbrev pub Unplanned : List (Ob S) → S.Worker → Type 0
+  Unplanned lg x =
+      (g : ℕ) × ((r : Reason S.Code) × (LastExit S lg x g r × (is_shutdown r ≡ false)))
+
+  -- S-9, of the observations `lg` that come after `pre`.
+  unfoldable pub Fair : List (Ob S) → List (Ob S) → Type 0
+  Fair pre [] = Unit {0}
+  Fair pre (o ∷ lg) = ((x : S.Worker) → AskedOf o x → Unplanned pre x) × Fair (pre ++ [ o ]) lg
+
+-- S-9, with what ties the exits among the observations to the state.
+pub record Heard (S : Spec) (σ : State S) (lg : List (Ob S)) : Type 0 where
+  pub recent : Recent S σ lg
+  pub fair : Fair S [] lg
+
+mod _ (S : Spec) where
+  fair-snoc : (pre lg : List (Ob S)) (o : Ob S)
+      → Fair S pre lg
+      → ((x : S.Worker) → AskedOf S o x → Unplanned S (pre ++ lg) x)
+      → Fair S pre (lg ++ [ o ])
+  unfolding Fair
+  fair-snoc pre [] o n f =
+      ((λ x d. subst (λ (l : List (Ob S)). Unplanned S l x) (append-nil pre) (f x d)), tt)
+  fair-snoc pre (y ∷ lg) o n f =
+      (n.0,
+        fair-snoc (pre ++ [ y ]) lg o n.1
+          (λ x d.
+            subst (λ (l : List (Ob S)). Unplanned S l x) (sym (append_assoc pre [ y ] lg))
+              (f x d)))
+
+  -- An observation that is no decision about a worker.
+  said : (lg : List (Ob S)) (o : Ob S)
+      → ((x : S.Worker) → AskedOf S o x → ⊥)
+      → Fair S [] lg
+      → Fair S [] (lg ++ [ o ])
+  said lg o no n = fair-snoc [] lg o n (λ x d. absurd (no x d))
+
+  -- The policy is asked about a worker: the state records its last exit,
+  -- whose reason is not Shutdown.
+  judged-fair : (c : NodeOf S) (r : Reason S.Code) (σ : State S) (lg : List (Ob S))
+      → Cause S c r σ
+      → Recent S σ lg
+      → (x : S.Worker)
+      → NodeIs c x
+      → Unplanned S lg x
+  unfolding Cause NodeIs
+  judged-fair (a_worker v) r σ lg cs h x d =
+      subst (λ (y : S.Worker). Unplanned S lg y) d
+        ( (σ.worker v).gen,
+          ( r,
+            ( h.last v (σ.worker v).gen r
+                ( cs.0,
+                  subst
+                    (λ (b : Bool).
+                      (σ.worker v).gen ≡ cond b (suc (σ.worker v).gen) (σ.worker v).gen)
+                    (sym cs.1.0) refl ),
+              cs.1.1 ) ) )
+  judged-fair (a_sup t) r σ lg cs h x d = absurd d
+
+  pub heard-moves : (pick : Pick S) → MovesAt S pick (Told S (All S)) (Heard S)
+  unfolding AskedOf
+  heard-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h. record {
+      recent = (recent-moves S pick).accepted w m stg mb sl σ lg ha pp pl lt ne h.recent;
+      fair = h.fair
+    };
+    exhausted = λ σ lg pp e h. record {
+      recent = (recent-moves S pick).exhausted σ lg pp e h.recent;
+      fair = h.fair
+    };
+    ended = λ w r σ lg h. record {
+      recent = (recent-moves S pick).ended w r σ lg h.recent;
+      fair = said lg (exited w (σ.worker w).gen r) (λ x d. d) h.fair
+    };
+    halted = λ r σ lg dead h. record {
+      recent = (recent-moves S pick).halted r σ lg dead h.recent;
+      fair = said lg (runtime_stopped r) (λ x d. d) h.fair
+    };
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h. record {
+      recent = (recent-moves S pick).slot_set v x g r stg mb sl k σ lg ns px pl pn ne h.recent;
+      fair = h.fair
+    };
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h. record {
+      recent =
+        (recent-moves S pick).slot_kept v x g r stg mb sl k s g' r' σ lg ns px pl pn h.recent;
+      fair = h.fair
+    };
+    started = λ x σ lg ns ne dd h. record {
+      recent = (recent-moves S pick).started x σ lg ns ne dd h.recent;
+      fair = said lg (restarted x (suc (σ.worker x).gen)) (λ y d. d) h.fair
+    };
+    raised = λ s σ lg h. record {
+      recent = (recent-moves S pick).raised s σ lg h.recent;
+      fair = h.fair
+    };
+    sup_started = λ s σ lg ns h. record {
+      recent = (recent-moves S pick).sup_started s σ lg ns h.recent;
+      fair = said lg (sup_restarted s) (λ x d. d) h.fair
+    };
+    lowered = λ s σ lg ns h. record {
+      recent = (recent-moves S pick).lowered s σ lg ns h.recent;
+      fair = said lg (sup_exited s) (λ x d. d) h.fair
+    };
+    judged = λ s c r σ lg cs h. record {
+      recent = (recent-moves S pick).judged s c r σ lg cs h.recent;
+      fair =
+        fair-snoc [] lg (decided s c (decision S s c r σ)) h.fair
+          (λ x d. judged-fair c r σ lg cs h.recent x d)
+    };
+    noted = λ s c r σ lg e h. record {
+      recent = (recent-moves S pick).noted s c r σ lg e h.recent;
+      fair = h.fair
+    };
+    init_begun = λ w mb sl σ lg e ns pk pl bd h. record {
+      recent = (recent-moves S pick).init_begun w mb sl σ lg e ns pk pl bd h.recent;
+      fair = said lg (step_began w (σ.worker w).gen of_init) (λ x d. d) h.fair
+    };
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h. record {
+      recent = (recent-moves S pick).msg_begun w st mb sl s m σ lg e ns pk pl pe bd h.recent;
+      fair = said lg (step_began w (σ.worker w).gen (of_msg s)) (λ x d. d) h.fair
+    };
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn bd h. record {
+      recent =
+        (recent-moves S pick).down_begun w st mb sl x s g r σ lg e ns pk pl pe pn bd h.recent;
+      fair = said lg (step_began w (σ.worker w).gen (of_down s x g r)) (λ y d. d) h.fair
+    };
+    out_added = λ o σ lg g lt h. record {
+      recent = (recent-moves S pick).out_added o σ lg g lt h.recent;
+      fair = h.fair
+    };
+    step_done = λ w r σ lg pr al h. record {
+      recent = (recent-moves S pick).step_done w r σ lg pr al h.recent;
+      fair = said lg (step_ended w (σ.worker w).gen (outcome r)) (λ x d. d) h.fair
+    };
+    settled = λ w st act stg mb sl σ lg pl h. record {
+      recent = (recent-moves S pick).settled w st act stg mb sl σ lg pl h.recent;
+      fair = h.fair
+    };
+    advanced = λ dt σ lg e ns nlt h. record {
+      recent = (recent-moves S pick).advanced dt σ lg e ns nlt h.recent;
+      fair = h.fair
+    };
+    out_drained = λ σ lg e h. record {
+      recent = (recent-moves S pick).out_drained σ lg e h.recent;
+      fair = h.fair
+    }
+  }
+
+  init-heard : Heard S (init S) []
+  unfolding Fair
+  init-heard = record { recent = init-recent S; fair = tt }
+
+  pub reachable-heard : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Heard S (run S pick ins (fresh S (init S))).st (run S pick ins (fresh S (init S))).log
+  reachable-heard wf pick ins =
+      reachable-moves-at S wf pick (Told S (All S)) (Heard S) (heard-moves pick)
+        (λ inp b td. apply-told S wf (All S) pick inp b td)
+        (init-told S wf (All S))
+        init-heard ins
+
+  -- S-9: by any inputs and under any scheduler, a Decided about a worker
+  -- comes when the last exit of the worker among the observations has a
+  -- reason other than Shutdown.
+  pub decided-not-shutdown : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Fair S [] (run S pick ins (fresh S (init S))).log
+  decided-not-shutdown wf pick ins = (reachable-heard wf pick ins).fair

@@ -115,6 +115,10 @@ mutants=(
   # restart of a worker whose generation has not ended
   "down-shows-next-generation|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Began.antt,src/Uar/Exits.antt|s/(of_down s x g r)/(of_down s x (suc g) r)/|down-recent"
   "restart-without-exit|src/Uar/Step.antt|s/(notify w (a.st.worker w).gen r (end_generation w r a))/(notify w (a.st.worker w).gen r a)/|terminate-at"
+  # S-9: the policy is asked about a generation that exited with Shutdown
+  "decide-after-shutdown|src/Uar/Step.antt,src/Uar/Moves.antt|s/end_active w stop_self a = terminate w normal a/end_active w stop_self a = terminate w shutdown a/;s/terminate-at w normal pre a refl h/terminate-at w shutdown pre a refl h/|end_active-at"
+  # S-7: a restarted worker is not Created
+  "restart-not-created|src/Uar/Step.antt|s/life = live created \\[\\] (λ y. empty);/life = live initializing [] (λ y. empty);/|start_worker-fresh"
   # BW-1: a woken worker goes to the head of the queue, enqueue adds at the
   # head
   "wake-to-front|src/Uar/Step.antt|s/wake_stage (ready st) w q = enqueue S.dec_worker w q/wake_stage (ready st) w q = w ∷ q/|within-wake"
