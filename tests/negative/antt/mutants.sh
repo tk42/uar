@@ -34,6 +34,10 @@ mutants=(
   "forget-attempt|src/Uar/Step.antt|s/(σ.sup s).history ++ \[ σ.now \]/(σ.sup s).history/"
   "new-number-on-overwrite|src/Uar/Step.antt|s/a = on_state (put_slot v x (pending s g r)) a/a = on_state (put_slot v x (pending a.st.seq g r)) a/"
   "stale-down-generation|src/Uar/Step.antt|s/out = start_step w st (down x g r);/out = start_step w st (down x (suc g) r);/"
+  # I-12: each breaks drained ++ outbox = emitted
+  "emit-without-record|src/Uar/Step.antt|s/outbox = σ.outbox ++ \[ o \]; emitted = σ.emitted ++ \[ o \] }/outbox = σ.outbox ++ [ o ] }/"
+  "drain-keeps-outbox|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.drained ++ σ.outbox }/"
+  "halt-clears-outbox|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = []; outbox = [];/"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

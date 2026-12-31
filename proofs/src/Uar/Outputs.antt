@@ -6,12 +6,12 @@
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, length, reverse, ◌++◌, ◌∷◌
 from std.Logic use ite
-from std.Nat use suc, ℕ, ◌+◌, ◌-◌
+from std.Nat use ℕ, ◌-◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Io use
-    HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided,
-    drain_in, fail, init_err, init_ok, inject_in, next, of_host, of_step, shutdown_in, stop_self,
+    HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, drain_in,
+    fail, init_err, init_ok, inject_in, next, of_host, of_step, shutdown_in, stop_self,
     tick_begin_in, tick_end_in, to_addr
 from uar.Uar.Step use
     Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Ob, Out, Pick, Result, ResultOf, Slots,
@@ -19,7 +19,7 @@ from uar.Uar.Step use
     ctx_send, decide, decision, deliver, deliver_life, deliver_live, deliver_phase, do_advance,
     do_drain, do_inject, do_restart, do_shutdown, end_active, end_each, end_generation,
     end_if_live, end_phase, end_stopping, fresh, gen_ok, halt, halt_if_stopping, host, idle,
-    in_step_of, kill_subtree, least_slot, live_below, lower, next_event, notify, notify_all,
+    in_step_of, kill_subtree, live_below, lower, notify, notify_all,
     notify_each, notify_life, notify_one, notify_slot, nothing, on_state, put_life, put_slot,
     put_worker, raise, run, say, settle, settle_life, start_below, start_node, start_subtree,
     start_worker, step, take_msg, take_slot, terminate, tick_begin, tick_end, tick_end_at,

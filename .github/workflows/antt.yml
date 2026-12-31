@@ -105,7 +105,8 @@ jobs:
             uar.Uar.Queue.count-enqueue-new \
             uar.Uar.Queue.count-remove-other \
             uar.Uar.Example.scenario-log-is \
-            uar.Uar.Example.coalesce-down
+            uar.Uar.Example.coalesce-down \
+            uar.Uar.Outputs.reachable-balanced
           do
             rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
