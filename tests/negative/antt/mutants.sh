@@ -131,6 +131,11 @@ mutants=(
   "rank-without-slots|src/Uar/Handing.antt|s/rank (live stg mb sl) = lows mb (slows sl S.workers)/rank (live stg mb sl) = lows mb zero/|kept-down"
   "rank-without-mailbox|src/Uar/Handing.antt|s/rank (live stg mb sl) = lows mb (slows sl S.workers)/rank (live stg mb sl) = slows sl S.workers/|kept-msg"
   "one-step-short|src/Uar/Handing.antt|s/→ ltb j (wsteps S w ops (play S front before (fresh S (init S)))) ≡ true/→ ltb j (suc (wsteps S w ops (play S front before (fresh S (init S))))) ≡ true/|bw2"
+  # BW-3: each changes the bound, or what "has begun init" means
+  "bw3-one-tick-short|src/Uar/Delivery.antt|s/+ k) (ticks S ops)\$/+ k) (suc (ticks S ops))/|delivers"
+  "bw3-init-not-counted|src/Uar/Delivery.antt|s/(j + flag (is_new S (a.st.worker w).life)) + k)/(j + zero) + k)/|delivers"
+  "bw3-turn-one-short|src/Uar/Delivery.antt|s/turns (suc r) = suc (turns r + q)/turns (suc r) = turns r + q/|turns-mul"
+  "init-begun-still-new|src/Uar/Handing.antt|s/is_new (live initializing mb sl) = false/is_new (live initializing mb sl) = true/|seen-moves"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

@@ -130,7 +130,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
   has_pending-snoc (x ∷ mb) e o = refl
 
   -- A pending slot for a watched worker is a pending event.
-  slot-due : (v : S.Worker) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (k : ℕ)
+  pub slot-due : (v : S.Worker) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (k : ℕ)
       → count S.dec_worker x (S.watches v) ≡ suc k
       → is_pending (sl x) ≡ true
       → has_pending S mb (least_slot S (S.watches v) sl) ≡ true

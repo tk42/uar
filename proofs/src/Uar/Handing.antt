@@ -254,7 +254,7 @@ mod _ (S : Spec) where
   began-new (x ∷ lg) o v t k = inr (began-new lg o v t k)
 
   -- The generation has not begun init.
-  unfoldable is_new : LifeOf S → Bool
+  unfoldable pub is_new : LifeOf S → Bool
   is_new no_gen = false
   is_new (live created mb sl) = true
   is_new (live initializing mb sl) = false
@@ -385,11 +385,11 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) (s : ℕ) where
 
   -- `s` is pending in the generation, and fewer than `m` of its pending
   -- numbers are below `s`.
-  abbrev Kept : LifeOf S → ℕ → Type 0
+  abbrev pub Kept : LifeOf S → ℕ → Type 0
   Kept l m = Has S l s × (ltb (rank S s l) m ≡ true)
 
   -- A step of `w` has taken `s`, or `s` is pending still.
-  abbrev Near : LifeOf S → ℕ → List (Ob S) → Type 0
+  abbrev pub Near : LifeOf S → ℕ → List (Ob S) → Type 0
   Near l m lg = Began S lg w s ⊎ Kept l m
 
   -- What is known of `w` within a transition. The number of its generation
@@ -968,7 +968,7 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) (s : ℕ) where
         (λ e l. d) )
 
   -- An operation of the host, or a tick that begins no step of `w`.
-  other : (op : Op S) (a : Acc S) (c : ℕ)
+  pub other : (op : Op S) (a : Acc S) (c : ℕ)
       → Link S a.st a.log
       → Alive S w g a.st
       → Near (a.st.worker w).life c a.log
@@ -981,7 +981,7 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) (s : ℕ) where
       (r.0, r.1.1 al'.0 al'.1)
 
   -- A tick that begins a step of `w`.
-  stepped : (act : Actors S) (a : Acc S) (n : ℕ)
+  pub stepped : (act : Actors S) (a : Acc S) (n : ℕ)
       → Calm S a.st
       → starts S w (tick_begin S front a.st).out ≡ true
       → Link S a.st a.log

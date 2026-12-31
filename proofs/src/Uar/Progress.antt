@@ -73,7 +73,7 @@ mod _ (S : Spec) where
   better-found sl y (pending s g r) (some t') t pn ih h =
       picked sl y s t' t (ltb s t'.1) (ap (λ (n : Slot S.Code). is_pending n) pn) (ih t' refl) h
 
-  least_slot-found : (xs : List S.Worker) (sl : Slots S) (t : S.Worker × ℕ)
+  pub least_slot-found : (xs : List S.Worker) (sl : Slots S) (t : S.Worker × ℕ)
       → least_slot S xs sl ≡ some t
       → is_pending (sl t.0) ≡ true
   unfolding least_slot
