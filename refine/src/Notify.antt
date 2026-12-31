@@ -1,0 +1,257 @@
+-- notify (docs/semantics.md, section 4.4): the kernel over native numbers
+-- does what the model does, and observes the same.
+--
+-- The model visits the workers in the order of their declaration. The
+-- kernel counts their places up. `Frame.order` gives the same order read
+-- from the last; `forward` turns it round.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from native.Bool use eqb
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], reverse, reverse-cons, reverse-reverse, ◌++◌, ◌∷◌
+use std.Nat as M
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Queue use count
+from uar.Uar.Step use
+    Acc, LifeOf, Slots, halt, notify, notify_each, notify_life, notify_one, notify_slot,
+    on_state, put_life, put_slot, put_worker, wake_stage, with_slot
+from uar.Uar.Types use
+    Phase, Reason, Slot, Spec, Stage, State, counter_exhausted, empty, eqb as model_eqb, is_stopped,
+    live, no_gen, pending, pos
+from uar.Uar.Update use upd, upd-other, upd-same
+from uar_refine.Halt use halt-sim
+from uar_refine.Kernel use CLife, CSlot, c_dead, c_empty, c_has, c_live, c_none, c_pending, c_wake, countdown
+from uar_refine.Numbers use eqb-agrees, unary
+from uar_refine.Sim use
+    ASim, Frame, KA, KS, LSim, Sim, SlotSim, cond-sim, has-sim, places, slot_up, wake-sim,
+    written
+from uar_refine.Watch use
+    c_notify, c_notify_each, c_notify_life, c_notify_one, c_notify_slot, c_put_slot, c_with_slot,
+    upto
+
+-- Counting the places up is counting them down, read from the last.
+pub up-down : (n : ℕ) → reverse (countdown n) ≡ upto n
+unfolding countdown upto
+up-down zero = refl
+up-down (suc k) = reverse-cons k (countdown k) ∙ ap (λ (t : List ℕ). t ++ [ k ]) (up-down k)
+
+mod _ (S : Spec) (F : Frame S) where
+  places-app : (s t : List S.Worker) → places F.ix (s ++ t) ≡ places F.ix s ++ places F.ix t
+  unfolding places
+  places-app [] t = refl
+  places-app (x ∷ s) t = ap (λ (l : List ℕ). F.ix x ∷ l) (places-app s t)
+
+  places-rev : (l : List S.Worker) → places F.ix (reverse l) ≡ reverse (places F.ix l)
+  unfolding places
+  places-rev [] = refl
+  places-rev (x ∷ l) =
+      ap (λ (t : List S.Worker). places F.ix t) (reverse-cons x l)
+      ∙ places-app (reverse l) [ x ]
+      ∙ ap (λ (t : List ℕ). t ++ [ F.ix x ]) (places-rev l)
+      ∙ sym (reverse-cons (F.ix x) (places F.ix l))
+
+  -- the places of the workers, in the order of their declaration
+  pub forward : places F.ix S.workers ≡ upto F.count
+  forward =
+      sym (reverse-reverse (places F.ix S.workers))
+      ∙ ap (λ (t : List ℕ). reverse t) (sym (places-rev S.workers))
+      ∙ ap (λ (t : List ℕ). reverse t) F.order
+      ∙ up-down F.count
+
+  below-count : (x : S.Worker) (c : KS S) (σ : State S) → Sim S F c σ → F.ix x < F.count
+  below-count x c σ h = subst (λ (n : ℕ). F.ix x < n) h.size (h.inside x)
+
+  -- ── One slot written ──────────────────────────────────────────────────────
+
+  slot-at : (sl : List (CSlot S.Code)) (sl' : Slots S) (hs : SlotSim S F sl sl')
+      (x : S.Worker) (n : CSlot S.Code) (n' : Slot S.Code)
+      → n' ≡ slot_up S n
+      → F.ix x < F.count
+      → (y : S.Worker) (dd : Dec (x ≡ y))
+      → upd S.dec_worker sl' x n' y ≡ slot_up S (get_or (set sl (F.ix x) n) (F.ix y) c_empty)
+  slot-at sl sl' hs x n n' e lt y (yes p) =
+      subst
+        (λ (z : S.Worker).
+          upd S.dec_worker sl' x n' z ≡ slot_up S (get_or (set sl (F.ix x) n) (F.ix z) c_empty))
+        p
+        (upd-same S.dec_worker sl' x n'
+          ∙ e
+          ∙ ap (λ (t : CSlot S.Code). slot_up S t)
+              (sym (get_or-set_same sl (F.ix x) n c_empty
+                (subst (λ (m : ℕ). F.ix x < m) (sym hs.1) lt))))
+  slot-at sl sl' hs x n n' e lt y (no np) =
+      upd-other S.dec_worker sl' x n' y np
+      ∙ hs.0 y
+      ∙ ap (λ (t : CSlot S.Code). slot_up S t)
+          (sym (get_or-set-ne sl (F.ix x) (F.ix y) n c_empty (λ same. np (F.apart x y same))))
+
+  slots-set : (sl : List (CSlot S.Code)) (sl' : Slots S) (hs : SlotSim S F sl sl')
+      (x : S.Worker) (n : CSlot S.Code) (n' : Slot S.Code)
+      → n' ≡ slot_up S n
+      → F.ix x < F.count
+      → SlotSim S F (set sl (F.ix x) n) (upd S.dec_worker sl' x n')
+  slots-set sl sl' hs x n n' e lt =
+      (λ y. slot-at sl sl' hs x n n' e lt y (S.dec_worker x y), length-set sl (F.ix x) n ∙ hs.1)
+
+  life-set : (w x : S.Worker) (cl : CLife S.Msg S.St S.Code) (l : LifeOf S)
+      → LSim S F w cl l
+      → (n : CSlot S.Code) (n' : Slot S.Code)
+      → n' ≡ slot_up S n
+      → F.ix x < F.count
+      → LSim S F w (c_with_slot cl (F.ix x) n) (with_slot S l x n')
+  unfolding c_with_slot with_slot LSim
+  life-set w x c_none no_gen ls n n' e lt = tt
+  life-set w x c_none (live stg' mb' sl') ls n n' e lt = absurd ls
+  life-set w x (c_live stg mb sl) no_gen ls n n' e lt = absurd ls
+  life-set w x (c_live stg mb sl) (live stg' mb' sl') ls n n' e lt =
+      (ls.0, (ls.1.0, slots-set sl sl' ls.1.1 x n n' e lt))
+
+  pub put-sim : (c : KS S) (σ : State S) (h : Sim S F c σ) (v x : S.Worker)
+      (n : CSlot S.Code) (n' : Slot S.Code)
+      → n' ≡ slot_up S n
+      → Sim S F (c_put_slot (F.ix v) (F.ix x) n c) (put_slot S v x n' σ)
+  unfolding c_put_slot put_slot put_life put_worker
+  put-sim c σ h v x n n' e = record {
+    phase = h.phase;
+    now = h.now;
+    seq = h.seq;
+    worker = λ u.
+        written S F c σ h v
+          (record {
+            gen = (get_or c.workers (F.ix v) c_dead).gen;
+            life = c_with_slot (get_or c.workers (F.ix v) c_dead).life (F.ix x) n
+          })
+          (record (σ.worker v) { life = with_slot S (σ.worker v).life x n' })
+          ((h.worker v).0,
+            life-set v x (get_or c.workers (F.ix v) c_dead).life (σ.worker v).life (h.worker v).1
+              n n' e (below-count x c σ h))
+          u (S.dec_worker v u);
+    inside = λ u.
+        subst (λ (m : ℕ). F.ix u < m)
+          (sym (length-set c.workers (F.ix v)
+            (record {
+              gen = (get_or c.workers (F.ix v) c_dead).gen;
+              life = c_with_slot (get_or c.workers (F.ix v) c_dead).life (F.ix x) n
+            })))
+          (h.inside u);
+    size =
+        length-set c.workers (F.ix v)
+          (record {
+            gen = (get_or c.workers (F.ix v) c_dead).gen;
+            life = c_with_slot (get_or c.workers (F.ix v) c_dead).life (F.ix x) n
+          })
+        ∙ h.size;
+    sup = h.sup;
+    sup_inside = h.sup_inside;
+    queue = h.queue;
+    running = h.running;
+    outbox = h.outbox
+  }
+
+  -- ── notify, from the slot up ──────────────────────────────────────────────
+
+  slot-sim : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St)
+      (cs : CSlot S.Code) (s' : Slot S.Code)
+      → s' ≡ slot_up S cs
+      → (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_notify_slot F.cfg (F.ix v) (F.ix x) g r stg cs ca)
+          (notify_slot S v x (unary g) r stg s' a)
+  unfolding slot_up notify_slot c_notify_slot on_state
+  slot-sim v x g r stg c_empty s' es ca a h =
+      subst
+        (λ (t : Slot S.Code).
+          ASim S F (c_notify_slot F.cfg (F.ix v) (F.ix x) g r stg c_empty ca)
+            (notify_slot S v x (unary g) r stg t a))
+        (sym es)
+        (cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+          (eqb ca.st.seq F.cfg.seq_max)
+          (model_eqb a.st.seq S.seq_max)
+          (ap₂ (λ (p : M.ℕ). λ (q : M.ℕ). model_eqb p q) h.0.seq F.same_seq_max
+            ∙ sym (eqb-agrees ca.st.seq F.cfg.seq_max))
+          (halt-sim S F counter_exhausted ca a h)
+          (let p : Sim S F (c_put_slot (F.ix v) (F.ix x) (c_pending ca.st.seq g r) ca.st)
+                     (put_slot S v x (pending a.st.seq (unary g) r) a.st) =
+              put-sim ca.st a.st h.0 v x (c_pending ca.st.seq g r) (pending a.st.seq (unary g) r)
+                (ap (λ (k : M.ℕ). pending k (unary g) r) h.0.seq) in
+           (record {
+              phase = p.phase;
+              now = p.now;
+              seq = ap M.suc h.0.seq;
+              worker = p.worker;
+              inside = p.inside;
+              size = p.size;
+              sup = p.sup;
+              sup_inside = p.sup_inside;
+              queue =
+                  wake-sim S F stg v a.st.queue
+                  ∙ ap (λ (t : List ℕ). c_wake stg (F.ix v) t) h.0.queue;
+              running = p.running;
+              outbox = p.outbox
+            }, h.1)))
+  slot-sim v x g r stg (c_pending s g0 r0) s' es ca a h =
+      subst
+        (λ (t : Slot S.Code).
+          ASim S F (c_notify_slot F.cfg (F.ix v) (F.ix x) g r stg (c_pending s g0 r0) ca)
+            (notify_slot S v x (unary g) r stg t a))
+        (sym es)
+        (put-sim ca.st a.st h.0 v x (c_pending s g r) (pending (unary s) (unary g) r) refl, h.1)
+
+  life-sim : (v x : S.Worker) (g : ℕ) (r : Reason S.Code)
+      (cl : CLife S.Msg S.St S.Code) (l : LifeOf S)
+      → LSim S F v cl l
+      → (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_notify_life F.cfg (F.ix v) (F.ix x) g r cl ca) (notify_life S v x (unary g) r l a)
+  unfolding c_notify_life notify_life LSim
+  life-sim v x g r c_none no_gen ls ca a h = h
+  life-sim v x g r c_none (live stg' mb' sl') ls ca a h = absurd ls
+  life-sim v x g r (c_live stg mb sl) no_gen ls ca a h = absurd ls
+  life-sim v x g r (c_live stg mb sl) (live stg' mb' sl') ls ca a h =
+      subst
+        (λ (t : Stage S.St).
+          ASim S F (c_notify_slot F.cfg (F.ix v) (F.ix x) g r stg (get_or sl (F.ix x) c_empty) ca)
+            (notify_slot S v x (unary g) r t (sl' x) a))
+        (sym ls.0)
+        (slot-sim v x g r stg (get_or sl (F.ix x) c_empty) (sl' x) (ls.1.1.0 x) ca a h)
+
+  pub one-sim : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_notify_one F.cfg F.shape (F.ix v) (F.ix x) g r ca) (notify_one S v x (unary g) r a)
+  unfolding c_notify_one notify_one
+  one-sim v x g r ca a h =
+      cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+        (is_stopped ca.st.phase) (is_stopped a.st.phase)
+        (ap (λ (ph : Phase). is_stopped ph) h.0.phase)
+        h
+        (cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+          (c_has (F.ix x) (get_or F.shape.watches (F.ix v) []))
+          (pos (count S.dec_worker x (S.watches v)))
+          (sym (has-sim S F x (S.watches v))
+            ∙ ap (λ (l : List ℕ). c_has (F.ix x) l) (F.same_watches v))
+          (life-sim v x g r (get_or ca.st.workers (F.ix v) c_dead).life (a.st.worker v).life
+            (h.0.worker v).1 ca a h)
+          h)
+
+  pub each-sim : (l : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code)
+      (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_notify_each F.cfg F.shape (places F.ix l) (F.ix x) g r ca)
+          (notify_each S l x (unary g) r a)
+  unfolding c_notify_each notify_each places
+  each-sim [] x g r ca a h = h
+  each-sim (v ∷ vs) x g r ca a h =
+      each-sim vs x g r (c_notify_one F.cfg F.shape (F.ix v) (F.ix x) g r ca)
+        (notify_one S v x (unary g) r a) (one-sim v x g r ca a h)
+
+  -- 4.4 notify: the kernel and the model stay together, and observe the same.
+  pub notify-sim : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_notify F.cfg F.shape (F.ix x) g r ca) (notify S x (unary g) r a)
+  unfolding c_notify notify
+  notify-sim x g r ca a h =
+      subst
+        (λ (l : List ℕ).
+          ASim S F (c_notify_each F.cfg F.shape l (F.ix x) g r ca) (notify_each S S.workers x (unary g) r a))
+        (forward ∙ ap (λ (n : ℕ). upto n) (sym h.0.size))
+        (each-sim S.workers x g r ca a h)

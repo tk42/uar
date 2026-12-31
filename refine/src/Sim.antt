@@ -22,16 +22,18 @@ from uar.Uar.Io use
     Kind, Node, a_sup, a_worker, decided, exited, of_down, of_init, of_msg, restarted,
     runtime_stopped, step_began, step_ended, sup_exited, sup_restarted, to_addr, to_pid
 from uar.Uar.Queue use add_if, bump, count, drop_if, enqueue, remove
-from uar.Uar.Step use Acc, DestOf, LifeOf, Mailbox, Ob, WS, wake_stage
+from uar.Uar.Step use Acc, DestOf, LifeOf, Mailbox, Ob, Slots, WS, wake_stage
 from uar.Uar.Types use
-    SState, Slot, Spec, Stage, State, created, initializing, live, no_gen, pos, ready, running
+    SState, Slot, Spec, Stage, State, created, empty, initializing, live, no_gen, pending, pos,
+    ready, running
 from uar.Uar.Update use upd, upd-other, upd-same
 from uar_refine.Kernel use
     CAcc, CDest, CKind, CLife, CNode, CObs, CSlot, CState, CSup, CWorker, Config, c_a_sup,
-    c_a_worker, c_addr, c_dead, c_decided, c_enqueue, c_exited, c_has, c_live, c_none, c_of_down,
-    c_of_init, c_of_msg, c_pid, c_remove, c_restarted, c_runtime_stopped, c_sdead, c_step_began,
-    c_step_ended, c_sup_exited, c_sup_restarted, c_wake, countdown
+    c_a_worker, c_addr, c_dead, c_decided, c_empty, c_enqueue, c_exited, c_has, c_live, c_none,
+    c_of_down, c_of_init, c_of_msg, c_pending, c_pid, c_remove, c_restarted, c_runtime_stopped,
+    c_sdead, c_step_began, c_step_ended, c_sup_exited, c_sup_restarted, c_wake, countdown
 from uar_refine.Numbers use unary
+from uar_refine.Watch use Shape
 
 -- ── Two choices by the same answer ──────────────────────────────────────────
 
@@ -72,15 +74,14 @@ times_up (t ∷ r) = unary t ∷ times_up r
 -- `ix` gives each worker its place, `sx` each supervisor its place, `rx` each
 -- runtime identifier its number. The workers are numbered in the order of
 -- their declaration, from 0: read from the last, their places count down
--- from `count`. `Slots` is how the list of slots of a watcher stands for its
--- slots in the model; no procedure proved so far touches the slots.
+-- from `count`. `shape` holds what the kernel reads of the tree: who watches
+-- whom, and the bound of the generations.
 pub record Frame (S : Spec) : Type 1 where
   pub cfg : Config
   pub ix : S.Worker → ℕ
   pub sx : S.Sup → ℕ
   pub rx : S.Rid → ℕ
   pub count : ℕ
-  pub Slots : S.Worker → List (CSlot S.Code) → (S.Worker → Slot S.Code) → Type 0
   pub apart : (v w : S.Worker) → ix v ≡ ix w → v ≡ w
   pub sup_apart : (s t : S.Sup) → sx s ≡ sx t → s ≡ t
   pub rid_apart : (a b : S.Rid) → rx a ≡ rx b → a ≡ b
@@ -89,6 +90,9 @@ pub record Frame (S : Spec) : Type 1 where
   pub same_cap : (w : S.Worker) → S.cap w ≡ unary (get_or cfg.caps (ix w) zero)
   pub same_seq_max : S.seq_max ≡ unary cfg.seq_max
   pub same_time_max : S.time_max ≡ unary cfg.time_max
+  pub shape : Shape
+  pub same_watches : (v : S.Worker) → places ix (S.watches v) ≡ get_or shape.watches (ix v) []
+  pub same_gen_max : S.gen_max ≡ unary shape.gen_max
 
 -- a supervisor
 abbrev pub SSim : CSup → SState → Type 0
@@ -108,6 +112,11 @@ mod _ (S : Spec) where
   unfoldable pub mb_up : List (ℕ × S.Msg) → Mailbox S
   mb_up [] = []
   mb_up (e ∷ r) = (unary e.0, e.1) ∷ mb_up r
+
+  -- a slot of the kernel, as the model has it
+  unfoldable pub slot_up : CSlot S.Code → Slot S.Code
+  slot_up c_empty = empty
+  slot_up (c_pending s g r) = pending (unary s) (unary g) r
 
   pub length-up : (mb : List (ℕ × S.Msg)) → L.length (mb_up mb) ≡ unary (length mb)
   unfolding mb_up
@@ -161,13 +170,19 @@ mod _ (S : Spec) (F : Frame S) where
 
   -- ── A worker ──────────────────────────────────────────────────────────────
 
+  -- The slots of a watcher are a list with one entry for each worker, at its
+  -- place. The entry of a worker that is not watched stays empty.
+  abbrev pub SlotSim : List (CSlot S.Code) → Slots S → Type 0
+  SlotSim sl sl' =
+      ((x : S.Worker) → sl' x ≡ slot_up S (get_or sl (F.ix x) c_empty)) × (length sl ≡ F.count)
+
   -- the life of the worker `w`
   unfoldable pub LSim : S.Worker → CLife S.Msg S.St S.Code → LifeOf S → Type 0
   LSim w c_none no_gen = Unit {0}
   LSim w c_none (live stg' mb' sl') = ⊥
   LSim w (c_live stg mb sl) no_gen = ⊥
   LSim w (c_live stg mb sl) (live stg' mb' sl') =
-      (stg' ≡ stg) × ((mb' ≡ mb_up S mb) × F.Slots w sl sl')
+      (stg' ≡ stg) × ((mb' ≡ mb_up S mb) × SlotSim sl sl')
 
   abbrev pub WSim : S.Worker → KW S → WS S → Type 0
   WSim w cw ws = (ws.gen ≡ unary cw.gen) × LSim w cw.life ws.life
@@ -195,7 +210,7 @@ mod _ (S : Spec) (F : Frame S) where
   has-step w x (no np) k b e =
       subst (λ (t : Bool). cond t true b ≡ pos k) (sym (eq-no w x np)) e
 
-  has-sim : (w : S.Worker) (q : List S.Worker)
+  pub has-sim : (w : S.Worker) (q : List S.Worker)
       → c_has (F.ix w) (places F.ix q) ≡ pos (count S.dec_worker w q)
   unfolding c_has places count pos
   has-sim w [] = refl

@@ -7,7 +7,9 @@ pub mod Deliver
 pub mod Halt
 pub mod Host
 pub mod Kernel
+pub mod Notify
 pub mod Numbers
 pub mod Ops
 pub mod Sample
 pub mod Sim
+pub mod Watch

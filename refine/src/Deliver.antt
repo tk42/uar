@@ -22,7 +22,7 @@ from uar_refine.Kernel use
     c_live, c_miss, c_none, c_wake
 from uar_refine.Numbers use eqb-agrees, ltb-agrees, unary, unary-from
 from uar_refine.Sim use
-    Frame, KS, LSim, Sim, cond-sim, dest_down, ite-sim, length-up, mb_up, up-snoc, wake-sim,
+    Frame, KS, LSim, Sim, SlotSim, cond-sim, dest_down, ite-sim, length-up, mb_up, up-snoc, wake-sim,
     written
 
 mod _ (S : Spec) (F : Frame S) where
@@ -51,7 +51,7 @@ mod _ (S : Spec) (F : Frame S) where
   live-sim : (w : S.Worker) (m : S.Msg) (c : KS S) (σ : State S) (h : Sim S F c σ) (g : ℕ)
       → (σ.worker w).gen ≡ unary g
       → (stg : Stage S.St) (mb : List (ℕ × S.Msg)) (sl : List (CSlot S.Code)) (sl' : Slots S)
-      → F.Slots w sl sl'
+      → SlotSim S F sl sl'
       → Agree (c_deliver_live F.cfg (F.ix w) m c g stg mb sl)
           (deliver_live S w m σ stg (mb_up S mb) sl')
   unfolding deliver_live c_deliver_live put_life put_worker LSim

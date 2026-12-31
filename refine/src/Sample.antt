@@ -15,11 +15,11 @@ use uar.Uar.Example as E
 from uar.Uar.Io use accepted, adv_stopped, drained_out, inject_in, injected, shut_down, to_addr
 from uar.Uar.Step use deliver, host
 from uar.Uar.Types use
-    active, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
+    active, empty, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
 from uar_refine.Deliver use Agree, deliver-sim
 from uar_refine.Host use RSim, inject-sim
 from uar_refine.Kernel use
-    c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
+    c_addr, c_dead, c_empty, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
     c_end_down, c_end_generation, c_end_if_live, c_exited, c_gen_ok, c_halt, c_is_live, c_live,
     c_runtime_stopped, c_sdead, c_stop, c_wake, countdown
 from uar_refine.Numbers use unary
@@ -27,7 +27,7 @@ from uar_refine.Ops use
     c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_inject, c_injected,
     c_shut_out, c_shut_result, c_shutdown
 from uar_refine.Sim use
-    Frame, KS, LSim, Sim, WSim, dest_down, mb_up, opt_ix, places, times_up
+    Frame, KS, LSim, Sim, WSim, dest_down, mb_up, opt_ix, places, slot_up, times_up
 
 -- `wa` is at the place 0, `wb` at the place 1.
 abbrev pub ix_w : E.W → ℕ
@@ -49,7 +49,12 @@ pub order-same : places ix_w (reverse E.spec.workers) ≡ countdown 2
 unfolding places countdown
 order-same = refl
 
--- No procedure proved so far reads the slots; any relation on them does here.
+-- `wa` watches `wb`.
+pub watches-same : (v : E.W) → places ix_w (E.spec.watches v) ≡ get_or [ [ 1 ], [] ] (ix_w v) []
+unfolding places
+watches-same E.wa = refl
+watches-same E.wb = refl
+
 abbrev pub frame : Frame E.spec
 frame = record {
   cfg = record { rid = zero; caps = [ 2, 2 ]; seq_max = 8; time_max = 20 };
@@ -57,7 +62,6 @@ frame = record {
   sx = λ s. zero;
   rx = λ r. zero;
   count = 2;
-  Slots = λ w sl sl'. Unit {0};
   apart = ix-apart;
   sup_apart = λ s t e. refl;
   rid_apart = λ a b e. refl;
@@ -66,6 +70,9 @@ frame = record {
   same_cap = cap-same;
   same_seq_max = refl;
   same_time_max = refl;
+  shape = record { watches = [ [ 1 ], [] ]; gen_max = 3 };
+  same_watches = watches-same;
+  same_gen_max = refl;
 }
 
 -- The first state of the kernel: both workers created, both in the queue.
@@ -75,8 +82,8 @@ first = record {
   now = zero;
   seq = zero;
   workers = [
-    record { gen = zero; life = c_live created [] [] },
-    record { gen = zero; life = c_live created [] [] }
+    record { gen = zero; life = c_live created [] [ c_empty, c_empty ] },
+    record { gen = zero; life = c_live created [] [ c_empty, c_empty ] }
   ];
   sups = [ record { up = true; history = [] } ];
   queue = [ zero, suc zero ];
@@ -84,11 +91,16 @@ first = record {
   outbox = [];
 }
 
+first-slot : (x : E.W) → slot_up E.spec (get_or [ c_empty, c_empty ] (ix_w x) c_empty) ≡ empty
+unfolding slot_up
+first-slot E.wa = refl
+first-slot E.wb = refl
+
 first-worker : (w : E.W)
     → WSim E.spec frame w (get_or first.workers (ix_w w) c_dead) ((init E.spec).worker w)
 unfolding init LSim mb_up
-first-worker E.wa = (refl, (refl, (refl, tt)))
-first-worker E.wb = (refl, (refl, (refl, tt)))
+first-worker E.wa = (refl, (refl, (refl, (λ x. sym (first-slot x), refl))))
+first-worker E.wb = (refl, (refl, (refl, (λ x. sym (first-slot x), refl))))
 
 first-inside : (w : E.W) → ix_w w < length first.workers
 first-inside E.wa = omega
@@ -127,7 +139,7 @@ sample-answer = refl
 -- it takes the number 0 and stands in the mailbox at the place 0,
 sample-mailbox :
     (get_or (c_deliver frame.cfg (c_addr zero zero) E.ping first).0.workers zero c_dead).life
-    ≡ c_live created [ (zero, E.ping) ] []
+    ≡ c_live created [ (zero, E.ping) ] [ c_empty, c_empty ]
 unfolding c_deliver c_deliver_phase c_deliver_life c_deliver_live c_gen_ok
 sample-mailbox = refl
 
