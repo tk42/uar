@@ -97,6 +97,48 @@ mutant drain-hands-nothing kernel src/lib.rt 's/out: HostOut::Drained\(outbox\)/
 mutant shutdown-other-reason kernel src/lib.rt 's/^        a\.halt\(StopReason::HostShutdown\);$/        a.halt(StopReason::CounterExhausted);/'
 mutant shutdown-twice kernel src/lib.rt 's/^        Phase::Stopped\(r\) => HostOut::ShutDown\(r\),$/        Phase::Stopped(_) => HostOut::Invalid,/'
 
+# notify (Core Semantics §4.4)。契約は refine/ の c_notify、c_notify_one、c_notify_slot。
+mutant notify-keeps-number kernel src/lib.rt 's/^        self\.st\.seq = seq \+ 1;$/        self.st.seq = seq;/'
+mutant notify-does-not-wake kernel src/lib.rt '/^        wake\(stage, v, &mut self\.st\.queue\);$/d'
+mutant notify-keeps-old-entry kernel src/lib.rt '/^                self\.st\.put_slot\(v, x, Slot::Pending\(s, g, r\)\);$/d'
+mutant notify-reads-target kernel src/lib.rt 's/match sh\.watches\.get\(v\)/match sh.watches.get(x)/'
+mutant notify-twice kernel src/lib.rt 's/^        self\.notify_up\(cfg, sh, k - 1, x, g, r\);$/        self.notify_up(cfg, sh, k - 1, x, g, r); self.notify_one(cfg, sh, k - 1, x, g, r);/'
+
+# startWorker と startSubtree (Core Semantics §4.5)。契約は refine/ の c_start_worker、c_start_subtree。
+mutant start-keeps-generation kernel src/lib.rt '/^            worker\.generation = next;$/d'
+mutant start-ignores-bound kernel src/lib.rt 's/^        if g == sh\.gen_max \{$/        if false {/'
+mutant start-not-queued kernel src/lib.rt '/^        enqueue\(x, &mut self\.st\.queue\);$/d'
+mutant start-no-bound kernel src/lib.rt '/pub fn start_worker/,/^    \{$/{/^        requires \{/d}'
+mutant subtree-keeps-sups-down kernel src/lib.rt '/^        raise\(sh, s, &mut self\.st\.sups\);$/d'
+mutant subtree-says-nothing kernel src/lib.rt '/^        self\.log\.push\(Obs::SupRestarted\(s\)\);$/d'
+mutant raise-leaves-down kernel src/lib.rt 's/^            last\.up = true;$/            last.up = false;/'
+mutant covers-ignores-ancestors kernel src/lib.rt 's/^        Some\(above\) => above\.contains\(&s\),$/        Some(above) => false,/'
+mutant subtree-every-worker kernel src/lib.rt '/fn start_below/,/^    \}$/ s/^        if below\(sh, s, k - 1\) \{$/        if true {/'
+
+# 方針と decide (Core Semantics §4.6)。契約は refine/ の c_decide、c_decision、c_do_restart。
+mutant recent-counts-all kernel src/lib.rt 's/^        if age < win \{$/        if true {/'
+mutant policy-budget-one-more kernel src/lib.rt 's/^    if kept\.len\(\) < budget \{$/    if kept.len() <= budget {/'
+mutant decision-worker-as-sup kernel src/lib.rt 's/Node::AWorker\(w\) => match sh\.worker_modes\.get\(w\) \{/Node::AWorker(w) => match sh.sup_modes.get(w) {/'
+mutant decide-says-nothing kernel src/lib.rt '/^        self\.log\.push\(Obs::Decided\(s, c, d\)\);$/d'
+mutant restart-forgets kernel src/lib.rt '/^            kept\.push\(time\);$/d'
+
+# escalate (Core Semantics §4.6)。契約は refine/ の c_climb、c_kill_subtree、c_kill_with。
+mutant kill-keeps-sups kernel src/lib.rt '/^        lower\(sh, s, &mut self\.st\.sups\);$/d'
+mutant kill-does-not-notify kernel src/lib.rt '/^        self\.notify_all\(cfg, sh, k, 0\);$/d'
+mutant kill-dead-too kernel src/lib.rt 's/^            if self\.is_live\(k - 1\) \{$/            if true {/'
+mutant climb-root-keeps-running kernel src/lib.rt '/^                self\.halt\(StopReason::RootRestartLimit\);$/d'
+mutant climb-other-reason kernel src/lib.rt 's/Node::ASup\(s\), Reason::RestartLimit\);/Node::ASup(s), Reason::Shutdown);/'
+
+# terminate (Core Semantics §4.7)。契約は refine/ の c_terminate。
+mutant terminate-does-not-notify kernel src/lib.rt '/^        self\.notify\(cfg, sh, w, g, r\);$/d'
+mutant terminate-own-place kernel src/lib.rt 's/^        self\.decide\(cfg, sh, p, Node::AWorker\(w\), r\);$/        self.decide(cfg, sh, w, Node::AWorker(w), r);/'
+mutant terminate-no-bound kernel src/lib.rt '/pub fn terminate/,/^    \{$/{/requires seq/d}'
+
+# 契約から見た値、不変条件、規則。
+mutant model-restarted-swaps kernel src/lib.rt 's/ghost Restarted = \{ λ w g\. specs\.c_restarted w g \};/ghost Restarted = { λ w g. specs.c_restarted g w };/'
+mutant recent-without-invariant kernel proofs/Invariants.antt 's/c_recent now\.time now\.win \(take now\.index now\.history\.now\)/c_recent now.time now.win now.history.now/'
+mutant rules-without-bounded-next kernel proofs/Lib.antt '/^pub ruleset/,$ s/ bounded-next,//'
+
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"
 [ "$accepted" = 0 ]

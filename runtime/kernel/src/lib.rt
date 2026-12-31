@@ -890,8 +890,7 @@ fn raise(sh: &Shape, s: usize, sups: &mut Vec<Sup>)
 impl Acc {
     /// ワーカー `x` の新しい世代を created で始め、実行キューの末尾に入れる(Core Semantics §4.5)。
     pub fn start_worker(&mut self, sh: &Shape, x: usize)
-        requires at { (specs.get_or self.old.st.workers x specs.c_dead).gen ≤ sh.now.gen_max }
-        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_start_worker sh.now x self.old }
         ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
     {
