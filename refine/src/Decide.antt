@@ -13,7 +13,7 @@ use std.Nat as M
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Io use a_sup, a_worker, decided, sup_exited
 from uar.Uar.Step use
-    Acc, LifeOf, NodeOf, climb, covers, decide, decision, do_restart, end_each, end_generation, halt,
+    Acc, LifeOf, NodeOf, below, climb, covers, decide, decision, do_restart, end_each, end_generation, halt,
     kill_subtree, live_below, lower, notify, notify_all, on_state, say, terminate, unless_stopped
 from uar.Uar.Types use
     Decision, Phase, Reason, SState, Spec, State, choose, escalate, is_live, is_stopped, live,
