@@ -1,0 +1,104 @@
+-- I-4 and the bound of I-3 (docs/semantics.md, section 7): every message in
+-- a mailbox is one that the worker accepts, and a mailbox holds at most
+-- `cap` messages.
+--
+-- Both speak of one worker at a time, so they are an instance of
+-- Uar/Local.antt. I-4 rests on the inputs: a send is an input only with a
+-- proof that the target accepts the message (Uar/Io.antt).
+from std.Bool use Bool, false, true
+from std.List use List, [], length, tail, ◌++◌, ◌∷◌
+from std.Nat use suc, zero, ℕ
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use never
+from uar.Uar.Io use Input
+from uar.Uar.Local use Each, Local, reachable-each
+from uar.Uar.Step use LifeOf, Mailbox, Pick, fresh, run
+from uar.Uar.Types use
+    Spec, State, created, init, initializing, live, ltb, no_gen, ready, running
+
+-- One more on the right keeps `less than`.
+ltb-step : (n c : ℕ) → ltb n c ≡ true → ltb n (suc c) ≡ true
+unfolding ltb
+ltb-step zero zero h = never h
+ltb-step zero (suc c) h = refl
+ltb-step (suc n) zero h = never h
+ltb-step (suc n) (suc c) h = ltb-step n c h
+
+mod _ (S : Spec) where
+  -- I-4: the worker accepts every message of the mailbox.
+  unfoldable pub Fits : S.Worker → Mailbox S → Type 0
+  Fits w [] = Unit {0}
+  Fits w (e ∷ mb) = (S.accepts w e.1 ≡ true) × Fits w mb
+
+  -- I-3: the mailbox holds at most `cap` messages; said as length < cap + 1.
+  abbrev pub Bounded : S.Worker → Mailbox S → Type 0
+  Bounded w mb = ltb (length mb) (suc (S.cap w)) ≡ true
+
+  unfoldable pub Good : S.Worker → LifeOf S → Type 0
+  Good w no_gen = Unit {0}
+  Good w (live stg mb sl) = Fits w mb × Bounded w mb
+
+  fits-snoc : (w : S.Worker) (mb : Mailbox S) (e : ℕ × S.Msg)
+      → Fits w mb
+      → S.accepts w e.1 ≡ true
+      → Fits w (mb ++ [ e ])
+  unfolding Fits
+  fits-snoc w [] e h ha = (ha, tt)
+  fits-snoc w (x ∷ mb) e h ha = (h.0, fits-snoc w mb e h.1 ha)
+
+  fits-tail : (w : S.Worker) (mb : Mailbox S) → Fits w mb → Fits w (tail mb)
+  unfolding Fits
+  fits-tail w [] h = tt
+  fits-tail w (x ∷ mb) h = h.1
+
+  length-snoc : (mb : Mailbox S) (e : ℕ × S.Msg) → length (mb ++ [ e ]) ≡ suc (length mb)
+  length-snoc [] e = refl
+  length-snoc (x ∷ mb) e = ap suc (length-snoc mb e)
+
+  bounded-snoc : (w : S.Worker) (mb : Mailbox S) (e : ℕ × S.Msg)
+      → ltb (length mb) (S.cap w) ≡ true
+      → Bounded w (mb ++ [ e ])
+  unfolding ltb
+  bounded-snoc w mb e lt = ap (λ (n : ℕ). ltb n (suc (S.cap w))) (length-snoc mb e) ∙ lt
+
+  bounded-tail : (w : S.Worker) (mb : Mailbox S) → Bounded w mb → Bounded w (tail mb)
+  unfolding ltb
+  bounded-tail w [] h = h
+  bounded-tail w (x ∷ mb) h = ltb-step (length mb) (S.cap w) h
+
+  pub good-local : Local S Good
+  unfolding Good Fits ltb
+  good-local = record {
+    ended = λ w. tt;
+    started = λ w. (tt, refl);
+    notified = λ w stg mb sl x s g r k px h. h;
+    accepted = λ w stg mb sl s m ha lt h. (fits-snoc w mb (s, m) h.0 ha, bounded-snoc w mb (s, m) lt);
+    init_begun = λ w mb sl h. h;
+    msg_taken = λ w st mb sl h. (fits-tail w mb h.0, bounded-tail w mb h.1);
+    down_taken = λ w st mb sl x h. h;
+    settled = λ w stg st mb sl h. h
+  }
+
+  -- I-4 and the bound of I-3 hold in every state that the initial state
+  -- reaches, by any inputs and under any scheduler.
+  pub reachable-good : (pick : Pick S) (ins : List (Input S))
+      → Each S Good (run S pick ins (fresh S (init S))).st
+  reachable-good pick ins = reachable-each S Good good-local pick ins
+
+  -- ── As the document states them ───────────────────────────────────────────
+
+  pub mailbox-fits : (σ : State S)
+      → Each S Good σ
+      → (w : S.Worker) (stg : uar.Uar.Types.Stage S.St) (mb : Mailbox S) (sl : uar.Uar.Step.Slots S)
+      → (σ.worker w).life ≡ live stg mb sl
+      → Fits w mb
+  unfolding Good
+  mailbox-fits σ h w stg mb sl e = (std.Path.subst (λ (l : LifeOf S). Good w l) e (h w)).0
+
+  pub mailbox-bounded : (σ : State S)
+      → Each S Good σ
+      → (w : S.Worker) (stg : uar.Uar.Types.Stage S.St) (mb : Mailbox S) (sl : uar.Uar.Step.Slots S)
+      → (σ.worker w).life ≡ live stg mb sl
+      → Bounded w mb
+  unfolding Good
+  mailbox-bounded σ h w stg mb sl e = (std.Path.subst (λ (l : LifeOf S). Good w l) e (h w)).1
