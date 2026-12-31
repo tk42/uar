@@ -1,0 +1,56 @@
+-- The policy and a restart attempt (docs/semantics.md, section 4.6) in the
+-- kernel over native numbers.
+--
+-- The model's `recent` and `policy` (proofs/src/Uar/Types.antt), its
+-- `decision`, `start_node` and `do_restart` (proofs/src/Uar/Step.antt),
+-- written over what a Rattle contract sees. That they agree with the model
+-- is proved in Decision.antt.
+from Prim.Native.Nat use zero, ℕ, ◌-◌
+from native.Bool use ltb
+from native.List use get_or, length, set
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from uar.Uar.Types use
+    Class, Decision, Mode, Reason, classify, escalate, restart, stop, temporary, wants
+from uar_refine.Kernel use CAcc, CNode, CState, c_a_sup, c_a_worker, c_sdead
+from uar_refine.Restart use c_start_subtree, c_start_worker
+from uar_refine.Watch use Shape
+
+-- the attempts of a history that lie in the window: now − t < win
+unfoldable pub c_recent : ℕ → ℕ → List ℕ → List ℕ
+c_recent now win [] = []
+c_recent now win (t ∷ h) = cond (ltb (now - t) win) (t ∷ c_recent now win h) (c_recent now win h)
+
+-- policy(mode, class, history, now, R, W)
+unfoldable pub c_policy : Mode → Class → List ℕ → ℕ → ℕ → ℕ → Decision
+c_policy mode c h now r win =
+    cond (wants mode c) (cond (ltb (length (c_recent now win h)) r) restart escalate) stop
+
+unfoldable pub c_node_mode : Shape → CNode → Mode
+c_node_mode sh (c_a_worker w) = get_or sh.worker_modes w temporary
+c_node_mode sh (c_a_sup t) = get_or sh.sup_modes t temporary
+
+mod _ {Msg Out St Code : Type 0} (sh : Shape) where
+  -- what the supervisor at the place `s` decides for its child `c`
+  unfoldable pub c_decision : ℕ → CNode → Reason Code → CState Msg Out St Code → Decision
+  c_decision s c r st =
+      c_policy (c_node_mode sh c) (classify r) (get_or st.sups s c_sdead).history st.now
+        (get_or sh.max_restarts s zero) (get_or sh.windows s zero)
+
+  unfoldable pub c_start_node : CNode → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_start_node (c_a_worker w) a = c_start_worker sh w a
+  c_start_node (c_a_sup t) a = c_start_subtree sh t a
+
+  -- a restart attempt: it is recorded, then the child is started
+  unfoldable pub c_do_restart : ℕ → CNode → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_do_restart s c a =
+      c_start_node c (record {
+        st = record a.st {
+          sups = set a.st.sups s (record (get_or a.st.sups s c_sdead) {
+            history =
+                c_recent a.st.now (get_or sh.windows s zero) (get_or a.st.sups s c_sdead).history
+                ++ [ a.st.now ]
+          })
+        };
+        log = a.log
+      })

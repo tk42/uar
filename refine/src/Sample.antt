@@ -17,17 +17,23 @@ from uar_refine.Watch use
     upto
 use uar.Uar.Example as E
 from uar.Uar.Io use accepted, adv_stopped, drained_out, inject_in, injected, shut_down, to_addr
-from uar.Uar.Step use deliver, host, notify, start_subtree
+from uar.Uar.Step use deliver, host, notify, start_subtree, terminate
 from uar.Uar.Types use
-    active, empty, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
+    Reason, active, choose, classify, empty, failed, permanent, restart, root_restart_limit,
+    temporary, wants, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
 from uar_refine.Deliver use Agree, deliver-sim
 from uar_refine.Host use RSim, inject-sim
 from uar_refine.Kernel use
     c_addr, c_dead, c_empty, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
     c_end_down, c_end_generation, c_end_if_live, c_exited, c_gen_ok, c_halt, c_is_live, c_live,
-    c_has, c_pending, c_restarted, c_runtime_stopped, c_sdead, c_stop, c_sup_restarted, c_wake,
+    c_a_worker, c_decided, c_end_list, c_enqueue, c_has, c_pending, c_remove, c_restarted, c_runtime_stopped, c_sdead, c_stop, c_sup_restarted, c_wake,
     countdown
+from uar_refine.Decide use terminate-sim
+from uar_refine.Escalate use
+    c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower, c_lower_from,
+    c_notify_all, c_say_decided, c_say_sup_exited, c_terminate
 from uar_refine.Notify use notify-sim
+from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, c_recent, c_start_node
 from uar_refine.Restart use
     c_empties, c_raise, c_raise_from, c_say_sup_restarted, c_start_below, c_start_subtree,
     c_start_worker, c_unless_stopped
@@ -74,6 +80,11 @@ pub ancestors-same : (t : Unit {0}) → places (λ (s : Unit {0}). zero) (E.spec
 unfolding places
 ancestors-same t = refl
 
+-- Every worker is permanent.
+pub mode-same : (w : E.W) → permanent ≡ get_or [ permanent, permanent ] (ix_w w) temporary
+mode-same E.wa = refl
+mode-same E.wb = refl
+
 abbrev pub frame : Frame E.spec
 frame = record {
   cfg = record { rid = zero; caps = [ 2, 2 ]; seq_max = 8; time_max = 20 };
@@ -89,11 +100,24 @@ frame = record {
   same_cap = cap-same;
   same_seq_max = refl;
   same_time_max = refl;
-  shape = record { watches = [ [ 1 ], [] ]; gen_max = 3; parents = [ zero, zero ]; ancestors = [ [] ] };
+  shape = record {
+    watches = [ [ 1 ], [] ];
+    gen_max = 3;
+    parents = [ zero, zero ];
+    ancestors = [ [] ];
+    worker_modes = [ permanent, permanent ];
+    sup_modes = [ permanent ];
+    max_restarts = [ 1 ];
+    windows = [ 5 ]
+  };
   same_watches = watches-same;
   same_gen_max = refl;
   same_parent = parent-same;
   same_ancestors = ancestors-same;
+  same_worker_mode = mode-same;
+  same_sup_mode = λ t. refl;
+  same_max_restarts = λ t. refl;
+  same_window = λ t. refl;
 }
 
 -- The first state of the kernel: both workers created, both in the queue.
@@ -325,3 +349,47 @@ sample-start-bound :
     ≡ stopped counter_exhausted
 unfolding c_start_worker is_stopped c_halt c_stop
 sample-start-bound = refl
+
+-- ── terminate, decide and escalate ──────────────────────────────────────────
+
+abbrev pub fail9 : Reason E.spec.Code
+fail9 = failed 9
+
+-- `wb` (the place 1) fails in the first state: the kernel and the model stay
+-- together and observe the same.
+pub sample-terminate-agrees :
+    ASim E.spec frame
+      (c_terminate frame.cfg frame.shape 1 fail9 (record { st = first; log = [] }))
+      (terminate E.spec E.wb fail9 (record { st = init E.spec; log = [] }))
+unfolding logs
+sample-terminate-agrees =
+    terminate-sim E.spec frame E.wb fail9 (record { st = first; log = [] })
+      (record { st = init E.spec; log = [] }) (first-sim, refl)
+
+-- What the kernel computes: `wb` ends, the supervisor restarts it, and the
+-- slot of its watcher `wa` takes the number 0;
+sample-terminate-log :
+    (c_terminate frame.cfg frame.shape 1 fail9 (record { st = first; log = [] })).log
+    ≡ [ c_exited 1 zero fail9, c_decided zero (c_a_worker 1) restart, c_restarted 1 1 ]
+unfolding
+    c_terminate c_unless_stopped c_decide c_decision c_policy c_recent c_node_mode c_say_decided
+    c_do_restart c_start_node c_start_worker c_empties c_notify c_notify_each c_notify_one
+    c_notify_life c_notify_slot c_put_slot c_with_slot upto c_end_generation c_remove c_has
+    c_enqueue choose classify wants is_stopped c_wake
+sample-terminate-log = refl
+
+-- a second failure at the same time is beyond the budget of one restart in
+-- the window: the supervisor escalates, and as it is the root, the runtime
+-- stops.
+sample-escalate-phase :
+    (c_terminate frame.cfg frame.shape 1 fail9
+      (c_terminate frame.cfg frame.shape 1 fail9 (record { st = first; log = [] }))).st.phase
+    ≡ stopped root_restart_limit
+unfolding
+    c_terminate c_unless_stopped c_decide c_decision c_policy c_recent c_node_mode c_say_decided
+    c_do_restart c_start_node c_start_worker c_empties c_notify c_notify_each c_notify_one
+    c_notify_life c_notify_slot c_put_slot c_with_slot upto c_end_generation c_remove c_has
+    c_enqueue choose classify wants is_stopped c_wake c_climb c_kill_subtree c_kill_with
+    c_live_below c_notify_all c_say_sup_exited c_lower c_lower_from c_end_list c_end_if_live
+    c_is_live c_halt c_stop c_end_down c_downs countdown
+sample-escalate-phase = refl

@@ -62,3 +62,21 @@ subtree-only-its-root|src/Restart.antt|s/^c_covers sh s t = c_has s (t ∷ get_o
 subtree-raises-wrong-place|src/Restart.antt|s/ ∷ c_raise_from sh s (suc i) l$/ ∷ c_raise_from sh s i l/|raise-at
 subtree-says-nothing|src/Restart.antt|s/^  c_say_sup_restarted s a = record { st = a\.st; log = a\.log ++ \[ c_sup_restarted s \] }$/  c_say_sup_restarted s a = record { st = a.st; log = a.log }/|subtree-sim
 subtree-starts-all|src/Restart.antt|s/(cond (c_below sh s x) (c_start_worker sh x a) a)/(c_start_worker sh x a)/|below-sim
+
+# the policy and a restart attempt
+recent-keeps-old-attempts|src/Policy.antt|s/(t ∷ c_recent now win h) (c_recent now win h)$/(t ∷ c_recent now win h) (t ∷ c_recent now win h)/|times-recent
+policy-restarts-past-budget|src/Policy.antt|s/(cond (ltb (length (c_recent now win h)) r) restart escalate)/(cond (ltb (length (c_recent now win h)) r) escalate restart)/|policy-same
+worker-takes-mode-of-supervisor|src/Policy.antt|s/^c_node_mode sh (c_a_worker w) = get_or sh\.worker_modes w temporary$/c_node_mode sh (c_a_worker w) = get_or sh.sup_modes w temporary/|node-mode-same
+decision-reads-other-history|src/Policy.antt|s/(get_or st\.sups s c_sdead)\.history st\.now/(get_or st.sups zero c_sdead).history st.now/|decision-same
+restart-not-recorded|src/Policy.antt|/^                ++ \[ a\.st\.now \]$/d|restart-sim
+
+# decide, escalate and terminate
+kernel-lower-keeps-history|src/Escalate.antt|s/cond (c_covers sh s i) (record { up = false; history = \[\] }) u ∷/cond (c_covers sh s i) (record u { up = false }) u ∷/|lower-at
+kill-keeps-supervisors|src/Escalate.antt|s/c_say_sup_exited s b = record { st = c_lower sh s b\.st;/c_say_sup_exited s b = record { st = b.st;/|kill-with-sim
+kill-tells-no-watcher|src/Escalate.antt|s/c_unless_stopped sh (c_say_sup_exited s) (c_notify_all k (c_end_list k shutdown a))/c_unless_stopped sh (c_say_sup_exited s) (c_end_list k shutdown a)/|kill-with-sim
+kill-the-dead-too|src/Escalate.antt|s/cond (c_below sh s x && c_is_live (get_or c\.workers x c_dead)\.life)/cond (c_below sh s x)/|live-below-sim
+root-does-not-stop|src/Escalate.antt|s/^  c_climb s \[\] a = c_unless_stopped sh (c_halt root_restart_limit) (c_kill_subtree s a)$/  c_climb s [] a = c_kill_subtree s a/|climb-sim
+escalate-with-other-reason|src/Escalate.antt|s/(let d = c_decision sh p (c_a_sup s) restart_limit b\.st in/(let d = c_decision sh p (c_a_sup s) shutdown b.st in/|climb-sim
+decision-not-said|src/Escalate.antt|s/c_say_decided s c d a = record { st = a\.st; log = a\.log ++ \[ c_decided s c d \] }/c_say_decided s c d a = record { st = a.st; log = a.log }/|said-sim
+worker-decides-for-itself|src/Escalate.antt|s/c_unless_stopped sh (c_decide (get_or sh\.parents w zero) (c_a_worker w) r)/c_unless_stopped sh (c_decide w (c_a_worker w) r)/|terminate-sim
+terminate-tells-no-watcher|src/Escalate.antt|s/(c_notify cfg sh w (get_or a\.st\.workers w c_dead)\.gen r (c_end_generation w r a))/(c_end_generation w r a)/|terminate-sim

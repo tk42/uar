@@ -1,0 +1,198 @@
+-- The policy and a restart attempt (docs/semantics.md, section 4.6): the
+-- kernel over native numbers decides what the model decides, and a restart
+-- attempt keeps the two together.
+from Prim.Native.Nat use zero, ℕ, ◌-◌, ◌<◌
+from native.Bool use ltb
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+use std.List as L
+use std.Nat as M
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use a_sup, a_worker
+from uar.Uar.Step use Acc, NodeOf, decision, do_restart, node_mode, on_state, start_node
+from uar.Uar.Types use
+    Class, Mode, Reason, SState, Spec, State, classify, escalate, ltb as model_ltb,
+    policy, recent, restart, stop, wants
+from uar.Uar.Update use upd, upd-other, upd-same
+from uar_refine.Kernel use CSup, c_sdead
+from uar_refine.Numbers use ltb-agrees, unary, unary-sub
+from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, c_recent, c_start_node
+from uar_refine.Sim use ASim, Frame, KA, KS, SSim, Sim, cond-sim, node_down, times_up
+from uar_refine.Started use start-sim, subtree-sim
+
+-- ── The numbers of a history ────────────────────────────────────────────────
+
+pub times-recent : (now win : ℕ) (h : List ℕ)
+    → times_up (c_recent now win h) ≡ recent (unary now) (unary win) (times_up h)
+unfolding c_recent recent times_up
+times-recent now win [] = refl
+times-recent now win (t ∷ h) =
+    cond-sim (λ (p : List ℕ). λ (q : List M.ℕ). times_up p ≡ q)
+      (ltb (now - t) win)
+      (model_ltb (M.◌-◌ (unary now) (unary t)) (unary win))
+      (ap (λ (x : M.ℕ). model_ltb x (unary win)) (sym (unary-sub now t))
+        ∙ sym (ltb-agrees (now - t) win))
+      (ap (λ (l : List M.ℕ). unary t ∷ l) (times-recent now win h))
+      (times-recent now win h)
+
+pub length-times : (l : List ℕ) → L.length (times_up l) ≡ unary (length l)
+unfolding times_up
+length-times [] = refl
+length-times (t ∷ l) = ap M.suc (length-times l)
+
+pub times-snoc : (l : List ℕ) (x : ℕ) → times_up (l ++ [ x ]) ≡ times_up l ++ [ unary x ]
+unfolding times_up
+times-snoc [] x = refl
+times-snoc (t ∷ l) x = ap (λ (r : List M.ℕ). unary t ∷ r) (times-snoc l x)
+
+pub policy-same : (mode : Mode) (cl : Class) (h : List ℕ) (now r win : ℕ)
+    → policy mode cl (times_up h) (unary now) (unary r) (unary win) ≡ c_policy mode cl h now r win
+unfolding policy c_policy
+policy-same mode cl h now r win =
+    ap (λ (b : Bool). cond (wants mode cl) (cond b restart escalate) stop)
+      (ap (λ (l : List M.ℕ). model_ltb (L.length l) (unary r)) (sym (times-recent now win h))
+        ∙ ap (λ (n : M.ℕ). model_ltb n (unary r)) (length-times (c_recent now win h))
+        ∙ sym (ltb-agrees (length (c_recent now win h)) r))
+
+-- ── With the model ──────────────────────────────────────────────────────────
+
+mod _ (S : Spec) (F : Frame S) where
+  pub node-mode-same : (n : NodeOf S) → node_mode S n ≡ c_node_mode F.shape (node_down S F n)
+  unfolding node_mode c_node_mode node_down
+  node-mode-same (a_worker w) = F.same_worker_mode w
+  node-mode-same (a_sup t) = F.same_sup_mode t
+
+  -- the supervisor `s` decides the same for the same child on both sides
+  pub decision-same : (s : S.Sup) (n : NodeOf S) (r : Reason S.Code) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → decision S s n r σ ≡ c_decision F.shape (F.sx s) (node_down S F n) r c
+  unfolding decision c_decision
+  decision-same s n r c σ h =
+      ap (λ (m : Mode).
+            policy m (classify r) (σ.sup s).history σ.now (S.max_restarts s) (S.window s))
+          (node-mode-same n)
+      ∙ ap (λ (l : List M.ℕ).
+            policy (c_node_mode F.shape (node_down S F n)) (classify r) l σ.now
+              (S.max_restarts s) (S.window s))
+          (h.sup s).1
+      ∙ ap (λ (k : M.ℕ).
+            policy (c_node_mode F.shape (node_down S F n)) (classify r)
+              (times_up (get_or c.sups (F.sx s) c_sdead).history) k (S.max_restarts s) (S.window s))
+          h.now
+      ∙ ap (λ (k : M.ℕ).
+            policy (c_node_mode F.shape (node_down S F n)) (classify r)
+              (times_up (get_or c.sups (F.sx s) c_sdead).history) (unary c.now) k (S.window s))
+          (F.same_max_restarts s)
+      ∙ ap (λ (k : M.ℕ).
+            policy (c_node_mode F.shape (node_down S F n)) (classify r)
+              (times_up (get_or c.sups (F.sx s) c_sdead).history) (unary c.now)
+              (unary (get_or F.shape.max_restarts (F.sx s) zero)) k)
+          (F.same_window s)
+      ∙ policy-same (c_node_mode F.shape (node_down S F n)) (classify r)
+          (get_or c.sups (F.sx s) c_sdead).history c.now
+          (get_or F.shape.max_restarts (F.sx s) zero) (get_or F.shape.windows (F.sx s) zero)
+
+  pub start-node-sim : (n : NodeOf S) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_start_node F.shape (node_down S F n) ca) (start_node S n a)
+  unfolding c_start_node start_node node_down
+  start-node-sim (a_worker w) ca a h = start-sim S F w ca a h
+  start-node-sim (a_sup t) ca a h = subtree-sim S F t ca a h
+
+  -- the record of an attempt on both sides
+  noted-hist : (s : S.Sup) (c : KS S) (σ : State S) (h : Sim S F c σ)
+      → recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+        ≡ times_up
+            (c_recent c.now (get_or F.shape.windows (F.sx s) zero) (get_or c.sups (F.sx s) c_sdead).history
+             ++ [ c.now ])
+  noted-hist s c σ h =
+      ap₂ (λ (k : M.ℕ). λ (l : List M.ℕ). recent k (S.window s) l ++ [ k ]) h.now (h.sup s).1
+      ∙ ap (λ (k : M.ℕ).
+              recent (unary c.now) k (times_up (get_or c.sups (F.sx s) c_sdead).history)
+              ++ [ unary c.now ])
+          (F.same_window s)
+      ∙ ap (λ (l : List M.ℕ). l ++ [ unary c.now ])
+          (sym (times-recent c.now (get_or F.shape.windows (F.sx s) zero)
+            (get_or c.sups (F.sx s) c_sdead).history))
+      ∙ sym (times-snoc
+          (c_recent c.now (get_or F.shape.windows (F.sx s) zero) (get_or c.sups (F.sx s) c_sdead).history)
+          c.now)
+
+  noted-at : (s : S.Sup) (c : KS S) (σ : State S) (h : Sim S F c σ) (cs : CSup) (ss : SState)
+      → SSim cs ss
+      → (t : S.Sup) (dd : Dec (s ≡ t))
+      → SSim (get_or (set c.sups (F.sx s) cs) (F.sx t) c_sdead) (upd S.dec_sup σ.sup s ss t)
+  noted-at s c σ h cs ss hs t (yes p) =
+      subst (λ (z : S.Sup). SSim (get_or (set c.sups (F.sx s) cs) (F.sx z) c_sdead) (upd S.dec_sup σ.sup s ss z))
+        p
+        (subst (λ (u : CSup). SSim u (upd S.dec_sup σ.sup s ss s))
+          (sym (get_or-set_same c.sups (F.sx s) cs c_sdead (h.sup_inside s)))
+          (subst (λ (v : SState). SSim cs v) (sym (upd-same S.dec_sup σ.sup s ss)) hs))
+  noted-at s c σ h cs ss hs t (no np) =
+      subst (λ (u : CSup). SSim u (upd S.dec_sup σ.sup s ss t))
+        (sym (get_or-set-ne c.sups (F.sx s) (F.sx t) cs c_sdead (λ same. np (F.sup_apart s t same))))
+        (subst (λ (v : SState). SSim (get_or c.sups (F.sx t) c_sdead) v)
+          (sym (upd-other S.dec_sup σ.sup s ss t np))
+          (h.sup t))
+
+  -- 4.6 a restart attempt: the kernel and the model stay together, and observe the same.
+  pub restart-sim : (s : S.Sup) (n : NodeOf S) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_do_restart F.shape (F.sx s) (node_down S F n) ca) (do_restart S s n a)
+  unfolding c_do_restart do_restart on_state
+  restart-sim s n ca a h =
+      start-node-sim n
+        (record {
+          st = record ca.st {
+            sups = set ca.st.sups (F.sx s) (record (get_or ca.st.sups (F.sx s) c_sdead) {
+              history =
+                  c_recent ca.st.now (get_or F.shape.windows (F.sx s) zero)
+                    (get_or ca.st.sups (F.sx s) c_sdead).history
+                  ++ [ ca.st.now ]
+            })
+          };
+          log = ca.log
+        })
+        (record {
+          st = record a.st {
+            sup = upd S.dec_sup a.st.sup s (record (a.st.sup s) {
+              history = recent a.st.now (S.window s) (a.st.sup s).history ++ [ a.st.now ]
+            })
+          };
+          log = a.log
+        })
+        (record {
+            phase = h.0.phase;
+            now = h.0.now;
+            seq = h.0.seq;
+            worker = h.0.worker;
+            inside = h.0.inside;
+            size = h.0.size;
+            sup = λ t.
+                noted-at s ca.st a.st h.0
+                  (record (get_or ca.st.sups (F.sx s) c_sdead) {
+                    history =
+                        c_recent ca.st.now (get_or F.shape.windows (F.sx s) zero)
+                          (get_or ca.st.sups (F.sx s) c_sdead).history
+                        ++ [ ca.st.now ]
+                  })
+                  (record (a.st.sup s) {
+                    history = recent a.st.now (S.window s) (a.st.sup s).history ++ [ a.st.now ]
+                  })
+                  ((h.0.sup s).0, noted-hist s ca.st a.st h.0)
+                  t (S.dec_sup s t);
+            sup_inside = λ t.
+                subst (λ (m : ℕ). F.sx t < m)
+                  (sym (length-set ca.st.sups (F.sx s)
+                    (record (get_or ca.st.sups (F.sx s) c_sdead) {
+                      history =
+                          c_recent ca.st.now (get_or F.shape.windows (F.sx s) zero)
+                            (get_or ca.st.sups (F.sx s) c_sdead).history
+                          ++ [ ca.st.now ]
+                    })))
+                  (h.0.sup_inside t);
+            queue = h.0.queue;
+            running = h.0.running;
+            outbox = h.0.outbox
+          }, h.1)
