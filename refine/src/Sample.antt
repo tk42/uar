@@ -60,6 +60,15 @@ unfolding places
 watches-same E.wa = refl
 watches-same E.wb = refl
 
+-- Both workers are below the one supervisor, which has no ancestor.
+pub parent-same : (w : E.W) → zero ≡ get_or [ zero, zero ] (ix_w w) zero
+parent-same E.wa = refl
+parent-same E.wb = refl
+
+pub ancestors-same : (t : Unit {0}) → places (λ (s : Unit {0}). zero) (E.spec.ancestors t) ≡ get_or [ [] ] zero []
+unfolding places
+ancestors-same t = refl
+
 abbrev pub frame : Frame E.spec
 frame = record {
   cfg = record { rid = zero; caps = [ 2, 2 ]; seq_max = 8; time_max = 20 };
@@ -75,9 +84,11 @@ frame = record {
   same_cap = cap-same;
   same_seq_max = refl;
   same_time_max = refl;
-  shape = record { watches = [ [ 1 ], [] ]; gen_max = 3 };
+  shape = record { watches = [ [ 1 ], [] ]; gen_max = 3; parents = [ zero, zero ]; ancestors = [ [] ] };
   same_watches = watches-same;
   same_gen_max = refl;
+  same_parent = parent-same;
+  same_ancestors = ancestors-same;
 }
 
 -- The first state of the kernel: both workers created, both in the queue.

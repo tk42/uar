@@ -7,12 +7,13 @@
 from Prim.Native.Nat use suc, zero, ℕ
 from native.Bool use eqb
 from native.List use get_or, length, set
-from std.Bool use cond
+from std.Bool use Bool, cond, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from uar.Uar.Types use counter_exhausted, created, is_stopped
 from uar_refine.Kernel use
-    CAcc, CSlot, c_dead, c_empty, c_enqueue, c_halt, c_live, c_restarted
-from uar_refine.Watch use Shape
+    CAcc, CState, CSlot, CSup, c_dead, c_empty, c_enqueue, c_halt, c_has, c_live, c_restarted,
+    c_sup_restarted
+from uar_refine.Watch use Shape, upto
 
 -- the slots of a new generation: one empty entry for each of `n` workers
 unfoldable pub c_empties : {Code : Type 0} → ℕ → List (CSlot Code)
@@ -36,3 +37,39 @@ mod _ {Msg Out St Code : Type 0} (sh : Shape) where
             };
             log = a.log ++ [ c_restarted x (suc (get_or a.st.workers x c_dead).gen) ]
           }))
+
+-- `t` is `s` or a supervisor below it
+abbrev pub c_covers : Shape → ℕ → ℕ → Bool
+c_covers sh s t = c_has s (t ∷ get_or sh.ancestors t [])
+
+-- the worker at the place `x` is below `s`
+abbrev pub c_below : Shape → ℕ → ℕ → Bool
+c_below sh s x = c_covers sh s (get_or sh.parents x zero)
+
+-- every supervisor that `s` covers is up; `i` is the place of the first
+unfoldable pub c_raise_from : Shape → ℕ → ℕ → List CSup → List CSup
+c_raise_from sh s i [] = []
+c_raise_from sh s i (u ∷ l) =
+    cond (c_covers sh s i) (record u { up = true }) u ∷ c_raise_from sh s (suc i) l
+
+mod _ {Msg Out St Code : Type 0} (sh : Shape) where
+  unfoldable pub c_raise : ℕ → CState Msg Out St Code → CState Msg Out St Code
+  c_raise s c = record c { sups = c_raise_from sh s zero c.sups }
+
+  unfoldable pub c_start_below : ℕ → List ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_start_below s [] a = a
+  c_start_below s (x ∷ xs) a = c_start_below s xs (cond (c_below sh s x) (c_start_worker sh x a) a)
+
+  unfoldable pub c_unless_stopped :
+      (CAcc Msg Out St Code → CAcc Msg Out St Code) → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_unless_stopped f a = cond (is_stopped a.st.phase) a (f a)
+
+  unfoldable pub c_say_sup_restarted : ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_say_sup_restarted s a = record { st = a.st; log = a.log ++ [ c_sup_restarted s ] }
+
+  -- the subtree of `s`: its supervisors up, its workers started, the first
+  -- place first
+  unfoldable pub c_start_subtree : ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_start_subtree s a =
+      c_unless_stopped (c_say_sup_restarted s)
+        (c_start_below s (upto (length a.st.workers)) (record { st = c_raise s a.st; log = a.log }))

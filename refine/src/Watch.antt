@@ -6,7 +6,8 @@
 -- agrees with the model is proved in Notify.antt.
 --
 -- `Shape` is what the kernel reads of the tree besides `Config`: whom each
--- worker watches, by places, and the bound of the generations.
+-- worker watches, by places; the bound of the generations; the parent of
+-- each worker and the ancestors of each supervisor, by places.
 from Prim.Native.Nat use suc, zero, ℕ
 from native.Bool use eqb
 from native.List use get_or, length, set
@@ -20,6 +21,8 @@ from uar_refine.Kernel use
 pub record Shape : Type 0 where
   pub watches : List (List ℕ)
   pub gen_max : ℕ
+  pub parents : List ℕ
+  pub ancestors : List (List ℕ)
 
 -- the places below `n`, the first first
 unfoldable pub upto : ℕ → List ℕ

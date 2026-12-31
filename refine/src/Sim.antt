@@ -93,6 +93,8 @@ pub record Frame (S : Spec) : Type 1 where
   pub shape : Shape
   pub same_watches : (v : S.Worker) → places ix (S.watches v) ≡ get_or shape.watches (ix v) []
   pub same_gen_max : S.gen_max ≡ unary shape.gen_max
+  pub same_parent : (w : S.Worker) → sx (S.parent w) ≡ get_or shape.parents (ix w) zero
+  pub same_ancestors : (t : S.Sup) → places sx (S.ancestors t) ≡ get_or shape.ancestors (sx t) []
 
 -- a supervisor
 abbrev pub SSim : CSup → SState → Type 0
