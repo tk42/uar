@@ -25,7 +25,7 @@ from uar.Uar.Queue use add_if, bump, count, drop_if, enqueue, remove
 from uar.Uar.Step use Acc, DestOf, LifeOf, Mailbox, Ob, Slots, WS, wake_stage
 from uar.Uar.Types use
     SState, Slot, Spec, Stage, State, created, empty, initializing, live, no_gen, pending, pos,
-    ready, running
+    ready, running, temporary
 from uar.Uar.Update use upd, upd-other, upd-same
 from uar_refine.Kernel use
     CAcc, CDest, CKind, CLife, CNode, CObs, CSlot, CState, CSup, CWorker, Config, c_a_sup,
@@ -95,6 +95,10 @@ pub record Frame (S : Spec) : Type 1 where
   pub same_gen_max : S.gen_max ≡ unary shape.gen_max
   pub same_parent : (w : S.Worker) → sx (S.parent w) ≡ get_or shape.parents (ix w) zero
   pub same_ancestors : (t : S.Sup) → places sx (S.ancestors t) ≡ get_or shape.ancestors (sx t) []
+  pub same_worker_mode : (w : S.Worker) → S.worker_mode w ≡ get_or shape.worker_modes (ix w) temporary
+  pub same_sup_mode : (t : S.Sup) → S.sup_mode t ≡ get_or shape.sup_modes (sx t) temporary
+  pub same_max_restarts : (t : S.Sup) → S.max_restarts t ≡ unary (get_or shape.max_restarts (sx t) zero)
+  pub same_window : (t : S.Sup) → S.window t ≡ unary (get_or shape.windows (sx t) zero)
 
 -- a supervisor
 abbrev pub SSim : CSup → SState → Type 0

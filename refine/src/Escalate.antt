@@ -1,0 +1,81 @@
+-- decide, escalate and terminate (docs/semantics.md, sections 4.6 and 4.7)
+-- in the kernel over native numbers.
+--
+-- The model's procedures (proofs/src/Uar/Step.antt) written over what a
+-- Rattle contract sees. That they agree with the model is proved in
+-- Decide.antt.
+from Prim.Native.Nat use suc, zero, ℕ
+from native.List use get_or, length
+from std.Bool use cond, false, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from uar.Uar.Types use
+    Decision, Reason, choose, is_stopped, restart_limit, root_restart_limit, shutdown
+from uar_refine.Kernel use
+    CAcc, CNode, CState, CSup, Config, c_a_sup, c_a_worker, c_dead, c_decided, c_end_generation,
+    c_end_list, c_halt, c_is_live, c_sup_exited, countdown
+from uar_refine.Policy use c_decision, c_do_restart
+from uar_refine.Restart use c_below, c_covers, c_unless_stopped
+from uar_refine.Watch use Shape, c_notify
+
+-- every supervisor that `s` covers is down; `i` is the place of the first
+unfoldable pub c_lower_from : Shape → ℕ → ℕ → List CSup → List CSup
+c_lower_from sh s i [] = []
+c_lower_from sh s i (u ∷ l) =
+    cond (c_covers sh s i) (record { up = false; history = [] }) u ∷ c_lower_from sh s (suc i) l
+
+mod _ {Msg Out St Code : Type 0} (sh : Shape) where
+  unfoldable pub c_lower : ℕ → CState Msg Out St Code → CState Msg Out St Code
+  c_lower s c = record c { sups = c_lower_from sh s zero c.sups }
+
+  -- the live workers of `l` below `s`
+  unfoldable pub c_live_below : ℕ → CState Msg Out St Code → List ℕ → List ℕ
+  c_live_below s c [] = []
+  c_live_below s c (x ∷ xs) =
+      cond (c_below sh s x && c_is_live (get_or c.workers x c_dead).life)
+        (x ∷ c_live_below s c xs)
+        (c_live_below s c xs)
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) where
+  unfoldable pub c_notify_all : List ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_notify_all [] a = a
+  c_notify_all (x ∷ xs) a =
+      c_notify_all xs (c_notify cfg sh x (get_or a.st.workers x c_dead).gen shutdown a)
+
+  unfoldable pub c_say_sup_exited : ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_say_sup_exited s b = record { st = c_lower sh s b.st; log = b.log ++ [ c_sup_exited s ] }
+
+  -- the first half of escalate, for the workers `k`: end them, notify, end
+  -- the supervisors
+  unfoldable pub c_kill_with : ℕ → List ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_kill_with s k a =
+      c_unless_stopped sh (c_say_sup_exited s) (c_notify_all k (c_end_list k shutdown a))
+
+  -- the live workers of the subtree, the last place first
+  unfoldable pub c_kill_subtree : ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_kill_subtree s a = c_kill_with s (c_live_below sh s a.st (countdown (length a.st.workers))) a
+
+  unfoldable pub c_say_decided : ℕ → CNode → Decision → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_say_decided s c d a = record { st = a.st; log = a.log ++ [ c_decided s c d ] }
+
+  -- escalate(s), with the places of the supervisors above `s`
+  unfoldable pub c_climb : ℕ → List ℕ → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_climb s [] a = c_unless_stopped sh (c_halt root_restart_limit) (c_kill_subtree s a)
+  c_climb s (p ∷ ps) a =
+      let b = c_kill_subtree s a in
+      cond (is_stopped b.st.phase) b
+        (let d = c_decision sh p (c_a_sup s) restart_limit b.st in
+         let c = c_say_decided p (c_a_sup s) d b in
+         choose d c (c_do_restart sh p (c_a_sup s) c) (c_climb p ps c))
+
+  unfoldable pub c_decide : ℕ → CNode → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_decide s c r a =
+      let d = c_decision sh s c r a.st in
+      let b = c_say_decided s c d a in
+      choose d b (c_do_restart sh s c b) (c_climb s (get_or sh.ancestors s []) b)
+
+  -- 4.7 terminate: end the generation, notify the watchers, and let the
+  -- parent decide
+  unfoldable pub c_terminate : ℕ → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_terminate w r a =
+      c_unless_stopped sh (c_decide (get_or sh.parents w zero) (c_a_worker w) r)
+        (c_notify cfg sh w (get_or a.st.workers w c_dead).gen r (c_end_generation w r a))

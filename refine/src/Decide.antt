@@ -1,0 +1,344 @@
+-- decide, escalate and terminate (docs/semantics.md, sections 4.6 and 4.7):
+-- the kernel over native numbers does what the model does, and observes the
+-- same.
+--
+-- The model ends the subtree in the reverse of the order of declaration;
+-- the kernel counts the places down (`Frame.order`). Escalation climbs the
+-- ancestors of a supervisor, which the kernel reads from `Shape`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+use std.Nat as M
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use a_sup, a_worker, decided, sup_exited
+from uar.Uar.Step use
+    Acc, LifeOf, NodeOf, below, climb, covers, decide, decision, do_restart, end_each, end_generation, halt,
+    kill_subtree, live_below, lower, notify, notify_all, on_state, say, terminate, unless_stopped
+from uar.Uar.Types use
+    Decision, Phase, Reason, SState, Spec, State, choose, escalate, is_live, is_stopped, live,
+    no_gen, restart, restart_limit, root_restart_limit, shutdown, stop
+from uar_refine.Decision use decision-same, restart-sim
+from uar_refine.Escalate use
+    c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower, c_lower_from,
+    c_notify_all, c_say_decided, c_say_sup_exited, c_terminate
+from uar_refine.Halt use each-sim, ended-sim, halt-sim
+from uar_refine.Kernel use
+    CLife, CNode, CObs, CSup, c_a_sup, c_a_worker, c_dead, c_end_generation, c_end_list,
+    c_halt, c_is_live, c_live, c_none, c_sdead, countdown
+from uar_refine.Notify use notify-sim
+from uar_refine.Policy use c_decision, c_do_restart
+from uar_refine.Restart use c_below, c_covers, c_unless_stopped
+from uar_refine.Sim use
+    ASim, Frame, KA, KS, LSim, SSim, Sim, cond-sim, logs-snoc, node_down, obs_down, places, times_up
+from uar_refine.Started use below-same, covers-same
+from uar_refine.Watch use Shape, c_notify
+
+-- ── The kernel alone ────────────────────────────────────────────────────────
+
+pub choose-sim {ℓ κ} : {A : Type ℓ} {B : Type κ} (R : A → B → Type 0) (d : Decision)
+    {x y z : A} {x' y' z' : B}
+    → R x x' → R y y' → R z z'
+    → R (choose d x y z) (choose d x' y' z')
+unfolding choose
+choose-sim R stop p q t = p
+choose-sim R restart p q t = q
+choose-sim R escalate p q t = t
+
+pub lower-at : (sh : Shape) (s : ℕ) (l : List CSup) (i j : ℕ)
+    → j < length l
+    → get_or (c_lower_from sh s i l) j c_sdead
+      ≡ cond (c_covers sh s (i + j)) (record { up = false; history = [] }) (get_or l j c_sdead)
+unfolding c_lower_from
+lower-at sh s [] i j lt = absurd grind
+lower-at sh s (u ∷ l) i zero lt =
+    let e : i ≡ i + zero = omega in
+    ap (λ (k : ℕ). cond (c_covers sh s k) (record { up = false; history = [] }) u) e
+lower-at sh s (u ∷ l) i (suc j) lt =
+    let lt' : j < length l = omega in
+    let e : suc i + j ≡ i + suc j = omega in
+    lower-at sh s l (suc i) j lt'
+    ∙ ap (λ (k : ℕ). cond (c_covers sh s k) (record { up = false; history = [] }) (get_or l j c_sdead)) e
+
+pub length-lower : (sh : Shape) (s i : ℕ) (l : List CSup) → length (c_lower_from sh s i l) ≡ length l
+unfolding c_lower_from
+length-lower sh s i [] = refl
+length-lower sh s i (u ∷ l) = ap suc (length-lower sh s (suc i) l)
+
+-- ── With the model ──────────────────────────────────────────────────────────
+
+mod _ (S : Spec) (F : Frame S) where
+  live-same : (w : S.Worker) (cl : CLife S.Msg S.St S.Code) (al : LifeOf S)
+      → LSim S F w cl al
+      → is_live al ≡ c_is_live cl
+  unfolding LSim is_live c_is_live
+  live-same w c_none no_gen ls = refl
+  live-same w c_none (live stg' mb' sl') ls = absurd ls
+  live-same w (c_live stg mb sl) no_gen ls = absurd ls
+  live-same w (c_live stg mb sl) (live stg' mb' sl') ls = refl
+
+  pub live-below-sim : (s : S.Sup) (c : KS S) (σ : State S) (h : Sim S F c σ) (l : List S.Worker)
+      → places F.ix (live_below S s σ l) ≡ c_live_below F.shape (F.sx s) c (places F.ix l)
+  unfolding live_below c_live_below places
+  live-below-sim s c σ h [] = refl
+  live-below-sim s c σ h (x ∷ xs) =
+      cond-sim (λ (p : List ℕ). λ (q : List S.Worker). places F.ix q ≡ p)
+        (c_below F.shape (F.sx s) (F.ix x) && c_is_live (get_or c.workers (F.ix x) c_dead).life)
+        (below S s x && is_live (σ.worker x).life)
+        (ap₂ (λ (p : Bool). λ (q : Bool). p && q) (below-same S F s x)
+          (live-same x (get_or c.workers (F.ix x) c_dead).life (σ.worker x).life (h.worker x).1))
+        (ap (λ (t : List ℕ). F.ix x ∷ t) (live-below-sim s c σ h xs))
+        (live-below-sim s c σ h xs)
+
+  pub lower-sim : (s : S.Sup) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → Sim S F (c_lower F.shape (F.sx s) c) (lower S s σ)
+  unfolding c_lower lower times_up
+  lower-sim s c σ h = record {
+    phase = h.phase;
+    now = h.now;
+    seq = h.seq;
+    worker = h.worker;
+    inside = h.inside;
+    size = h.size;
+    sup = λ t.
+        subst
+          (λ (u : CSup). SSim u (cond (covers S s t) (record { up = false; history = [] }) (σ.sup t)))
+          (sym (lower-at F.shape (F.sx s) c.sups zero (F.sx t) (h.sup_inside t)
+            ∙ ap (λ (k : ℕ).
+                cond (c_covers F.shape (F.sx s) k) (record { up = false; history = [] })
+                  (get_or c.sups (F.sx t) c_sdead))
+              (let e : zero + F.sx t ≡ F.sx t = omega in e)))
+          (cond-sim (λ (p : CSup). λ (q : SState). SSim p q)
+            (c_covers F.shape (F.sx s) (F.sx t)) (covers S s t)
+            (covers-same S F s t)
+            (refl, refl)
+            (h.sup t));
+    sup_inside = λ t.
+        subst (λ (n : ℕ). F.sx t < n) (sym (length-lower F.shape (F.sx s) zero c.sups))
+          (h.sup_inside t);
+    queue = h.queue;
+    running = h.running;
+    outbox = h.outbox
+  }
+
+  pub all-sim : (l : List S.Worker) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_notify_all F.cfg F.shape (places F.ix l) ca) (notify_all S l a)
+  unfolding c_notify_all notify_all places
+  all-sim [] ca a h = h
+  all-sim (x ∷ xs) ca a h =
+      all-sim xs
+        (c_notify F.cfg F.shape (F.ix x) (get_or ca.st.workers (F.ix x) c_dead).gen shutdown ca)
+        (notify S x (a.st.worker x).gen shutdown a)
+        (subst
+          (λ (k : M.ℕ).
+            ASim S F
+              (c_notify F.cfg F.shape (F.ix x) (get_or ca.st.workers (F.ix x) c_dead).gen shutdown ca)
+              (notify S x k shutdown a))
+          (sym (h.0.worker x).0)
+          (notify-sim S F x (get_or ca.st.workers (F.ix x) c_dead).gen shutdown ca a h))
+
+  kill-with-sim : (s : S.Sup) (l : List S.Worker) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_kill_with F.cfg F.shape (F.sx s) (places F.ix l) ca)
+          (unless_stopped S (λ (b : Acc S). say S (sup_exited s) (on_state S (lower S s) b))
+            (notify_all S l (end_each S l shutdown a)))
+  unfolding c_kill_with c_unless_stopped unless_stopped c_say_sup_exited say on_state obs_down
+  kill-with-sim s l ca a h =
+      let hn : ASim S F (c_notify_all F.cfg F.shape (places F.ix l) (c_end_list (places F.ix l) shutdown ca))
+                 (notify_all S l (end_each S l shutdown a)) =
+          all-sim l (c_end_list (places F.ix l) shutdown ca) (end_each S l shutdown a)
+            (each-sim S F l shutdown ca a h) in
+      cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+        (is_stopped (c_notify_all F.cfg F.shape (places F.ix l) (c_end_list (places F.ix l) shutdown ca)).st.phase)
+        (is_stopped (notify_all S l (end_each S l shutdown a)).st.phase)
+        (ap (λ (ph : Phase). is_stopped ph) hn.0.phase)
+        hn
+        (lower-sim s
+            (c_notify_all F.cfg F.shape (places F.ix l) (c_end_list (places F.ix l) shutdown ca)).st
+            (notify_all S l (end_each S l shutdown a)).st hn.0,
+          ap (λ (t : List (CObs S.Code)). t ++ [ obs_down S F (sup_exited s) ]) hn.1
+          ∙ sym (logs-snoc S F (notify_all S l (end_each S l shutdown a)).log (sup_exited s)))
+
+  -- the first half of escalate: the kernel and the model stay together
+  pub kill-sim : (s : S.Sup) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_kill_subtree F.cfg F.shape (F.sx s) ca) (kill_subtree S s a)
+  unfolding c_kill_subtree kill_subtree
+  kill-sim s ca a h =
+      subst
+        (λ (l : List ℕ).
+          ASim S F (c_kill_with F.cfg F.shape (F.sx s) l ca)
+            (unless_stopped S (λ (b : Acc S). say S (sup_exited s) (on_state S (lower S s) b))
+              (notify_all S (live_below S s a.st (reverse S.workers))
+                (end_each S (live_below S s a.st (reverse S.workers)) shutdown a))))
+        (live-below-sim s ca.st a.st h.0 (reverse S.workers)
+          ∙ ap (λ (q : List ℕ). c_live_below F.shape (F.sx s) ca.st q)
+              (F.order ∙ ap (λ (n : ℕ). countdown n) (sym h.0.size)))
+        (kill-with-sim s (live_below S s a.st (reverse S.workers)) ca a h)
+
+  said-sim : (p : S.Sup) (n : NodeOf S) (d : Decision) (cb : KA S) (b : Acc S)
+      → ASim S F cb b
+      → ASim S F (c_say_decided F.cfg F.shape (F.sx p) (node_down S F n) d cb) (say S (decided p n d) b)
+  unfolding c_say_decided say obs_down
+  said-sim p n d cb b h =
+      (h.0,
+        ap (λ (t : List (CObs S.Code)). t ++ [ obs_down S F (decided p n d) ]) h.1
+        ∙ sym (logs-snoc S F b.log (decided p n d)))
+
+  -- after a decision `d` of `p` for its child `n`: stop, restart, or climb `ps`
+  up-sim : (p : S.Sup) (n : NodeOf S) (ps : List S.Sup)
+      → ((ck : KA S) (cm : Acc S) → ASim S F ck cm
+          → ASim S F (c_climb F.cfg F.shape (F.sx p) (places F.sx ps) ck) (climb S p ps cm))
+      → (d : Decision) (cb : KA S) (b : Acc S)
+      → ASim S F cb b
+      → ASim S F
+          (choose d (c_say_decided F.cfg F.shape (F.sx p) (node_down S F n) d cb)
+            (c_do_restart F.shape (F.sx p) (node_down S F n)
+              (c_say_decided F.cfg F.shape (F.sx p) (node_down S F n) d cb))
+            (c_climb F.cfg F.shape (F.sx p) (places F.sx ps)
+              (c_say_decided F.cfg F.shape (F.sx p) (node_down S F n) d cb)))
+          (choose d (say S (decided p n d) b)
+            (do_restart S p n (say S (decided p n d) b))
+            (climb S p ps (say S (decided p n d) b)))
+  up-sim p n ps up d cb b h =
+      choose-sim (λ (x : KA S). λ (y : Acc S). ASim S F x y) d
+        (said-sim p n d cb b h)
+        (restart-sim S F p n (c_say_decided F.cfg F.shape (F.sx p) (node_down S F n) d cb)
+          (say S (decided p n d) b) (said-sim p n d cb b h))
+        (up (c_say_decided F.cfg F.shape (F.sx p) (node_down S F n) d cb)
+          (say S (decided p n d) b) (said-sim p n d cb b h))
+
+  -- 4.6 escalate: the kernel and the model stay together, and observe the same.
+  pub climb-sim : (ps : List S.Sup) (s : S.Sup) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_climb F.cfg F.shape (F.sx s) (places F.sx ps) ca) (climb S s ps a)
+  unfolding c_climb climb places c_unless_stopped unless_stopped node_down
+  climb-sim [] s ca a h =
+      cond-sim (λ (x : KA S). λ (y : Acc S). ASim S F x y)
+        (is_stopped (c_kill_subtree F.cfg F.shape (F.sx s) ca).st.phase)
+        (is_stopped (kill_subtree S s a).st.phase)
+        (ap (λ (ph : Phase). is_stopped ph) (kill-sim s ca a h).0.phase)
+        (kill-sim s ca a h)
+        (halt-sim S F root_restart_limit (c_kill_subtree F.cfg F.shape (F.sx s) ca) (kill_subtree S s a)
+          (kill-sim s ca a h))
+  climb-sim (p ∷ ps) s ca a h =
+      cond-sim (λ (x : KA S). λ (y : Acc S). ASim S F x y)
+        (is_stopped (c_kill_subtree F.cfg F.shape (F.sx s) ca).st.phase)
+        (is_stopped (kill_subtree S s a).st.phase)
+        (ap (λ (ph : Phase). is_stopped ph) (kill-sim s ca a h).0.phase)
+        (kill-sim s ca a h)
+        (subst
+          (λ (d : Decision).
+            ASim S F
+              (choose
+                (c_decision F.shape (F.sx p) (c_a_sup (F.sx s)) restart_limit
+                  (c_kill_subtree F.cfg F.shape (F.sx s) ca).st)
+                (c_say_decided F.cfg F.shape (F.sx p) (c_a_sup (F.sx s))
+                  (c_decision F.shape (F.sx p) (c_a_sup (F.sx s)) restart_limit
+                    (c_kill_subtree F.cfg F.shape (F.sx s) ca).st)
+                  (c_kill_subtree F.cfg F.shape (F.sx s) ca))
+                (c_do_restart F.shape (F.sx p) (c_a_sup (F.sx s))
+                  (c_say_decided F.cfg F.shape (F.sx p) (c_a_sup (F.sx s))
+                    (c_decision F.shape (F.sx p) (c_a_sup (F.sx s)) restart_limit
+                      (c_kill_subtree F.cfg F.shape (F.sx s) ca).st)
+                    (c_kill_subtree F.cfg F.shape (F.sx s) ca)))
+                (c_climb F.cfg F.shape (F.sx p) (places F.sx ps)
+                  (c_say_decided F.cfg F.shape (F.sx p) (c_a_sup (F.sx s))
+                    (c_decision F.shape (F.sx p) (c_a_sup (F.sx s)) restart_limit
+                      (c_kill_subtree F.cfg F.shape (F.sx s) ca).st)
+                    (c_kill_subtree F.cfg F.shape (F.sx s) ca))))
+              (choose d (say S (decided p (a_sup s) d) (kill_subtree S s a))
+                (do_restart S p (a_sup s) (say S (decided p (a_sup s) d) (kill_subtree S s a)))
+                (climb S p ps (say S (decided p (a_sup s) d) (kill_subtree S s a)))))
+          (sym (decision-same S F p (a_sup s) restart_limit (c_kill_subtree F.cfg F.shape (F.sx s) ca).st
+            (kill_subtree S s a).st (kill-sim s ca a h).0))
+          (up-sim p (a_sup s) ps (λ ck cm hc. climb-sim ps p ck cm hc)
+            (c_decision F.shape (F.sx p) (c_a_sup (F.sx s)) restart_limit
+              (c_kill_subtree F.cfg F.shape (F.sx s) ca).st)
+            (c_kill_subtree F.cfg F.shape (F.sx s) ca) (kill_subtree S s a) (kill-sim s ca a h)))
+
+  -- 4.6 decide: the kernel and the model stay together, and observe the same.
+  pub decide-sim : (s : S.Sup) (n : NodeOf S) (r : Reason S.Code) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_decide F.cfg F.shape (F.sx s) (node_down S F n) r ca) (decide S s n r a)
+  unfolding c_decide decide
+  decide-sim s n r ca a h =
+      subst
+        (λ (d : Decision).
+          ASim S F
+            (choose (c_decision F.shape (F.sx s) (node_down S F n) r ca.st)
+              (c_say_decided F.cfg F.shape (F.sx s) (node_down S F n)
+                (c_decision F.shape (F.sx s) (node_down S F n) r ca.st) ca)
+              (c_do_restart F.shape (F.sx s) (node_down S F n)
+                (c_say_decided F.cfg F.shape (F.sx s) (node_down S F n)
+                  (c_decision F.shape (F.sx s) (node_down S F n) r ca.st) ca))
+              (c_climb F.cfg F.shape (F.sx s) (get_or F.shape.ancestors (F.sx s) [])
+                (c_say_decided F.cfg F.shape (F.sx s) (node_down S F n)
+                  (c_decision F.shape (F.sx s) (node_down S F n) r ca.st) ca)))
+            (choose d (say S (decided s n d) a)
+              (do_restart S s n (say S (decided s n d) a))
+              (climb S s (S.ancestors s) (say S (decided s n d) a))))
+        (sym (decision-same S F s n r ca.st a.st h.0))
+        (subst
+          (λ (l : List ℕ).
+            ASim S F
+              (choose (c_decision F.shape (F.sx s) (node_down S F n) r ca.st)
+                (c_say_decided F.cfg F.shape (F.sx s) (node_down S F n)
+                  (c_decision F.shape (F.sx s) (node_down S F n) r ca.st) ca)
+                (c_do_restart F.shape (F.sx s) (node_down S F n)
+                  (c_say_decided F.cfg F.shape (F.sx s) (node_down S F n)
+                    (c_decision F.shape (F.sx s) (node_down S F n) r ca.st) ca))
+                (c_climb F.cfg F.shape (F.sx s) l
+                  (c_say_decided F.cfg F.shape (F.sx s) (node_down S F n)
+                    (c_decision F.shape (F.sx s) (node_down S F n) r ca.st) ca)))
+              (choose (c_decision F.shape (F.sx s) (node_down S F n) r ca.st)
+                (say S (decided s n (c_decision F.shape (F.sx s) (node_down S F n) r ca.st)) a)
+                (do_restart S s n
+                  (say S (decided s n (c_decision F.shape (F.sx s) (node_down S F n) r ca.st)) a))
+                (climb S s (S.ancestors s)
+                  (say S (decided s n (c_decision F.shape (F.sx s) (node_down S F n) r ca.st)) a))))
+          (F.same_ancestors s)
+          (up-sim s n (S.ancestors s) (λ ck cm hc. climb-sim (S.ancestors s) s ck cm hc)
+            (c_decision F.shape (F.sx s) (node_down S F n) r ca.st) ca a h))
+
+  -- 4.7 terminate: the kernel and the model stay together, and observe the same.
+  pub terminate-sim : (w : S.Worker) (r : Reason S.Code) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_terminate F.cfg F.shape (F.ix w) r ca) (terminate S w r a)
+  unfolding c_terminate terminate c_unless_stopped unless_stopped node_down
+  terminate-sim w r ca a h =
+      let hn : ASim S F
+                 (c_notify F.cfg F.shape (F.ix w) (get_or ca.st.workers (F.ix w) c_dead).gen r
+                   (c_end_generation (F.ix w) r ca))
+                 (notify S w (a.st.worker w).gen r (end_generation S w r a)) =
+          subst
+            (λ (k : M.ℕ).
+              ASim S F
+                (c_notify F.cfg F.shape (F.ix w) (get_or ca.st.workers (F.ix w) c_dead).gen r
+                  (c_end_generation (F.ix w) r ca))
+                (notify S w k r (end_generation S w r a)))
+            (sym (h.0.worker w).0)
+            (notify-sim S F w (get_or ca.st.workers (F.ix w) c_dead).gen r
+              (c_end_generation (F.ix w) r ca) (end_generation S w r a) (ended-sim S F w r ca a h)) in
+      cond-sim (λ (x : KA S). λ (y : Acc S). ASim S F x y)
+        (is_stopped
+          (c_notify F.cfg F.shape (F.ix w) (get_or ca.st.workers (F.ix w) c_dead).gen r
+            (c_end_generation (F.ix w) r ca)).st.phase)
+        (is_stopped (notify S w (a.st.worker w).gen r (end_generation S w r a)).st.phase)
+        (ap (λ (ph : Phase). is_stopped ph) hn.0.phase)
+        hn
+        (subst
+          (λ (q : ℕ).
+            ASim S F
+              (c_decide F.cfg F.shape q (c_a_worker (F.ix w)) r
+                (c_notify F.cfg F.shape (F.ix w) (get_or ca.st.workers (F.ix w) c_dead).gen r
+                  (c_end_generation (F.ix w) r ca)))
+              (decide S (S.parent w) (a_worker w) r
+                (notify S w (a.st.worker w).gen r (end_generation S w r a))))
+          (F.same_parent w)
+          (decide-sim (S.parent w) (a_worker w) r
+            (c_notify F.cfg F.shape (F.ix w) (get_or ca.st.workers (F.ix w) c_dead).gen r
+              (c_end_generation (F.ix w) r ca))
+            (notify S w (a.st.worker w).gen r (end_generation S w r a)) hn))
