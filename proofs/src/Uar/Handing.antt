@@ -690,8 +690,8 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) (s : ℕ) where
         moved (σ.worker w) (gap hi lo σ) (gap hi lo σ) lg (lg ++ [ runtime_stopped r ])
           (grow (σ.worker w).life (gap hi lo σ) lg (runtime_stopped r))
           h.1 );
-    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne h.
-      ( (link-moves S front).slot_set v x g' r stg mb sl k σ lg ns px pl pn ne h.0,
+    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne ex h.
+      ( (link-moves S front).slot_set v x g' r stg mb sl k σ lg ns px pl pn ne ex h.0,
         point v
           (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending σ.seq g' r) })
           σ.worker (gap hi lo σ) (gap hi lo σ) lg lg
@@ -711,8 +711,8 @@ mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) (s : ℕ) where
               d)
           (λ np d. d)
           h.1 );
-    slot_kept = λ v x g' r stg mb sl k t g'' r' σ lg ns px pl pn h.
-      ( (link-moves S front).slot_kept v x g' r stg mb sl k t g'' r' σ lg ns px pl pn h.0,
+    slot_kept = λ v x g' r stg mb sl k t g'' r' σ lg ns px pl pn ex h.
+      ( (link-moves S front).slot_kept v x g' r stg mb sl k t g'' r' σ lg ns px pl pn ex h.0,
         point v
           (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending t g' r) })
           σ.worker (gap hi lo σ) (gap hi lo σ) lg lg

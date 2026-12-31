@@ -841,7 +841,7 @@ mod _ (S : Spec) where
       same σ _ (lg ++ [ runtime_stopped r ]) refl refl
         ((numbered-moves S pick).halted r σ lg dead h.numbered)
         (said σ lg (runtime_stopped r) (λ u s k. k) h);
-    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h.
       relive v stg mb sl (live stg mb (upd S.dec_worker sl x (pending σ.seq g r))) σ _ lg pl
         (ap
           (λ (l : LifeOf S).
@@ -849,11 +849,11 @@ mod _ (S : Spec) where
               (record (σ.worker v) { life = with_slot S l x (pending σ.seq g r) }))
           pl)
         (ltb-step σ.seq (suc σ.seq) (ltb-self σ.seq))
-        ((numbered-moves S pick).slot_set v x g r stg mb sl k σ lg ns px pl pn ne h.numbered)
+        ((numbered-moves S pick).slot_set v x g r stg mb sl k σ lg ns px pl pn ne ex h.numbered)
         (watch-set v stg stg mb mb sl x (pending σ.seq g r) k px)
         (λ s. set-has S σ.seq stg stg mb sl x (pending σ.seq g r) s (λ t p. p))
         h;
-    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h.
       relive v stg mb sl (live stg mb (upd S.dec_worker sl x (pending s g r))) σ _ lg pl
         (ap
           (λ (l : LifeOf S).
@@ -862,7 +862,7 @@ mod _ (S : Spec) where
           pl)
         (ltb-self σ.seq)
         ((numbered-moves S pick).slot_kept v x g r stg mb sl k s g' r' σ lg ns px pl pn
-          h.numbered)
+          ex h.numbered)
         (watch-set v stg stg mb mb sl x (pending s g r) k px)
         (λ t.
           shrink-has S stg stg mb mb sl (upd S.dec_worker sl x (pending s g r)) σ.seq t
@@ -1110,10 +1110,10 @@ mod _ (S : Spec) where
     halted = λ r σ lg dead h.
       past-same σ _ (lg ++ [ runtime_stopped r ]) refl
         (past-said σ lg (runtime_stopped r) (λ u g k. k) (λ u g k. k) h);
-    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h.
       past-relive v stg mb sl (with_slot S (σ.worker v).life x (pending σ.seq g r)) σ _ lg pl
         refl h;
-    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h.
       past-relive v stg mb sl (with_slot S (σ.worker v).life x (pending s g r)) σ _ lg pl refl
         h;
     started = λ x σ lg ns ne dd h.

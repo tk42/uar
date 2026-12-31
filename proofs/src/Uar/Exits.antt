@@ -286,12 +286,12 @@ mod _ (S : Spec) where
     halted = λ r σ lg dead h.
       same σ _ (lg ++ [ runtime_stopped r ]) refl
         (said σ lg (runtime_stopped r) (λ y h' q' k. k) (λ y g' r' d. d) h);
-    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h.
       relive v stg mb sl (with_slot S (σ.worker v).life x (pending σ.seq g r)) σ _ lg pl refl
         (subst (λ (c : LifeOf S). is_live (with_slot S c x (pending σ.seq g r)) ≡ true) (sym pl)
           refl)
         h;
-    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h.
       relive v stg mb sl (with_slot S (σ.worker v).life x (pending s g r)) σ _ lg pl refl
         (subst (λ (c : LifeOf S). is_live (with_slot S c x (pending s g r)) ≡ true) (sym pl)
           refl)

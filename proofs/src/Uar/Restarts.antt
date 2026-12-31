@@ -173,13 +173,13 @@ mod _ (S : Spec) where
       recent = (recent-moves S pick).halted r σ lg dead h.recent;
       fair = said lg (runtime_stopped r) (λ x d. d) h.fair
     };
-    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h. record {
-      recent = (recent-moves S pick).slot_set v x g r stg mb sl k σ lg ns px pl pn ne h.recent;
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h. record {
+      recent = (recent-moves S pick).slot_set v x g r stg mb sl k σ lg ns px pl pn ne ex h.recent;
       fair = h.fair
     };
-    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h. record {
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h. record {
       recent =
-        (recent-moves S pick).slot_kept v x g r stg mb sl k s g' r' σ lg ns px pl pn h.recent;
+        (recent-moves S pick).slot_kept v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h.recent;
       fair = h.fair
     };
     started = λ x σ lg ns ne dd h. record {

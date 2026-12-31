@@ -130,6 +130,8 @@ jobs:
             uar.Uar.Restarts.decided-not-shutdown \
             uar.Uar.Restarts.start_worker-fresh \
             uar.Uar.Renewed.exited-renewed \
+            uar.Uar.Pending.set-by-exit \
+            uar.Uar.Pending.emptied-by \
             uar.Uar.Example.scenario-answers-is \
             uar.Uar.Nested.nested-log-is
           do

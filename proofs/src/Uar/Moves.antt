@@ -13,11 +13,14 @@
 -- needs its own proof (as I-5 to I-9 have).
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], append-nil, append_assoc, length, reverse, tail, ◌++◌, ◌∷◌
+from std.Logic use dite, inl, inr, ⊎_elim, ◌⊎◌
 from std.Nat use suc, ℕ, ◌+◌, ◌-◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Cases use choose_cases, clash, cond_cases, cond_holds, ite_holds, pos-suc
-from uar.Uar.Down use Idle, Once, once-head, once-tail, start_worker-others, workers-once
+from uar.Uar.Down use
+    Idle, Once, end_if_live-other, live_below-live, once-head, once-tail, start_worker-others,
+    workers-once
 from uar.Uar.Io use
     HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided,
     dest_rid, dest_worker, drain_in, exited, fail, init_err, init_ok, inject_in, next, of_down,
@@ -25,7 +28,7 @@ from uar.Uar.Io use
     step_began, step_ended, stop_self, sup_exited, sup_restarted, tick_begin_in, tick_end_in,
     to_addr
 from uar.Uar.Queue use count, enqueue, remove
-from uar.Uar.Running use end_generation-dead, halt-dead
+from uar.Uar.Running use end_each-dead, end_generation-dead, halt-dead
 from uar.Uar.Step use
     Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Ob, Out, Pick, Result, ResultOf, Send,
     Slots, WS, adv_result, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot,
@@ -38,13 +41,13 @@ from uar.Uar.Step use
     shut_result, start_below, start_node, start_subtree, start_worker, step, take_msg, take_slot,
     terminate, tick_begin, tick_end, tick_end_at, tick_end_of, unless_stopped, wake_stage
 from uar.Uar.Subtree use kill_subtree-dead, notify-mild, told, told-dead
-from uar.Uar.Tree use WellFormed, has, has-here, has-there
+from uar.Uar.Tree use WellFormed, has, has-cases, has-here, has-nil, has-there
 from uar.Uar.Types use
     Phase, Reason, Slot, Spec, Stage, State, StopReason, active, counter_exhausted, created, empty,
     eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped, live, ltb,
     no_gen, normal, pending, pos, ready, recent, resource_exceeded, restart, restart_limit,
     root_restart_limit, running, shutdown, stopped, stopping
-from uar.Uar.Update use upd, upd-same
+from uar.Uar.Update use upd, upd-same, upd_cases
 
 -- The reason is Shutdown.
 unfoldable pub is_shutdown : {Code : Type 0} → Reason Code → Bool
@@ -53,6 +56,44 @@ is_shutdown (failed c) = false
 is_shutdown shutdown = true
 is_shutdown restart_limit = false
 is_shutdown resource_exceeded = false
+
+-- `o` is among the observations.
+unfoldable pub Among : {A : Type 0} → A → List A → Type 0
+Among o [] = ⊥
+Among o (p ∷ l) = (p ≡ o) ⊎ Among o l
+
+mod _ {A : Type 0} (o : A) where
+  pub among-more : (l : List A) (p : A) → Among o l → Among o (l ++ [ p ])
+  unfolding Among
+  among-more [] p h = absurd h
+  among-more (q ∷ l) p h = ⊎_elim (λ e. inl e) (λ k. inr (among-more l p k)) h
+
+  pub among-last : (l : List A) → Among o (l ++ [ o ])
+  unfolding Among
+  among-last [] = inl refl
+  among-last (q ∷ l) = inr (among-last l)
+
+  pub among-after : (pre l : List A) → Among o l → Among o (pre ++ l)
+  unfolding Among
+  among-after [] l h = h
+  among-after (q ∷ pre) l h = inr (among-after pre l h)
+
+  -- With one more observation: it was among them before, or it is the new one.
+  pub among-snoc : (l : List A) (p : A) → Among o (l ++ [ p ]) → Among o l ⊎ (p ≡ o)
+  unfolding Among
+  among-snoc [] p h = ⊎_elim (λ e. inr e) (λ c. absurd c) h
+  among-snoc (q ∷ l) p h =
+      ⊎_elim (λ e. inl (inl e))
+        (λ c. ⊎_elim (λ k. inl (inr k)) (λ e. inr e) (among-snoc l p c))
+        h
+
+  -- the same, after the observations `pre`
+  pub among-push : (pre l : List A) (p : A) → Among o (pre ++ l) → Among o (pre ++ (l ++ [ p ]))
+  among-push pre l p h =
+      subst (λ (k : List A). Among o k) (append_assoc pre l [ p ]) (among-more (pre ++ l) p h)
+
+  pub among-end : (pre l : List A) → Among o (pre ++ (l ++ [ o ]))
+  among-end pre l = subst (λ (k : List A). Among o k) (append_assoc pre l [ o ]) (among-last (pre ++ l))
 
 mod _ (S : Spec) where
   -- What decide is asked about, with the reason `r`. A worker: its
@@ -109,7 +150,8 @@ pub record MovesAt (S : Spec) (pick : Pick S) (B : State S → Type 0) (P : Stat
             })
           (lg ++ [ runtime_stopped r ])
   -- notify: an empty slot for a watched worker becomes pending, and takes
-  -- the next sequence number
+  -- the next sequence number. The generation `g` of `x` has exited with the
+  -- reason `r`, and this is among the observations.
   pub slot_set :
       (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (mb : Mailbox S)
       (sl : Slots S) (k : ℕ) (σ : State S) (lg : List (Ob S))
@@ -118,6 +160,7 @@ pub record MovesAt (S : Spec) (pick : Pick S) (B : State S → Type 0) (P : Stat
       → (σ.worker v).life ≡ live stg mb sl
       → sl x ≡ empty
       → eqb σ.seq S.seq_max ≡ false
+      → Among (exited x g r) lg
       → P σ lg
       → P (record (put_slot S v x (pending σ.seq g r) σ) {
               seq = suc σ.seq;
@@ -132,6 +175,7 @@ pub record MovesAt (S : Spec) (pick : Pick S) (B : State S → Type 0) (P : Stat
       → count S.dec_worker x (S.watches v) ≡ suc k
       → (σ.worker v).life ≡ live stg mb sl
       → sl x ≡ pending s g' r'
+      → Among (exited x g r) lg
       → P σ lg
       → P (put_slot S v x (pending s g r) σ) lg
   -- startWorker: the worker has no generation
@@ -284,6 +328,181 @@ mod _ (S : Spec) where
   Past [] = Unit {0}
   Past (inp ∷ ins) = (begin_input inp ≡ false) × Past ins
 
+-- What is among the observations stays among them: endGeneration, halt and
+-- notify only add to them.
+mod _ (S : Spec) (o : Ob S) (pre : List (Ob S)) where
+  end_generation-keeps : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (end_generation S w r a).log)
+  unfolding end_generation say on_state
+  end_generation-keeps w r a h = among-push o pre a.log (exited w (a.st.worker w).gen r) h
+
+  end_if_live-keeps : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (end_if_live S w r a).log)
+  unfolding end_if_live
+  end_if_live-keeps w r a h =
+      cond_holds (λ (y : Acc S). Among o (pre ++ y.log)) (is_live (a.st.worker w).life)
+        (end_generation-keeps w r a h) h
+
+  end_each-keeps : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (end_each S xs r a).log)
+  unfolding end_each
+  end_each-keeps [] r a h = h
+  end_each-keeps (x ∷ xs) r a h =
+      end_each-keeps xs r (end_if_live S x r a) (end_if_live-keeps x r a h)
+
+  halt-keeps : (r : StopReason) (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (halt S r a).log)
+  unfolding halt say on_state
+  halt-keeps r a h =
+      among-push o pre (end_each S (reverse S.workers) shutdown a).log (runtime_stopped r)
+        (end_each-keeps (reverse S.workers) shutdown a h)
+
+  notify_slot-keeps :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (n : Slot S.Code)
+      (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (notify_slot S v x g r stg n a).log)
+  unfolding notify_slot on_state
+  notify_slot-keeps v x g r stg empty a h =
+      cond_holds (λ (y : Acc S). Among o (pre ++ y.log)) (eqb a.st.seq S.seq_max)
+        (halt-keeps counter_exhausted a h) h
+  notify_slot-keeps v x g r stg (pending s g' r') a h = h
+
+  notify_life-keeps :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (notify_life S v x g r l a).log)
+  unfolding notify_life
+  notify_life-keeps v x g r no_gen a h = h
+  notify_life-keeps v x g r (live stg mb sl) a h = notify_slot-keeps v x g r stg (sl x) a h
+
+  notify_one-keeps : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (notify_one S v x g r a).log)
+  unfolding notify_one
+  notify_one-keeps v x g r a h =
+      cond_holds (λ (y : Acc S). Among o (pre ++ y.log)) (is_stopped a.st.phase) h
+        (cond_holds (λ (y : Acc S). Among o (pre ++ y.log))
+          (pos (count S.dec_worker x (S.watches v)))
+          (notify_life-keeps v x g r (a.st.worker v).life a h) h)
+
+  notify_each-keeps :
+      (vs : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (notify_each S vs x g r a).log)
+  unfolding notify_each
+  notify_each-keeps [] x g r a h = h
+  notify_each-keeps (v ∷ vs) x g r a h =
+      notify_each-keeps vs x g r (notify_one S v x g r a) (notify_one-keeps v x g r a h)
+
+  notify-keeps : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Among o (pre ++ a.log)
+      → Among o (pre ++ (notify S x g r a).log)
+  unfolding notify
+  notify-keeps x g r a h = notify_each-keeps S.workers x g r a h
+
+-- What endGeneration says, and the generation numbers that it leaves alone.
+mod _ (S : Spec) (wf : WellFormed S) where
+  end_generation-said : (w : S.Worker) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
+      → Among (exited w (a.st.worker w).gen r) (pre ++ (end_generation S w r a).log)
+  unfolding end_generation say on_state
+  end_generation-said w r pre a = among-end (exited w (a.st.worker w).gen r) pre a.log
+
+  end_if_live-said : (w : S.Worker) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
+      → is_live (a.st.worker w).life ≡ true
+      → Among (exited w (a.st.worker w).gen r) (pre ++ (end_if_live S w r a).log)
+  unfolding end_if_live
+  end_if_live-said w r pre a hl =
+      cond_cases (λ (y : Acc S). Among (exited w (a.st.worker w).gen r) (pre ++ y.log))
+        (is_live (a.st.worker w).life)
+        (λ e. end_generation-said w r pre a)
+        (λ e. clash hl e)
+
+  -- endEach tells of every live worker of the list that its generation exited.
+  end_each-said :
+      (xs : List S.Worker) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S) (y : S.Worker)
+      → has S.dec_worker y xs ≡ true
+      → is_live (a.st.worker y).life ≡ true
+      → Among (exited y (a.st.worker y).gen r) (pre ++ (end_each S xs r a).log)
+  unfolding end_each
+  end_each-said [] r pre a y h hl = has-nil S.dec_worker y h
+  end_each-said (x ∷ xs) r pre a y h hl =
+      dite (S.dec_worker y x)
+        (λ p.
+          end_each-keeps S (exited y (a.st.worker y).gen r) pre xs r (end_if_live S x r a)
+            (subst
+              (λ (k : S.Worker).
+                Among (exited k (a.st.worker k).gen r) (pre ++ (end_if_live S x r a).log))
+              (sym p)
+              (end_if_live-said x r pre a
+                (subst (λ (k : S.Worker). is_live (a.st.worker k).life ≡ true) p hl))))
+        (λ np.
+          ⊎_elim
+            (λ (p : y ≡ x). absurd (np p))
+            (λ (h' : has S.dec_worker y xs ≡ true).
+              subst
+                (λ (ws : WS S).
+                  Among (exited y ws.gen r)
+                    (pre ++ (end_each S xs r (end_if_live S x r a)).log))
+                (end_if_live-other S wf x r a y (λ e. np (sym e)))
+                (end_each-said xs r pre (end_if_live S x r a) y h'
+                  ( ap (λ (ws : WS S). is_live ws.life)
+                      (end_if_live-other S wf x r a y (λ e. np (sym e)))
+                    ∙ hl )))
+            (has-cases S.dec_worker y x xs h))
+
+  end_generation-gen : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+      → ((end_generation S w r a).st.worker v).gen ≡ (a.st.worker v).gen
+  unfolding end_generation say on_state put_worker
+  end_generation-gen w r a v =
+      upd_cases S.dec_worker (λ (ws : WS S). ws.gen ≡ (a.st.worker v).gen) a.st.worker w
+        (record (a.st.worker w) { life = no_gen; last_reason = some r }) v
+        (λ p. ap (λ (k : S.Worker). (a.st.worker k).gen) p)
+        (λ np. refl)
+
+  end_if_live-gen : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+      → ((end_if_live S w r a).st.worker v).gen ≡ (a.st.worker v).gen
+  unfolding end_if_live
+  end_if_live-gen w r a v =
+      cond_holds (λ (y : Acc S). (y.st.worker v).gen ≡ (a.st.worker v).gen)
+        (is_live (a.st.worker w).life)
+        (end_generation-gen w r a v) refl
+
+  end_each-gen : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+      → ((end_each S xs r a).st.worker v).gen ≡ (a.st.worker v).gen
+  unfolding end_each
+  end_each-gen [] r a v = refl
+  end_each-gen (x ∷ xs) r a v =
+      end_each-gen xs r (end_if_live S x r a) v ∙ end_if_live-gen x r a v
+
+  -- After the live workers of subtree(s) have been ended, each of them has
+  -- no generation, and its exit is among the observations.
+  doomed-said : (s : S.Sup) (pre : List (Ob S)) (a : Acc S) (y : S.Worker)
+      → has S.dec_worker y (live_below S s a.st (reverse S.workers)) ≡ true
+      → (is_live
+            ((end_each S (live_below S s a.st (reverse S.workers)) shutdown a).st.worker y).life
+          ≡ false)
+        × Among
+            (exited y
+              ((end_each S (live_below S s a.st (reverse S.workers)) shutdown a).st.worker y).gen
+              shutdown)
+            (pre ++ (end_each S (live_below S s a.st (reverse S.workers)) shutdown a).log)
+  doomed-said s pre a y hy =
+      ( end_each-dead S wf (live_below S s a.st (reverse S.workers)) shutdown a y
+          (pos-suc (count S.dec_worker y (live_below S s a.st (reverse S.workers))) hy).0
+          (pos-suc (count S.dec_worker y (live_below S s a.st (reverse S.workers))) hy).1,
+        subst
+          (λ (n : ℕ).
+            Among (exited y n shutdown)
+              (pre ++ (end_each S (live_below S s a.st (reverse S.workers)) shutdown a).log))
+          (sym (end_each-gen (live_below S s a.st (reverse S.workers)) shutdown a y))
+          (end_each-said (live_below S s a.st (reverse S.workers)) shutdown pre a y hy
+            (live_below-live S wf s a.st (reverse S.workers) y hy)) )
+
 mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P : State S → List (Ob S) → Type 0) (mv : MovesAt S pick B P) where
   -- The property, of the state of `b` and of the observations `pre` followed
   -- by those of `b`. A procedure adds to the observations of the transition
@@ -354,15 +573,16 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
       → count S.dec_worker x (S.watches v) ≡ suc k
       → (a.st.worker v).life ≡ live stg mb sl
       → sl x ≡ n
+      → Among (exited x g r) (pre ++ a.log)
       → At pre a
       → At pre (notify_slot S v x g r stg n a)
   unfolding notify_slot on_state
-  notify_slot-at v x g r stg mb sl empty k pre a ns px pl pn h =
+  notify_slot-at v x g r stg mb sl empty k pre a ns px pl pn ex h =
       cond_cases (λ (y : Acc S). At pre y) (eqb a.st.seq S.seq_max)
         (λ e. halt-at counter_exhausted pre a h)
-        (λ ne. mv.slot_set v x g r stg mb sl k a.st (pre ++ a.log) ns px pl pn ne h)
-  notify_slot-at v x g r stg mb sl (pending s g' r') k pre a ns px pl pn h =
-      mv.slot_kept v x g r stg mb sl k s g' r' a.st (pre ++ a.log) ns px pl pn h
+        (λ ne. mv.slot_set v x g r stg mb sl k a.st (pre ++ a.log) ns px pl pn ne ex h)
+  notify_slot-at v x g r stg mb sl (pending s g' r') k pre a ns px pl pn ex h =
+      mv.slot_kept v x g r stg mb sl k s g' r' a.st (pre ++ a.log) ns px pl pn ex h
 
   notify_life-at :
       (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (k : ℕ) (pre : List (Ob S))
@@ -370,19 +590,21 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
       → is_stopped a.st.phase ≡ false
       → count S.dec_worker x (S.watches v) ≡ suc k
       → (a.st.worker v).life ≡ l
+      → Among (exited x g r) (pre ++ a.log)
       → At pre a
       → At pre (notify_life S v x g r l a)
   unfolding notify_life
-  notify_life-at v x g r no_gen k pre a ns px pl h = h
-  notify_life-at v x g r (live stg mb sl) k pre a ns px pl h =
-      notify_slot-at v x g r stg mb sl (sl x) k pre a ns px pl refl h
+  notify_life-at v x g r no_gen k pre a ns px pl ex h = h
+  notify_life-at v x g r (live stg mb sl) k pre a ns px pl ex h =
+      notify_slot-at v x g r stg mb sl (sl x) k pre a ns px pl refl ex h
 
   notify_one-at :
       (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
+      → Among (exited x g r) (pre ++ a.log)
       → At pre a
       → At pre (notify_one S v x g r a)
   unfolding notify_one
-  notify_one-at v x g r pre a h =
+  notify_one-at v x g r pre a ex h =
       cond_cases (λ (y : Acc S). At pre y) (is_stopped a.st.phase)
         (λ e. h)
         (λ ns.
@@ -390,24 +612,29 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
             (λ e.
               notify_life-at v x g r (a.st.worker v).life
                 (pos-suc (count S.dec_worker x (S.watches v)) e).0 pre a ns
-                (pos-suc (count S.dec_worker x (S.watches v)) e).1 refl h)
+                (pos-suc (count S.dec_worker x (S.watches v)) e).1 refl ex h)
             (λ e. h))
 
   notify_each-at :
       (vs : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code) (pre : List (Ob S))
       (a : Acc S)
+      → Among (exited x g r) (pre ++ a.log)
       → At pre a
       → At pre (notify_each S vs x g r a)
   unfolding notify_each
-  notify_each-at [] x g r pre a h = h
-  notify_each-at (v ∷ vs) x g r pre a h =
-      notify_each-at vs x g r pre (notify_one S v x g r a) (notify_one-at v x g r pre a h)
+  notify_each-at [] x g r pre a ex h = h
+  notify_each-at (v ∷ vs) x g r pre a ex h =
+      notify_each-at vs x g r pre (notify_one S v x g r a)
+        (notify_one-keeps S (exited x g r) pre v x g r a ex)
+        (notify_one-at v x g r pre a ex h)
 
+  -- notify(x, g, r) comes after the generation `g` of `x` has exited with `r`.
   notify-at : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (pre : List (Ob S)) (a : Acc S)
+      → Among (exited x g r) (pre ++ a.log)
       → At pre a
       → At pre (notify S x g r a)
   unfolding notify
-  notify-at x g r pre a h = notify_each-at S.workers x g r pre a h
+  notify-at x g r pre a ex h = notify_each-at S.workers x g r pre a ex h
 
   -- ── Section 4.5: startWorker and startSubtree ─────────────────────────────
 
@@ -510,14 +737,34 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
   do_restart-at s (a_sup t) r pre a e idle h =
       start_subtree-at t pre (noting s a) idle (mv.noted s (a_sup t) r a.st (pre ++ a.log) e h)
 
+  -- Every worker of the list has no generation, and its exit is among the
+  -- observations; notify keeps both.
   notify_all-at : (xs : List S.Worker) (pre : List (Ob S)) (a : Acc S)
+      → ((y : S.Worker)
+          → has S.dec_worker y xs ≡ true
+          → (is_live (a.st.worker y).life ≡ false)
+            × Among (exited y (a.st.worker y).gen shutdown) (pre ++ a.log))
       → At pre a
       → At pre (notify_all S xs a)
   unfolding notify_all
-  notify_all-at [] pre a h = h
-  notify_all-at (x ∷ xs) pre a h =
+  notify_all-at [] pre a ex h = h
+  notify_all-at (x ∷ xs) pre a ex h =
       notify_all-at xs pre (notify S x (a.st.worker x).gen shutdown a)
-        (notify-at x (a.st.worker x).gen shutdown pre a h)
+        (λ y hy.
+          ( (notify-mild S wf x (a.st.worker x).gen shutdown a).still y
+              (ex y (has-there S.dec_worker y x xs hy)).0,
+            subst
+              (λ (n : ℕ).
+                Among (exited y n shutdown)
+                  (pre ++ (notify S x (a.st.worker x).gen shutdown a).log))
+              (sym
+                ((notify-mild S wf x (a.st.worker x).gen shutdown a).gone y
+                  (ex y (has-there S.dec_worker y x xs hy)).0).0)
+              (notify-keeps S (exited y (a.st.worker y).gen shutdown) pre x
+                (a.st.worker x).gen shutdown a
+                (ex y (has-there S.dec_worker y x xs hy)).1) ))
+        (notify-at x (a.st.worker x).gen shutdown pre a
+          (ex x (has-here S.dec_worker x x xs refl)).1 h)
 
   lowered-at : (s : S.Sup) (pre : List (Ob S)) (b : Acc S)
       → is_stopped b.st.phase ≡ false
@@ -539,11 +786,13 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
         (λ e.
           notify_all-at (live_below S s a.st (reverse S.workers)) pre
             (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
+            (doomed-said S wf s pre a)
             (end_each-at (live_below S s a.st (reverse S.workers)) shutdown pre a h))
         (λ ns.
           lowered-at s pre (told S wf s a) ns (λ x hb. told-dead S wf s a x hb)
             (notify_all-at (live_below S s a.st (reverse S.workers)) pre
               (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
+              (doomed-said S wf s pre a)
               (end_each-at (live_below S s a.st (reverse S.workers)) shutdown pre a h)))
 
   -- the state and the observations after the policy is asked
@@ -619,6 +868,7 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
         (is_stopped (notify S w (a.st.worker w).gen r (end_generation S w r a)).st.phase)
         (λ e.
           notify-at w (a.st.worker w).gen r pre (end_generation S w r a)
+            (end_generation-said S wf w r pre a)
             (end_generation-at w r pre a h))
         (λ ns.
           decide-at (S.parent w) (a_worker w) r pre
@@ -632,6 +882,7 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
                   (end_generation-dead S wf w r a w (λ ne. absurd (ne refl))),
                 nsd ) )
             (notify-at w (a.st.worker w).gen r pre (end_generation S w r a)
+              (end_generation-said S wf w r pre a)
               (end_generation-at w r pre a h)))
 
   -- ── Section 4.2: deliver ──────────────────────────────────────────────────
