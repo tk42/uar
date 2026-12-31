@@ -104,6 +104,13 @@ mutants=(
   "slot-number-not-counted|src/Uar/Step.antt,src/Uar/Moves.antt|/pending σ.seq g r/,/seq = suc σ.seq;/s/seq = suc σ.seq;/seq = σ.seq;/|numbered-moves"
   "overwrite-takes-number|src/Uar/Step.antt,src/Uar/Moves.antt|s/on_state (put_slot v x (pending s g r)) a/on_state (put_slot v x (pending a.st.seq g r)) a/;s/P (put_slot S v x (pending s g r) σ) lg/P (put_slot S v x (pending σ.seq g r) σ) lg/|numbered-moves"
   "message-to-front|src/Uar/Step.antt,src/Uar/Moves.antt|s/mb ++ \[ (σ.seq, m) \]/[ (σ.seq, m) ] ++ mb/|numbered-moves"
+  # S-2 and S-3: the later of two events first, the slot with the greatest
+  # number first, a step that is observed with another number than it took
+  "later-event-first|src/Uar/Step.antt|s/next_event (e ∷ mb) (some t) = cond (ltb e.0 t.1)/next_event (e ∷ mb) (some t) = cond (ltb t.1 e.0)/|msg-taken"
+  "greatest-slot-first|src/Uar/Step.antt|s/better x (pending s g r) (some t) = cond (ltb s t.1)/better x (pending s g r) (some t) = cond (ltb t.1 s)/|better-rest"
+  "step-shows-another-number|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Began.antt|s/(of_msg s)/(of_msg (suc s))/|link-moves"
+  # S-4: an exit that is observed with the number of the next generation
+  "exit-shows-next-generation|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Began.antt|s/exited w (a.st.worker w).gen r/exited w (suc (a.st.worker w).gen) r/;s/exited w (σ.worker w).gen r/exited w (suc (σ.worker w).gen) r/|past-ended"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

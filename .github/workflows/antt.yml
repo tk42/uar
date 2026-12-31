@@ -119,6 +119,8 @@ jobs:
             uar.Uar.Later.pid-never-again \
             uar.Uar.Budget.reachable-budget \
             uar.Uar.Numbers.reachable-numbered \
+            uar.Uar.Began.reachable-link \
+            uar.Uar.Began.none-after-exit \
             uar.Uar.Example.scenario-answers-is \
             uar.Uar.Nested.nested-log-is
           do
