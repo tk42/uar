@@ -71,3 +71,7 @@ impl-Acc-5-notify_all-size self cfg sh k i = length k.now - i
 
 abbrev pub impl-Acc-5-climb-size {𝓁} : given.impl-Acc-5-climb-size-type {𝓁}
 impl-Acc-5-climb-size self cfg sh s above i = length above.now - i
+
+-- least_from は、watch する位置の列を1つずつ進めて自分を呼ぶ。
+abbrev pub least_from-size {𝓁} : given.least_from-size-type {𝓁}
+least_from-size watched i slots = length watched.now - i

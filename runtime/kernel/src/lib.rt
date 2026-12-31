@@ -381,6 +381,41 @@ fn miss(d: Dest, m: u64) -> SendResult
 // ── 観測イベントと、ホスト操作の結果 ─────────────────────────────────────────
 
 /// 観測イベント。いまの手続きが出すものだけを持つ。
+/// ワーカーが始めた事象の種類。`OfDown(s, x, g, r)` は、通し番号 `s` の、位置 `x` の世代 `g` の
+/// 終了(理由 `r`)である。
+#[derive(Clone, Copy)]
+pub enum Kind {
+    OfInit,
+    OfMsg(u64),
+    OfDown(u64, usize, u64, Reason),
+}
+
+impl Model for Kind {
+    ghost Value = { specs.CKind ℕ };
+    ghost OfInit = { specs.c_of_init };
+    ghost OfMsg = { λ s. specs.c_of_msg s };
+    ghost OfDown = { λ s x g r. specs.c_of_down s x g r };
+}
+
+/// ステップの終わり方(モデルの `Outcome`)。
+#[derive(Clone, Copy)]
+pub enum Ended {
+    InitOk,
+    InitErr(u64),
+    Next,
+    Stop,
+    Fail(u64),
+}
+
+impl Model for Ended {
+    ghost Value = { specs.Outcome ℕ };
+    ghost InitOk = { specs.ended_init_ok };
+    ghost InitErr = { λ c. specs.ended_init_err c };
+    ghost Next = { specs.ended_next };
+    ghost Stop = { specs.ended_stop };
+    ghost Fail = { λ c. specs.ended_fail c };
+}
+
 #[derive(Clone, Copy)]
 pub enum Obs {
     /// ワーカーの世代の終了: (位置, 世代, 理由)
@@ -392,6 +427,10 @@ pub enum Obs {
     Restarted(usize, u64),
     SupRestarted(usize),
     RuntimeStopped(StopReason),
+    /// ステップの始まり: (位置, 世代, 事象の種類)
+    StepBegan(usize, u64, Kind),
+    /// ステップの終わり: (位置, 世代, 終わり方)
+    StepEnded(usize, u64, Ended),
 }
 
 impl Model for Obs {
@@ -402,6 +441,8 @@ impl Model for Obs {
     ghost Restarted = { λ w g. specs.c_restarted w g };
     ghost SupRestarted = { λ s. specs.c_sup_restarted s };
     ghost RuntimeStopped = { λ r. specs.c_runtime_stopped r };
+    ghost StepBegan = { λ w g k. specs.c_step_began w g k };
+    ghost StepEnded = { λ w g o. specs.c_step_ended w g o };
 }
 
 /// 状態と、ここまでの観測イベント。
@@ -1251,5 +1292,550 @@ impl Acc {
             Some(p) => *p,
         };
         self.decide(cfg, sh, p, Node::AWorker(w), r);
+    }
+}
+
+// ── tick の入力(Core Semantics §5) ────────────────────────────────────────────
+
+/// ワーカーが取る事象。
+#[derive(Clone, Copy)]
+pub enum Event {
+    Message(u64),
+    /// watch した相手の終了: (相手の位置, 世代, 理由)
+    Down(usize, u64, Reason),
+}
+
+impl Model for Event {
+    ghost Value = { specs.CEvent ℕ ℕ };
+    ghost Message = { λ m. specs.c_message m };
+    ghost Down = { λ x g r. specs.c_down x g r };
+}
+
+#[derive(Clone, Copy)]
+pub enum EmitResult {
+    Accepted,
+    Full(u64),
+}
+
+impl Model for EmitResult {
+    ghost Value = { specs.EmitResult ℕ };
+    ghost Accepted = { specs.emit_accepted };
+    ghost Full = { λ o. specs.emit_full o };
+}
+
+/// アクターの振る舞いの結果。状態と失敗の理由のコードは `u64`。
+#[derive(Clone, Copy)]
+pub enum StepResult {
+    InitOk(u64),
+    InitErr(u64),
+    Next(u64),
+    StopSelf,
+    Fail(u64),
+}
+
+impl Model for StepResult {
+    ghost Value = { specs.StepResult ℕ ℕ };
+    ghost InitOk = { λ st. specs.init_ok st };
+    ghost InitErr = { λ c. specs.init_err c };
+    ghost Next = { λ st. specs.next st };
+    ghost StopSelf = { specs.stop_self };
+    ghost Fail = { λ c. specs.fail c };
+}
+
+/// tick の入力の答え。`StartInit(w, g)` は StartInit(w, Pid(rid, w, g)) を表す。
+#[derive(Drop)]
+pub enum Internal {
+    StartInit(usize, u64),
+    StartStep(usize, u64, Event),
+    NoStep,
+    SendResult(SendResult),
+    EmitResult(EmitResult),
+    Done,
+    Invalid,
+}
+
+impl Model for Internal {
+    ghost Value = { specs.CInternal ℕ ℕ ℕ ℕ };
+    ghost StartInit = { λ w g. specs.c_start_init w g };
+    ghost StartStep = { λ w st e. specs.c_start_step w st e };
+    ghost NoStep = { specs.c_no_step };
+    ghost SendResult = { λ s. specs.c_send_result s };
+    ghost EmitResult = { λ e. specs.c_emit_result e };
+    ghost Done = { specs.c_done };
+    ghost Invalid = { specs.c_invalid };
+}
+
+/// tick の入力の結果: 入力の後の状態、答え、観測イベント。
+#[derive(Drop)]
+pub struct Step {
+    state: Kernel,
+    out: Internal,
+    obs: Vec<Obs>,
+}
+
+impl Model for Step {
+    ghost Value = { specs.CStep ℕ ℕ ℕ ℕ };
+    ghost Step = { λ state out obs. record { state = state; out = out; obs = obs } };
+}
+
+/// tick の入力。送信は、宛先が受け付けることの証明を持たない(Kernel はそれを見ない)。
+#[derive(Drop)]
+pub enum Input {
+    TickBegin,
+    CtxSend(Dest, u64),
+    CtxEmit(u64),
+    TickEnd(StepResult),
+}
+
+impl Model for Input {
+    ghost Value = { specs.CStepInput ℕ ℕ ℕ ℕ };
+    ghost TickBegin = { specs.c_tick_begin_in };
+    ghost CtxSend = { λ d m. specs.c_ctx_send_in d m };
+    ghost CtxEmit = { λ o. specs.c_ctx_emit_in o };
+    ghost TickEnd = { λ r. specs.c_tick_end_in r };
+}
+
+/// Ready のワーカーが次に取る事象。
+#[derive(Clone, Copy)]
+pub enum Next {
+    Nothing,
+    /// Mailbox の先頭: (通し番号, メッセージ)
+    TakeMsg(u64, u64),
+    /// 保留中の slot: watch する相手の位置
+    TakeSlot(usize),
+}
+
+impl Model for Next {
+    ghost Value = { specs.CNext ℕ };
+    ghost Nothing = { specs.c_nothing };
+    ghost TakeMsg = { λ s m. specs.c_take_msg s m };
+    ghost TakeSlot = { λ x. specs.c_take_slot x };
+}
+
+fn sidle(o: Internal, c: Kernel) -> Step
+    ensures { result ≡ specs.c_sidle o c }
+{
+    Step { state: c, out: o, obs: Vec::new() }
+}
+
+// ── 5.1 TickBegin ───────────────────────────────────────────────────────────
+
+/// slot の候補 `o` と、位置 `x` の slot を比べて、通し番号の小さいほう(refine/ の c_better)。
+fn better(x: usize, slot: Slot, o: Option<(usize, u64)>) -> Option<(usize, u64)>
+    ensures { result ≡ specs.c_better x slot o }
+{
+    match slot {
+        Slot::Empty => o,
+        Slot::Pending(s, _, _) => match o {
+            None => Some((x, s)),
+            Some(t) => {
+                let (_, least) = t;
+                if s < least { Some((x, s)) } else { Some(t) }
+            }
+        },
+    }
+}
+
+/// watch する位置の列の `i` 番目から後ろで、保留中の slot のうち通し番号が最小のもの。
+fn least_from(watched: &Vec<usize>, i: usize, slots: &Vec<Slot>) -> Option<(usize, u64)>
+    ensures { result ≡ specs.c_least_slot (specs.drop i watched.now) slots.now }
+{
+    let x = match watched.get(i) {
+        None => return None,
+        Some(x) => *x,
+    };
+    let rest = least_from(watched, i + 1, slots);
+    let slot = match slots.get(x) {
+        None => Slot::Empty,
+        Some(slot) => *slot,
+    };
+    better(x, slot, rest)
+}
+
+/// ワーカー `w` の、保留中の slot のうち通し番号が最小のもの。
+fn least_slot(sh: &Shape, w: usize, slots: &Vec<Slot>) -> Option<(usize, u64)>
+    ensures { result ≡ specs.c_least_slot (specs.get_or sh.now.watches w []) slots.now }
+{
+    match sh.watches.get(w) {
+        None => None,
+        Some(watched) => least_from(watched, 0, slots),
+    }
+}
+
+/// Mailbox の先頭と最小の slot のうち、通し番号の小さいほう。Mailbox は番号の順に並ぶ。
+fn next_event(mailbox: &Vec<(u64, u64)>, least: Option<(usize, u64)>) -> Next
+    ensures { result ≡ specs.c_next_event mailbox.now least }
+{
+    match mailbox.get(0) {
+        None => match least {
+            None => Next::Nothing,
+            Some(t) => {
+                let (x, _) = t;
+                Next::TakeSlot(x)
+            }
+        },
+        Some(e) => {
+            let (s, m) = *e;
+            match least {
+                None => Next::TakeMsg(s, m),
+                Some(t) => {
+                    let (x, least) = t;
+                    if s < least { Next::TakeMsg(s, m) } else { Next::TakeSlot(x) }
+                }
+            }
+        }
+    }
+}
+
+impl Kernel {
+    /// ステップの途中か: 実行中のワーカーがあり、その段階が running である。
+    fn in_step(&self) -> bool
+        ensures { result ≡ specs.c_in_step_of self.now self.now.running }
+    {
+        let w = match self.running {
+            None => return false,
+            Some(w) => w,
+        };
+        match self.workers.get(w) {
+            None => false,
+            Some(worker) => match &worker.life {
+                Life::Live(Stage::Running, _, _) => true,
+                _ => false,
+            },
+        }
+    }
+}
+
+impl Kernel {
+    /// 実行キューから選んだワーカー `w` の事象を始める。
+    fn begin_life(self, sh: &Shape, w: usize) -> Step
+        ensures { result ≡ specs.c_begin_life sh.now w self (specs.get_or self.workers w specs.c_dead).life }
+    {
+        let g = self.gen_of(w);
+        let (stage, next) = match self.workers.get(w) {
+            None => (None, Next::Nothing),
+            Some(worker) => match &worker.life {
+                Life::NoGen => (None, Next::Nothing),
+                Life::Live(stage, mailbox, slots) => (Some(*stage), next_event(mailbox, least_slot(sh, w, slots))),
+            },
+        };
+        match stage {
+            Some(Stage::Created) => {
+                let mut c = self;
+                if let Some(worker) = c.workers.get_mut(w) {
+                    if let Life::Live(stage, _, _) = &mut worker.life {
+                        *stage = Stage::Initializing;
+                    }
+                }
+                c.running = Some(w);
+                let queue = remove(w, &c.queue);
+                c.queue = queue;
+                let mut obs = Vec::new();
+                obs.push(Obs::StepBegan(w, g, Kind::OfInit));
+                Step { state: c, out: Internal::StartInit(w, g), obs: obs }
+            }
+            Some(Stage::Ready(st)) => match next {
+                Next::Nothing => sidle(Internal::NoStep, self),
+                Next::TakeMsg(s, m) => {
+                    let mut c = self;
+                    if let Some(worker) = c.workers.get_mut(w) {
+                        if let Life::Live(stage, mailbox, _) = &mut worker.life {
+                            *stage = Stage::Running;
+                            if 0 < mailbox.len() {
+                                let _ = mailbox.remove(0);
+                            }
+                        }
+                    }
+                    c.running = Some(w);
+                    let queue = remove(w, &c.queue);
+                    c.queue = queue;
+                    let mut obs = Vec::new();
+                    obs.push(Obs::StepBegan(w, g, Kind::OfMsg(s)));
+                    Step { state: c, out: Internal::StartStep(w, st, Event::Message(m)), obs: obs }
+                }
+                Next::TakeSlot(x) => {
+                    let slot = match self.workers.get(w) {
+                        None => Slot::Empty,
+                        Some(worker) => match &worker.life {
+                            Life::NoGen => Slot::Empty,
+                            Life::Live(_, _, slots) => match slots.get(x) {
+                                None => Slot::Empty,
+                                Some(slot) => *slot,
+                            },
+                        },
+                    };
+                    let (s, gx, r) = match slot {
+                        Slot::Empty => return sidle(Internal::NoStep, self),
+                        Slot::Pending(s, gx, r) => (s, gx, r),
+                    };
+                    let mut c = self;
+                    if let Some(worker) = c.workers.get_mut(w) {
+                        if let Life::Live(stage, _, slots) = &mut worker.life {
+                            *stage = Stage::Running;
+                            if let Some(slot) = slots.get_mut(x) {
+                                *slot = Slot::Empty;
+                            }
+                        }
+                    }
+                    c.running = Some(w);
+                    let queue = remove(w, &c.queue);
+                    c.queue = queue;
+                    let mut obs = Vec::new();
+                    obs.push(Obs::StepBegan(w, g, Kind::OfDown(s, x, gx, r)));
+                    Step { state: c, out: Internal::StartStep(w, st, Event::Down(x, gx, r)), obs: obs }
+                }
+            },
+            _ => sidle(Internal::NoStep, self),
+        }
+    }
+
+    /// TickBegin(Core Semantics §5.1)。次に動かすワーカーは、実行キューの先頭である。
+    pub fn tick_begin(self, sh: &Shape) -> Step
+        ensures { result ≡ specs.c_tick_begin sh.now specs.c_first self }
+    {
+        if let Some(_) = self.running {
+            return sidle(Internal::Invalid, self);
+        }
+        if let Phase::Stopped(_) = self.phase {
+            return sidle(Internal::NoStep, self);
+        }
+        let first = match self.queue.get(0) {
+            None => None,
+            Some(w) => Some(*w),
+        };
+        match first {
+            None => sidle(Internal::NoStep, self),
+            Some(w) => self.begin_life(sh, w),
+        }
+    }
+
+    // ── 5.2 CtxSend と CtxEmit ──────────────────────────────────────────────
+
+    /// CtxSend(Core Semantics §5.2)。通し番号が上限に達していないことを呼ぶ側が示す
+    /// (deliver と同じ)。
+    pub fn ctx_send(self, cfg: &Config, d: Dest, m: u64) -> Step
+        requires seq { self.seq ≤ cfg.now.seq_max }
+        ensures { result ≡ specs.c_ctx_send cfg.now d m self }
+    {
+        if !self.in_step() {
+            return sidle(Internal::Invalid, self);
+        }
+        let mut c = self;
+        let sent = c.deliver(cfg, d, m);
+        Step { state: c, out: Internal::SendResult(sent), obs: Vec::new() }
+    }
+
+    /// CtxEmit(Core Semantics §5.2)。
+    pub fn ctx_emit(self, sh: &Shape, o: u64) -> Step
+        ensures { result ≡ specs.c_ctx_emit sh.now o self }
+    {
+        if !self.in_step() {
+            return sidle(Internal::Invalid, self);
+        }
+        if !(self.outbox.len() < sh.k_out) {
+            return sidle(Internal::EmitResult(EmitResult::Full(o)), self);
+        }
+        let mut c = self;
+        c.outbox.push(o);
+        Step { state: c, out: Internal::EmitResult(EmitResult::Accepted), obs: Vec::new() }
+    }
+}
+
+// ── 5.3 TickEnd ─────────────────────────────────────────────────────────────
+
+fn is_init(r: StepResult) -> bool
+    ensures { result ≡ specs.is_init_result r }
+{
+    match r {
+        StepResult::InitOk(_) => true,
+        StepResult::InitErr(_) => true,
+        StepResult::Next(_) => false,
+        StepResult::StopSelf => false,
+        StepResult::Fail(_) => false,
+    }
+}
+
+fn is_step(r: StepResult) -> bool
+    ensures { result ≡ specs.is_step_result r }
+{
+    match r {
+        StepResult::InitOk(_) => false,
+        StepResult::InitErr(_) => false,
+        StepResult::Next(_) => true,
+        StepResult::StopSelf => true,
+        StepResult::Fail(_) => true,
+    }
+}
+
+/// 段階 `stage` のワーカーが、フェーズ `phase` で結果 `r` を返してよいか。
+fn allowed(phase: Phase, stage: Stage, r: StepResult) -> bool
+    ensures { result ≡ specs.c_allowed phase stage r }
+{
+    match phase {
+        Phase::Active => match stage {
+            Stage::Created => false,
+            Stage::Initializing => is_init(r),
+            Stage::Ready(_) => false,
+            Stage::Running => is_step(r),
+        },
+        Phase::Stopping(_) => match stage {
+            Stage::Running => is_step(r),
+            Stage::Created => false,
+            Stage::Initializing => false,
+            Stage::Ready(_) => false,
+        },
+        Phase::Stopped(_) => false,
+    }
+}
+
+fn outcome(r: StepResult) -> Ended
+    ensures { result ≡ specs.outcome r }
+{
+    match r {
+        StepResult::InitOk(_) => Ended::InitOk,
+        StepResult::InitErr(c) => Ended::InitErr(c),
+        StepResult::Next(_) => Ended::Next,
+        StepResult::StopSelf => Ended::Stop,
+        StepResult::Fail(c) => Ended::Fail(c),
+    }
+}
+
+/// 取るものがあるか: Mailbox が空でないか、保留中の slot がある。
+fn has_pending(mailbox: &Vec<(u64, u64)>, least: Option<(usize, u64)>) -> bool
+    ensures { result ≡ specs.c_has_pending mailbox.now least }
+{
+    match mailbox.get(0) {
+        Some(_) => true,
+        None => match least {
+            None => false,
+            Some(_) => true,
+        },
+    }
+}
+
+impl Acc {
+    /// ワーカー `w` の世代が状態 `st` で続く。`act` で、取るものがあれば実行キューに戻す。
+    fn settle(&mut self, sh: &Shape, w: usize, st: u64, act: bool)
+        ensures { self.new ≡ specs.c_settle sh.now w st act self.old }
+    {
+        // 生存していないワーカーには触れない(refine/ の c_settle_life は状態をそのまま返す)。
+        let due = match self.st.workers.get(w) {
+            None => return,
+            Some(worker) => match &worker.life {
+                Life::Live(_, mailbox, slots) => has_pending(mailbox, least_slot(sh, w, slots)),
+                _ => return,
+            },
+        };
+        if let Some(worker) = self.st.workers.get_mut(w) {
+            if let Life::Live(stage, _, _) = &mut worker.life {
+                *stage = Stage::Ready(st);
+            }
+        }
+        if act {
+            if due {
+                enqueue(w, &mut self.st.queue);
+            }
+        }
+    }
+
+    fn end_active(&mut self, cfg: &Config, sh: &Shape, w: usize, r: StepResult)
+        requires seq { self.old.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_end_active cfg.now sh.now w r self.old }
+    {
+        match r {
+            StepResult::InitOk(st) => self.settle(sh, w, st, true),
+            StepResult::InitErr(e) => self.terminate(cfg, sh, w, Reason::Failed(e)),
+            StepResult::Next(st) => self.settle(sh, w, st, true),
+            StepResult::StopSelf => self.terminate(cfg, sh, w, Reason::Normal),
+            StepResult::Fail(e) => self.terminate(cfg, sh, w, Reason::Failed(e)),
+        }
+    }
+
+    /// Stopping の間: 結果をそのまま記録し、runtime を止める。
+    fn end_stopping(&mut self, cfg: &Config, sh: &Shape, w: usize, sr: StopReason, r: StepResult)
+        ensures { self.new ≡ specs.c_end_stopping cfg.now sh.now w sr r self.old }
+    {
+        match r {
+            StepResult::InitOk(_) => {}
+            StepResult::InitErr(_) => {}
+            StepResult::Next(st) => {
+                self.settle(sh, w, st, false);
+                self.halt(sr);
+            }
+            StepResult::StopSelf => {
+                self.end_generation(w, Reason::Normal);
+                self.halt(sr);
+            }
+            StepResult::Fail(e) => {
+                self.end_generation(w, Reason::Failed(e));
+                self.halt(sr);
+            }
+        }
+    }
+
+    fn end_phase(&mut self, cfg: &Config, sh: &Shape, w: usize, r: StepResult, phase: Phase)
+        requires seq { self.old.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
+        ensures { self.new ≡ specs.c_end_phase cfg.now sh.now w r phase self.old }
+    {
+        match phase {
+            Phase::Active => self.end_active(cfg, sh, w, r),
+            Phase::Stopping(sr) => self.end_stopping(cfg, sh, w, sr, r),
+            Phase::Stopped(_) => {}
+        }
+    }
+}
+
+impl Kernel {
+    /// TickEnd(Core Semantics §5.3)。terminate を呼ぶので、notify と同じく通し番号の上限と、
+    /// 世代の上限を呼ぶ側が示す。
+    pub fn tick_end(self, cfg: &Config, sh: &Shape, r: StepResult) -> Step
+        requires seq { self.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.workers) ≡ true }
+        ensures { result ≡ specs.c_tick_end cfg.now sh.now r self }
+    {
+        let w = match self.running {
+            None => return sidle(Internal::Invalid, self),
+            Some(w) => w,
+        };
+        let stage = match self.workers.get(w) {
+            None => None,
+            Some(worker) => match &worker.life {
+                Life::NoGen => None,
+                Life::Live(stage, _, _) => Some(*stage),
+            },
+        };
+        let ok = match stage {
+            None => false,
+            Some(stage) => allowed(self.phase, stage, r),
+        };
+        if !ok {
+            return sidle(Internal::Invalid, self);
+        }
+        let g = self.gen_of(w);
+        let phase = self.phase;
+        let mut c = self;
+        c.running = None;
+        let mut log = Vec::new();
+        log.push(Obs::StepEnded(w, g, outcome(r)));
+        let mut a = Acc { st: c, log: log };
+        a.end_phase(cfg, sh, w, r, phase);
+        let Acc { st, log } = a;
+        Step { state: st, out: Internal::Done, obs: log }
+    }
+
+    /// tick の入力の1つを行う。次に動かすワーカーは、実行キューの先頭である。
+    pub fn step(self, cfg: &Config, sh: &Shape, i: Input) -> Step
+        requires seq { self.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.workers) ≡ true }
+        ensures { result ≡ specs.c_step cfg.now sh.now specs.c_first i self }
+    {
+        match i {
+            Input::TickBegin => self.tick_begin(sh),
+            Input::CtxSend(d, m) => self.ctx_send(cfg, d, m),
+            Input::CtxEmit(o) => self.ctx_emit(sh, o),
+            Input::TickEnd(r) => self.tick_end(cfg, sh, r),
+        }
     }
 }
