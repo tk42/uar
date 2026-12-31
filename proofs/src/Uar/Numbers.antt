@@ -436,7 +436,7 @@ mod _ (S : Spec) where
       point w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _ refl
         (ltb-self σ.seq) tt (λ s i. absurd i) h;
     halted = λ r σ lg dead h. same σ _ refl refl h;
-    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h.
       relive v stg mb sl (live stg mb (upd S.dec_worker sl x (pending σ.seq g r))) σ _ pl
         (ap
           (λ (l : LifeOf S).
@@ -447,7 +447,7 @@ mod _ (S : Spec) where
         (neat-set σ.seq mb sl x (pending σ.seq g r) (λ s p. p))
         (λ s. set-has σ.seq stg stg mb sl x (pending σ.seq g r) s (λ t p. p))
         h;
-    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h.
       relive v stg mb sl (live stg mb (upd S.dec_worker sl x (pending s g r))) σ _ pl
         (ap
           (λ (l : LifeOf S).

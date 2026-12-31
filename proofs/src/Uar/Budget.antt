@@ -140,8 +140,8 @@ mod _ (S : Spec) where
     exhausted = λ σ lg pp e h. same σ _ refl refl h;
     ended = λ w r σ lg h. same σ _ refl refl h;
     halted = λ r σ lg dead h. record { count_le = λ s. refl; past = λ s. tt };
-    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h. same σ _ refl refl h;
-    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h. same σ _ refl refl h;
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h. same σ _ refl refl h;
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h. same σ _ refl refl h;
     started = λ x σ lg ns ne dd h. same σ _ refl refl h;
     raised = λ s σ lg h. record {
       count_le = λ t.

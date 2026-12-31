@@ -138,6 +138,13 @@ mutants=(
   # S-10: the first changes the model, the second what the theorem counts as SupExited
   "restart-same-number|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Renewed.antt|s/gen = suc (σ.worker x).gen;/gen = (σ.worker x).gen;/|rose-moves"
   "restarted-counts-as-exited|src/Uar/Renewed.antt|s/IsFall (sup_restarted t) s = ⊥/IsFall (sup_restarted t) s = t ≡ s/|rose-moves"
+  # S-5: the first two change what notify is told (another generation than the
+  # one that exited, another reason); the other two change what the theorems
+  # claim (the exit is that of the next generation, a slot is emptied only by handing)
+  "notify-other-generation|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Down.antt,src/Uar/Due.antt,src/Uar/Local.antt,src/Uar/Outputs.antt,src/Uar/Running.antt,src/Uar/Subtree.antt|s/ w (a.st.worker w).gen r (end_generation/ w (suc (a.st.worker w).gen) r (end_generation/g;s/ w (a.st.worker w).gen r pre (end_generation/ w (suc (a.st.worker w).gen) r pre (end_generation/g|terminate-at"
+  "escalate-notifies-normal|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Down.antt,src/Uar/Due.antt,src/Uar/Local.antt,src/Uar/Outputs.antt,src/Uar/Running.antt,src/Uar/Subtree.antt|s/(a.st.worker x).gen shutdown/(a.st.worker x).gen normal/g|notify_all-at"
+  "slot-holds-next-generation|src/Uar/Pending.antt|s/Among (exited x g r) (apply S pick inp (fresh S σ)).log/Among (exited x (suc g) r) (apply S pick inp (fresh S σ)).log/|pending-exited"
+  "emptied-only-by-handing|src/Uar/Pending.antt|s/⊎ Left S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen)/⊎ Handed S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen x s)/|pending-fate"
   # BW-3: each changes the bound, or what "has begun init" means
   "bw3-one-tick-short|src/Uar/Delivery.antt|s/+ k) (ticks S ops)\$/+ k) (suc (ticks S ops))/|delivers"
   "bw3-init-not-counted|src/Uar/Delivery.antt|s/(j + flag (is_new S (a.st.worker w).life)) + k)/(j + zero) + k)/|delivers"

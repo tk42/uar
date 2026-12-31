@@ -390,7 +390,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
               (λ ne. absurd (ne refl)) ))
         (λ e. clash hl e)
 
-  end_if_live-other : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (x : S.Worker)
+  pub end_if_live-other : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (x : S.Worker)
       → ¬ (w ≡ x)
       → (end_if_live S w r a).st.worker x ≡ a.st.worker x
   unfolding end_if_live end_generation say on_state put_worker
@@ -917,7 +917,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
         (told-same R a.st (noted S wf s a.st) refl refl td)
         idle
 
-  live_below-live : (s : S.Sup) (σ : State S) (xs : List S.Worker) (x : S.Worker)
+  pub live_below-live : (s : S.Sup) (σ : State S) (xs : List S.Worker) (x : S.Worker)
       → has S.dec_worker x (live_below S s σ xs) ≡ true
       → is_live (σ.worker x).life ≡ true
   unfolding live_below

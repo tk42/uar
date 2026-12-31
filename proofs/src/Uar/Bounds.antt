@@ -97,11 +97,11 @@ mod _ (S : Spec) where
       point w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _ refl
         (h.gen_le w) refl refl refl h;
     halted = λ r σ lg dead h. same σ _ refl refl refl refl h;
-    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h.
       seq-up (put_slot S v x (pending σ.seq g r) σ) _
         (ltb-tight σ.seq S.seq_max h.seq_le ne)
         (relife v (with_slot S (σ.worker v).life x (pending σ.seq g r)) σ h);
-    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h.
       relife v (with_slot S (σ.worker v).life x (pending s g r)) σ h;
     started = λ x σ lg ns ne dd h.
       point x

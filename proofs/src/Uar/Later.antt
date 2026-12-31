@@ -167,10 +167,10 @@ mod _ (S : Spec) where
       after-point σ₀ w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _ refl
         (ltb-self (σ.worker w).gen) (λ d lv. never lv) (ltb-self σ.seq) (ltb-self σ.now) h;
     halted = λ r σ lg dead h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
-    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h.
       relife σ₀ v (with_slot S (σ.worker v).life x (pending σ.seq g r)) stg mb sl σ _ refl pl
         (ltb-step σ.seq (suc σ.seq) (ltb-self σ.seq)) (ltb-self σ.now) h;
-    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h.
       relife σ₀ v (with_slot S (σ.worker v).life x (pending s g r)) stg mb sl σ _ refl pl
         (ltb-self σ.seq) (ltb-self σ.now) h;
     started = λ x σ lg ns ne dd h.

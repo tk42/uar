@@ -433,7 +433,7 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
       gone x (record (σ.worker x) { life = no_gen; last_reason = some r }) σ.worker (mode hi σ)
         refl refl h;
     halted = λ r σ lg dead h. h;
-    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne h.
+    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne ex h.
       point v
         (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending σ.seq g' r) })
         σ.worker (mode hi σ)
@@ -441,7 +441,7 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
         (λ u. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
         (λ nw. sym (new-slot (σ.worker v).life x (pending σ.seq g' r)) ∙ nw)
         h;
-    slot_kept = λ v x g' r stg mb sl k t g'' r' σ lg ns px pl pn h.
+    slot_kept = λ v x g' r stg mb sl k t g'' r' σ lg ns px pl pn ex h.
       point v (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending t g' r) })
         σ.worker (mode hi σ)
         refl

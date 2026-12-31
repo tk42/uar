@@ -1,0 +1,455 @@
+-- S-5: how a slot becomes pending, and how a pending slot becomes empty.
+--
+-- Both halves are about one transition, from any state. A slot that holds
+-- Pending(s, g, r) after the transition held the same before it, or the
+-- observations of the transition have Exited(x, g, r) for its target `x`. A
+-- slot of the watcher `v` that was pending with the number `s` before the
+-- transition is still pending with that number, in the same generation of
+-- `v`; or a step of that generation began with the Down of that number; or
+-- that generation exited.
+--
+-- Each of the changes of Uar/Moves.antt goes to one of a few cases, for the
+-- one slot it writes.
+from std.Bool use false, true
+from std.List use List, [], tail, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Nat use suc, ℕ
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use clash
+from uar.Uar.Due use is_pending
+from uar.Uar.Io use
+    Input, decided, exited, of_down, of_init, of_msg, outcome, restarted, runtime_stopped,
+    step_began, step_ended, sup_exited, sup_restarted
+from uar.Uar.Moves use Among, Moves, among-last, among-more, apply-moves
+from uar.Uar.Numbers use SlotHas
+from uar.Uar.Step use
+    LifeOf, Mailbox, Ob, Pick, Slots, WS, apply, decision, fresh, lower, put_life, put_slot,
+    put_worker, raise, with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Reason, Slot, Spec, Stage, State, created, empty, initializing, is_live, live, no_gen,
+    pending, ready, running
+from uar.Uar.Update use upd, upd_cases
+
+mod _ (S : Spec) where
+  -- The slot of a generation for the worker `x`. A worker with no generation
+  -- has no pending slot.
+  unfoldable pub slot_of : LifeOf S → S.Worker → Slot S.Code
+  slot_of no_gen x = empty
+  slot_of (live stg mb sl) x = sl x
+
+  -- The slot is empty, or the exit of `x` that it holds is among the
+  -- observations.
+  unfoldable pub Shown : S.Worker → List (Ob S) → Slot S.Code → Type 0
+  Shown x lg empty = Unit {0}
+  Shown x lg (pending s g r) = Among (exited x g r) lg
+
+  -- Among the observations, a step of the generation `n` of `v` began with
+  -- the Down that had the number `s`, for the worker `x`.
+  abbrev pub Handed : List (Ob S) → S.Worker → ℕ → S.Worker → ℕ → Type 0
+  Handed lg v n x s =
+      (g : ℕ) × ((r : Reason S.Code) × Among (step_began v n (of_down s x g r)) lg)
+
+  -- Among the observations, the generation `n` of `v` exited.
+  abbrev pub Left : List (Ob S) → S.Worker → ℕ → Type 0
+  Left lg v n = (r : Reason S.Code) × Among (exited v n r) lg
+
+  dead-slot : (l : LifeOf S) (x : S.Worker) → is_live l ≡ false → slot_of l x ≡ empty
+  unfolding slot_of is_live
+  dead-slot no_gen x h = refl
+  dead-slot (live stg mb sl) x h = clash refl h
+
+  -- A pending slot with a number is pending.
+  slothas-pending : (n : Slot S.Code) (s : ℕ) → SlotHas S n s → is_pending n ≡ true
+  unfolding SlotHas is_pending
+  slothas-pending empty s h = absurd h
+  slothas-pending (pending t g r) s h = refl
+
+  -- The slot for `y` after the slot for `x` is written: the one written, or
+  -- as it was.
+  with_slot-cases :
+      (l : LifeOf S) (x y : S.Worker) (n : Slot S.Code) (C : Slot S.Code → Type 0)
+      → (x ≡ y → C n)
+      → C (slot_of l y)
+      → C (slot_of (with_slot S l x n) y)
+  unfolding slot_of with_slot
+  with_slot-cases no_gen x y n C a b = b
+  with_slot-cases (live stg mb sl) x y n C a b =
+      upd_cases S.dec_worker C sl x n y (λ p. a p) (λ np. b)
+
+  shown-more : (x : S.Worker) (lg : List (Ob S)) (o : Ob S) (n : Slot S.Code)
+      → Shown x lg n
+      → Shown x (lg ++ [ o ]) n
+  unfolding Shown
+  shown-more x lg o empty h = tt
+  shown-more x lg o (pending s g r) h = among-more (exited x g r) lg o h
+
+-- `old v x` is the slot of `v` for `x` before the transition, and `was v` the
+-- number of the generation of `v` then.
+mod _ (S : Spec) (old : S.Worker → S.Worker → Slot S.Code) (was : S.Worker → ℕ) where
+  -- ── One slot within a transition ──────────────────────────────────────────
+
+  -- What became of the generation of `v` or of its slot for `x`: a step of
+  -- the generation began with the Down of the number `s`, or the generation
+  -- exited.
+  abbrev Over : S.Worker → S.Worker → ℕ → List (Ob S) → Type 0
+  Over v x s lg = Handed S lg v (was v) x s ⊎ Left S lg v (was v)
+
+  -- What is known of the slot `n` of `v` for `x`, with `k` the number of the
+  -- generation of `v` and `lg` the observations of the transition so far.
+  -- First: the slot is as it was, or it is empty, or the exit that it holds is
+  -- among the observations. Second: if the slot was pending with the number
+  -- `s`, it is pending with that number and the generation is the same; or
+  -- `Over`.
+  abbrev One : Slot S.Code → ℕ → S.Worker → S.Worker → List (Ob S) → Type 0
+  One n k v x lg =
+      ((n ≡ old v x) ⊎ Shown S x lg n)
+      × ((s : ℕ)
+          → SlotHas S (old v x) s
+          → (SlotHas S n s × (k ≡ was v)) ⊎ Over v x s lg)
+
+  over-more : (v x : S.Worker) (s : ℕ) (lg : List (Ob S)) (o : Ob S)
+      → Over v x s lg
+      → Over v x s (lg ++ [ o ])
+  over-more v x s lg o h =
+      ⊎_elim
+        (λ a.
+          inl
+            ( a.0,
+              (a.1.0, among-more (step_began v (was v) (of_down s x a.0 a.1.0)) lg o a.1.1) ))
+        (λ b. inr (b.0, among-more (exited v (was v) b.0) lg o b.1))
+        h
+
+  -- One more observation.
+  one-more : (n : Slot S.Code) (k : ℕ) (v x : S.Worker) (lg : List (Ob S)) (o : Ob S)
+      → One n k v x lg
+      → One n k v x (lg ++ [ o ])
+  one-more n k v x lg o h =
+      ( ⊎_elim (λ a. inl a) (λ b. inr (shown-more S x lg o n b)) h.0,
+        (λ s so. ⊎_elim (λ a. inl a) (λ b. inr (over-more v x s lg o b)) (h.1 s so)) )
+
+  -- notify writes the slot: the exit that it holds is among the observations,
+  -- and a slot that had a number keeps it.
+  one-set : (n n' : Slot S.Code) (k : ℕ) (v x : S.Worker) (lg : List (Ob S))
+      → Shown S x lg n'
+      → ((t : ℕ) → SlotHas S n t → SlotHas S n' t)
+      → One n k v x lg
+      → One n' k v x lg
+  one-set n n' k v x lg sh kp h =
+      (inr sh, (λ s so. ⊎_elim (λ a. inl (kp s a.0, a.1)) (λ b. inr b) (h.1 s so)))
+
+  -- TickBegin hands the slot to the watcher.
+  one-handed :
+      (n : Slot S.Code) (k : ℕ) (v x : S.Worker) (t g : ℕ) (r : Reason S.Code)
+      (lg : List (Ob S))
+      → n ≡ pending t g r
+      → One n k v x lg
+      → One empty k v x (lg ++ [ step_began v k (of_down t x g r) ])
+  unfolding Shown SlotHas
+  one-handed n k v x t g r lg pn h =
+      ( inr tt,
+        (λ s so.
+          ⊎_elim
+            (λ a.
+              inr
+                (inl
+                  ( g,
+                    ( r,
+                      subst
+                        (λ (c : ℕ).
+                          Among (step_began v c (of_down s x g r))
+                            (lg ++ [ step_began v k (of_down t x g r) ]))
+                        a.1
+                        (subst
+                          (λ (c : ℕ).
+                            Among (step_began v k (of_down c x g r))
+                              (lg ++ [ step_began v k (of_down t x g r) ]))
+                          (subst (λ (c : Slot S.Code). SlotHas S c s) pn a.0)
+                          (among-last (step_began v k (of_down t x g r)) lg)) ) )))
+            (λ b. inr (over-more v x s lg (step_began v k (of_down t x g r)) b))
+            (h.1 s so)) )
+
+  -- endGeneration: the generation of the watcher exits.
+  one-ended :
+      (n : Slot S.Code) (k : ℕ) (v x : S.Worker) (r : Reason S.Code) (lg : List (Ob S))
+      → One n k v x lg
+      → One empty k v x (lg ++ [ exited v k r ])
+  unfolding Shown
+  one-ended n k v x r lg h =
+      ( inr tt,
+        (λ s so.
+          ⊎_elim
+            (λ a.
+              inr
+                (inr
+                  ( r,
+                    subst (λ (c : ℕ). Among (exited v c r) (lg ++ [ exited v k r ])) a.1
+                      (among-last (exited v k r) lg) )))
+            (λ b. inr (over-more v x s lg (exited v k r) b))
+            (h.1 s so)) )
+
+  -- startWorker: the worker had no generation, so no slot of it was pending.
+  one-started :
+      (n : Slot S.Code) (k k' : ℕ) (v x : S.Worker) (lg : List (Ob S)) (o : Ob S)
+      → n ≡ empty
+      → One n k v x lg
+      → One empty k' v x (lg ++ [ o ])
+  unfolding Shown SlotHas
+  one-started n k k' v x lg o pe h =
+      ( inr tt,
+        (λ s so.
+          ⊎_elim
+            (λ a. absurd (subst (λ (c : Slot S.Code). SlotHas S c s) pe a.0))
+            (λ b. inr (over-more v x s lg o b))
+            (h.1 s so)) )
+
+  -- ── One worker ────────────────────────────────────────────────────────────
+
+  abbrev Per : WS S → S.Worker → List (Ob S) → Type 0
+  Per ws v lg = (x : S.Worker) → One (slot_of S ws.life x) ws.gen v x lg
+
+  abbrev Fair : State S → List (Ob S) → Type 0
+  Fair σ lg = (v : S.Worker) → Per (σ.worker v) v lg
+
+  grown : (v : S.Worker) (ws : WS S) (lg : List (Ob S)) (o : Ob S)
+      → Per ws v lg
+      → Per ws v (lg ++ [ o ])
+  grown v ws lg o h x = one-more (slot_of S ws.life x) ws.gen v x lg o (h x)
+
+  -- Another stage and another mailbox, with the same slots.
+  restaged :
+      (v : S.Worker) (ws : WS S) (stg stg' : Stage S.St) (mb mb' : Mailbox S) (sl : Slots S)
+      (lg : List (Ob S))
+      → ws.life ≡ live stg mb sl
+      → Per ws v lg
+      → Per (record ws { life = live stg' mb' sl }) v lg
+  unfolding slot_of
+  restaged v ws stg stg' mb mb' sl lg pl h x =
+      subst (λ (l : LifeOf S). One (slot_of S l x) ws.gen v x lg) pl (h x)
+
+  -- notify writes the slot of `v` for `x`.
+  noticed : (v x : S.Worker) (ws : WS S) (n : Slot S.Code) (lg : List (Ob S))
+      → Shown S x lg n
+      → ((t : ℕ) → SlotHas S (slot_of S ws.life x) t → SlotHas S n t)
+      → Per ws v lg
+      → Per (record ws { life = with_slot S ws.life x n }) v lg
+  noticed v x ws n lg sh kp h y =
+      with_slot-cases S ws.life x y n (λ (c : Slot S.Code). One c ws.gen v y lg)
+        (λ e.
+          subst (λ (c : S.Worker). One n ws.gen v c lg) e
+            (one-set (slot_of S ws.life x) n ws.gen v x lg sh kp (h x)))
+        (h y)
+
+  -- TickBegin hands the slot of `v` for `x` to `v`.
+  taken :
+      (v x : S.Worker) (ws : WS S) (stg stg' : Stage S.St) (mb mb' : Mailbox S) (sl : Slots S)
+      (t g : ℕ) (r : Reason S.Code) (lg : List (Ob S))
+      → ws.life ≡ live stg mb sl
+      → sl x ≡ pending t g r
+      → Per ws v lg
+      → Per (record ws { life = live stg' mb' (upd S.dec_worker sl x empty) }) v
+          (lg ++ [ step_began v ws.gen (of_down t x g r) ])
+  unfolding slot_of
+  taken v x ws stg stg' mb mb' sl t g r lg pl pn h y =
+      upd_cases S.dec_worker
+        (λ (c : Slot S.Code).
+          One c ws.gen v y (lg ++ [ step_began v ws.gen (of_down t x g r) ]))
+        sl x empty y
+        (λ p.
+          subst
+            (λ (c : S.Worker).
+              One empty ws.gen v c (lg ++ [ step_began v ws.gen (of_down t x g r) ]))
+            p
+            (one-handed (sl x) ws.gen v x t g r lg pn
+              (subst (λ (l : LifeOf S). One (slot_of S l x) ws.gen v x lg) pl (h x))))
+        (λ np.
+          one-more (sl y) ws.gen v y lg (step_began v ws.gen (of_down t x g r))
+            (subst (λ (l : LifeOf S). One (slot_of S l y) ws.gen v y lg) pl (h y)))
+
+  -- ── Every worker ──────────────────────────────────────────────────────────
+
+  -- One worker is written.
+  written : (k : S.Worker) (ws : WS S) (f : S.Worker → WS S) (lg : List (Ob S))
+      → Per ws k lg
+      → ((v : S.Worker) → Per (f v) v lg)
+      → (v : S.Worker)
+      → Per (upd S.dec_worker f k ws v) v lg
+  written k ws f lg hk h v =
+      upd_cases S.dec_worker (λ (y : WS S). Per y v lg) f k ws v
+        (λ p. subst (λ (c : S.Worker). Per ws c lg) p hk)
+        (λ np. h v)
+
+  -- Every change of the model keeps what is known of every slot.
+  fair-moves : (pick : Pick S) → Moves S pick Fair
+  unfolding put_life put_worker put_slot raise lower slot_of Shown SlotHas
+  fair-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h.
+      written w (record (σ.worker w) { life = live stg (mb ++ [ (σ.seq, m) ]) sl }) σ.worker lg
+        (restaged w (σ.worker w) stg stg mb (mb ++ [ (σ.seq, m) ]) sl lg pl (h w))
+        h;
+    exhausted = λ σ lg pp e h. h;
+    ended = λ w r σ lg h.
+      written w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ.worker
+        (lg ++ [ exited w (σ.worker w).gen r ])
+        (λ x. one-ended (slot_of S (σ.worker w).life x) (σ.worker w).gen w x r lg (h w x))
+        (λ v. grown v (σ.worker v) lg (exited w (σ.worker w).gen r) (h v));
+    halted = λ r σ lg dead h v. grown v (σ.worker v) lg (runtime_stopped r) (h v);
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h.
+      written v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending σ.seq g r) })
+        σ.worker lg
+        (noticed v x (σ.worker v) (pending σ.seq g r) lg ex
+          (λ t so.
+            absurd
+              (subst (λ (c : Slot S.Code). SlotHas S c t)
+                (ap (λ (l : LifeOf S). slot_of S l x) pl ∙ pn)
+                so))
+          (h v))
+        h;
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn ex h.
+      written v (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending s g r) })
+        σ.worker lg
+        (noticed v x (σ.worker v) (pending s g r) lg ex
+          (λ t so.
+            subst (λ (c : Slot S.Code). SlotHas S c t)
+              (ap (λ (l : LifeOf S). slot_of S l x) pl ∙ pn)
+              so)
+          (h v))
+        h;
+    started = λ x σ lg ns ne dd h.
+      written x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ.worker (lg ++ [ restarted x (suc (σ.worker x).gen) ])
+        (λ y.
+          one-started (slot_of S (σ.worker x).life y) (σ.worker x).gen (suc (σ.worker x).gen) x y
+            lg (restarted x (suc (σ.worker x).gen))
+            (dead-slot S (σ.worker x).life y dd)
+            (h x y))
+        (λ v. grown v (σ.worker v) lg (restarted x (suc (σ.worker x).gen)) (h v));
+    raised = λ t σ lg h. h;
+    sup_started = λ t σ lg ns h v. grown v (σ.worker v) lg (sup_restarted t) (h v);
+    lowered = λ t σ lg ns dd h v. grown v (σ.worker v) lg (sup_exited t) (h v);
+    judged = λ t c r σ lg cs h v.
+      grown v (σ.worker v) lg (decided t c (decision S t c r σ)) (h v);
+    noted = λ t c r σ lg e h. h;
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
+      written w (record (σ.worker w) { life = live initializing mb sl }) σ.worker
+        (lg ++ [ step_began w (σ.worker w).gen of_init ])
+        (grown w (record (σ.worker w) { life = live initializing mb sl }) lg
+          (step_began w (σ.worker w).gen of_init)
+          (restaged w (σ.worker w) created initializing mb mb sl lg pl (h w)))
+        (λ v. grown v (σ.worker v) lg (step_began w (σ.worker w).gen of_init) (h v));
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h.
+      written w (record (σ.worker w) { life = live running (tail mb) sl }) σ.worker
+        (lg ++ [ step_began w (σ.worker w).gen (of_msg s) ])
+        (grown w (record (σ.worker w) { life = live running (tail mb) sl }) lg
+          (step_began w (σ.worker w).gen (of_msg s))
+          (restaged w (σ.worker w) (ready st) running mb (tail mb) sl lg pl (h w)))
+        (λ v. grown v (σ.worker v) lg (step_began w (σ.worker w).gen (of_msg s)) (h v));
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn bd h.
+      written w (record (σ.worker w) { life = live running mb (upd S.dec_worker sl x empty) })
+        σ.worker (lg ++ [ step_began w (σ.worker w).gen (of_down s x g r) ])
+        (taken w x (σ.worker w) (ready st) running mb mb sl s g r lg pl pn (h w))
+        (λ v. grown v (σ.worker v) lg (step_began w (σ.worker w).gen (of_down s x g r)) (h v));
+    out_added = λ o σ lg ig lt h. h;
+    step_done = λ w r σ lg pr al h v.
+      grown v (σ.worker v) lg (step_ended w (σ.worker w).gen (outcome r)) (h v);
+    settled = λ w st act stg mb sl σ lg pl h.
+      written w (record (σ.worker w) { life = live (ready st) mb sl }) σ.worker lg
+        (restaged w (σ.worker w) stg (ready st) mb mb sl lg pl (h w))
+        h;
+    advanced = λ dt σ lg e ns nlt h. h;
+    out_drained = λ σ lg e h. h
+  }
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- What is known of every slot after one transition from the state `σ`.
+  fair : (pick : Pick S) (inp : Input S) (σ : State S)
+      → Fair S (λ (a : S.Worker). λ (b : S.Worker). slot_of S (σ.worker a).life b)
+          (λ (a : S.Worker). (σ.worker a).gen)
+          (apply S pick inp (fresh S σ)).st
+          (apply S pick inp (fresh S σ)).log
+  unfolding fresh
+  fair pick inp σ =
+      apply-moves S wf pick
+        (Fair S (λ (a : S.Worker). λ (b : S.Worker). slot_of S (σ.worker a).life b)
+          (λ (a : S.Worker). (σ.worker a).gen))
+        (fair-moves S (λ (a : S.Worker). λ (b : S.Worker). slot_of S (σ.worker a).life b)
+          (λ (a : S.Worker). (σ.worker a).gen) pick)
+        inp (fresh S σ)
+        (λ v x. (inl refl, (λ s so. inl (so, refl))))
+
+  -- Take any state, any scheduler and any input. A slot that holds
+  -- Pending(s, g, r) after the transition held the same before it, or
+  -- Exited(x, g, r) is among the observations of the transition.
+  pub pending-exited :
+      (pick : Pick S) (inp : Input S) (σ : State S) (v x : S.Worker) (s g : ℕ)
+      (r : Reason S.Code)
+      → slot_of S ((apply S pick inp (fresh S σ)).st.worker v).life x ≡ pending s g r
+      → (slot_of S (σ.worker v).life x ≡ pending s g r)
+        ⊎ Among (exited x g r) (apply S pick inp (fresh S σ)).log
+  unfolding Shown
+  pending-exited pick inp σ v x s g r p =
+      ⊎_elim
+        (λ a. inl (sym a ∙ p))
+        (λ b.
+          inr (subst (λ (c : Slot S.Code). Shown S x (apply S pick inp (fresh S σ)).log c) p b))
+        (fair pick inp σ v x).0
+
+  -- S-5, the first half. A slot that was not pending before the transition
+  -- and holds Pending(s, g, r) after it: Exited(x, g, r) is among the
+  -- observations of the transition.
+  pub set-by-exit :
+      (pick : Pick S) (inp : Input S) (σ : State S) (v x : S.Worker) (s g : ℕ)
+      (r : Reason S.Code)
+      → is_pending (slot_of S (σ.worker v).life x) ≡ false
+      → slot_of S ((apply S pick inp (fresh S σ)).st.worker v).life x ≡ pending s g r
+      → Among (exited x g r) (apply S pick inp (fresh S σ)).log
+  unfolding is_pending
+  set-by-exit pick inp σ v x s g r np p =
+      ⊎_elim
+        (λ a. clash (ap (λ (c : Slot S.Code). is_pending c) a) np)
+        (λ b. b)
+        (pending-exited pick inp σ v x s g r p)
+
+  -- Take any state, any scheduler and any input. A slot of `v` for `x` that
+  -- was pending with the number `s` before the transition is pending with
+  -- that number after it, and the generation of `v` is the same; or a step
+  -- of that generation began with the Down of that number for `x`; or that
+  -- generation exited.
+  pub pending-fate :
+      (pick : Pick S) (inp : Input S) (σ : State S) (v x : S.Worker) (s g : ℕ)
+      (r : Reason S.Code)
+      → slot_of S (σ.worker v).life x ≡ pending s g r
+      → (SlotHas S (slot_of S ((apply S pick inp (fresh S σ)).st.worker v).life x) s
+          × (((apply S pick inp (fresh S σ)).st.worker v).gen ≡ (σ.worker v).gen))
+        ⊎ (Handed S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen x s
+            ⊎ Left S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen)
+  unfolding SlotHas
+  pending-fate pick inp σ v x s g r p =
+      (fair pick inp σ v x).1 s (subst (λ (c : Slot S.Code). SlotHas S c s) (sym p) refl)
+
+  -- S-5, the second half. A slot that was pending before the transition and
+  -- is not pending after it: it was handed to the watcher, or the generation
+  -- of the watcher exited.
+  pub emptied-by :
+      (pick : Pick S) (inp : Input S) (σ : State S) (v x : S.Worker) (s g : ℕ)
+      (r : Reason S.Code)
+      → slot_of S (σ.worker v).life x ≡ pending s g r
+      → is_pending (slot_of S ((apply S pick inp (fresh S σ)).st.worker v).life x) ≡ false
+      → Handed S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen x s
+        ⊎ Left S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen
+  emptied-by pick inp σ v x s g r p np =
+      ⊎_elim
+        (λ a.
+          clash
+            (slothas-pending S
+              (slot_of S ((apply S pick inp (fresh S σ)).st.worker v).life x) s a.0)
+            np)
+        (λ b. b)
+        (pending-fate pick inp σ v x s g r p)

@@ -308,7 +308,7 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
         (λ np. within-remove S.dec_worker x w np (gap hi lo σ) σ.queue)
         h;
     halted = λ r σ lg dead h. (h.0, (λ e l. clash l (dead w)));
-    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne h.
+    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne ex h.
       point v
         (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending σ.seq g' r) })
         σ.worker (gap hi lo σ) (gap hi lo σ) σ.queue (wake_stage S stg v σ.queue)
@@ -316,7 +316,7 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
         (λ t. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
         (within-wake S stg v (gap hi lo σ) w σ.queue)
         h;
-    slot_kept = λ v x g' r stg mb sl k s g'' r' σ lg ns px pl pn h.
+    slot_kept = λ v x g' r stg mb sl k s g'' r' σ lg ns px pl pn ex h.
       point v (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending s g' r) })
         σ.worker (gap hi lo σ) (gap hi lo σ) σ.queue σ.queue
         refl
