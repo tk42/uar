@@ -1,0 +1,94 @@
+-- S-11 (docs/semantics.md, section 8): the outputs that Drained has returned,
+-- joined in the order in which they were returned, are `drained`.
+--
+-- Stated for rows of host operations, with the answers that the host gets
+-- (Uar/Host.antt). A tick gives the host no outputs, and its inputs are those
+-- of a step, which do not touch `drained`. An operation of the host is one
+-- input, and Uar/Outputs.antt says what that adds to `drained`.
+from std.Bool use Bool
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use cond_holds
+from uar.Uar.Host use
+    Actors, Call, Op, answer, answers, body, call_emit, call_input, call_send, inputs, op_host,
+    op_tick, perform, play, reply, step_result, tick_out
+from uar.Uar.Io use
+    ctx_emit_in, ctx_send_in, done, emit_result, invalid, no_step, of_host, of_step, send_result,
+    start_init, start_step, tick_begin_in
+from uar.Uar.Outputs use handed, returned, run-returned
+from uar.Uar.Progress use begins
+from uar.Uar.Step use Acc, HostOutOf, Out, Pick, ResultOf, apply, fresh, host, tick_begin
+from uar.Uar.Types use Phase, Spec, active, init, stopped, stopping
+
+mod _ (S : Spec) where
+  -- The outputs that a row of answers hands to the host, in order.
+  unfoldable pub collected : List (HostOutOf S) → List S.Out
+  collected [] = []
+  collected (o ∷ os) = handed S o ++ collected os
+
+  -- ── A tick hands over nothing ─────────────────────────────────────────────
+
+  tick_out-quiet : (b : Bool) (ph : Phase) → handed S (tick_out S b ph) ≡ []
+  unfolding tick_out handed
+  tick_out-quiet b active = cond_holds (λ (o : HostOutOf S). handed S o ≡ []) b refl refl
+  tick_out-quiet b (stopping r) = cond_holds (λ (o : HostOutOf S). handed S o ≡ []) b refl refl
+  tick_out-quiet b (stopped r) = refl
+
+  body-quiet : (pick : Pick S) (cs : List (Call S)) (r : ResultOf S) (a : Acc S)
+      → returned S pick (body S cs r) a ≡ []
+  unfolding body call_input returned
+  body-quiet pick [] r a = refl
+  body-quiet pick (call_send d m e ∷ cs) r a =
+      body-quiet pick cs r (apply S pick (of_step (ctx_send_in d m e)) a)
+  body-quiet pick (call_emit o ∷ cs) r a =
+      body-quiet pick cs r (apply S pick (of_step (ctx_emit_in o)) a)
+
+  reply-quiet : (pick : Pick S) (act : Actors S) (o : Out S) (a : Acc S)
+      → returned S pick (reply S act o) a ≡ []
+  unfolding reply returned
+  reply-quiet pick act (start_init x k) a = refl
+  reply-quiet pick act (start_step x st e) a =
+      body-quiet pick (act.on_step x st e).0 (step_result S (act.on_step x st e).1) a
+  reply-quiet pick act no_step a = refl
+  reply-quiet pick act (send_result r) a = refl
+  reply-quiet pick act (emit_result r) a = refl
+  reply-quiet pick act done a = refl
+  reply-quiet pick act invalid a = refl
+
+  -- ── Operations ────────────────────────────────────────────────────────────
+
+  -- What an operation adds to `drained` is what its answer hands over.
+  perform-drawn : (pick : Pick S) (op : Op S) (a : Acc S)
+      → (perform S pick op a).st.drained ≡ a.st.drained ++ handed S (answer S pick op a.st)
+  unfolding perform inputs answer returned
+  perform-drawn pick (op_tick act) a =
+      run-returned S pick (inputs S pick (op_tick act) a.st) a
+      ∙ ap (λ (l : List S.Out). a.st.drained ++ l)
+          (reply-quiet pick act (tick_begin S pick a.st).out
+              (apply S pick (of_step tick_begin_in) a)
+            ∙ sym
+                (tick_out-quiet (begins (tick_begin S pick a.st).out)
+                  (perform S pick (op_tick act) (fresh S a.st)).st.phase))
+  perform-drawn pick (op_host i) a =
+      run-returned S pick [ of_host i ] a
+      ∙ ap (λ (l : List S.Out). a.st.drained ++ l) (append-nil (handed S (host S i a.st).out))
+
+  play-drawn : (pick : Pick S) (ops : List (Op S)) (a : Acc S)
+      → (play S pick ops a).st.drained ≡ a.st.drained ++ collected (answers S pick ops a)
+  unfolding play answers collected
+  play-drawn pick [] a = sym (append-nil a.st.drained)
+  play-drawn pick (op ∷ ops) a =
+      play-drawn pick ops (perform S pick op a)
+      ∙ ap (λ (l : List S.Out). l ++ collected (answers S pick ops (perform S pick op a)))
+          (perform-drawn pick op a)
+      ∙ append_assoc a.st.drained (handed S (answer S pick op a.st))
+          (collected (answers S pick ops (perform S pick op a)))
+
+  -- S-11. After any row of operations from the initial state, under any
+  -- scheduler, the outputs that the answers have handed to the host, joined
+  -- in order, are `drained`.
+  pub drained-is-collected : (pick : Pick S) (ops : List (Op S))
+      → collected (answers S pick ops (fresh S (init S)))
+        ≡ (play S pick ops (fresh S (init S))).st.drained
+  unfolding fresh init
+  drained-is-collected pick ops = sym (play-drawn pick ops (fresh S (init S)))

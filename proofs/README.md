@@ -20,7 +20,7 @@ on the Rattle implementation.
     src/Uar/Model.antt     `unfolding model`: all that the model computes with
     src/Uar/Cases.antt     case analysis on a test
     src/Uar/Tree.antt      what a declared tree must satisfy; subtrees
-    src/Uar/Outputs.antt   proof of I-12
+    src/Uar/Outputs.antt   proof of I-12, and of S-11 for rows of inputs
     src/Uar/Running.antt   proof of I-5 and I-7
     src/Uar/Due.antt       proof of I-6
     src/Uar/Progress.antt  TickBegin begins a step for a worker of the queue
@@ -39,6 +39,7 @@ on the Rattle implementation.
     src/Uar/Waiting.antt   proof of BW-1
     src/Uar/Handing.antt   proof of BW-2
     src/Uar/Delivery.antt  proof of BW-3
+    src/Uar/Drained.antt   proof of S-11
     src/Uar/Host.antt      host operations; none of their inputs is refused
     src/Uar/Example.antt   a small tree, and runs of the model on it
     src/Uar/Nested.antt    a tree of two levels, and runs of the model on it

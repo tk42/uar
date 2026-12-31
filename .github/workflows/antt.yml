@@ -125,6 +125,8 @@ jobs:
             uar.Uar.Waiting.bw1 \
             uar.Uar.Handing.bw2 \
             uar.Uar.Delivery.bw3 \
+            uar.Uar.Outputs.reachable-returned \
+            uar.Uar.Drained.drained-is-collected \
             uar.Uar.Restarts.decided-not-shutdown \
             uar.Uar.Restarts.start_worker-fresh \
             uar.Uar.Example.scenario-answers-is \
