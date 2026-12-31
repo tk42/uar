@@ -24,7 +24,7 @@ from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], length, tail, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Nat use suc, zero, ℕ
-from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Option use Option, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Cases use clash, cond_holds, either, ltb-irrefl, ltb-self, ltb-step, ltb-zero, never
 from uar.Uar.Due use Queued, reachable-queued, run-queued
