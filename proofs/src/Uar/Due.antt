@@ -12,7 +12,7 @@ from std.Logic use dite
 from std.Nat use suc, suc-ne-zero, zero, ℕ, ◌+◌, ◌-◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-from uar.Uar.Cases use choose_holds, clash, cond_cases, cond_holds, ite_holds, never
+from uar.Uar.Cases use choose_holds, clash, cond_cases, cond_holds, ite_holds, never, pos-suc
 from uar.Uar.Io use
     HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, dest_rid,
     dest_worker, drain_in, fail, init_err, init_ok, inject_in, next, of_host, of_step, outcome,
@@ -50,11 +50,6 @@ flag false = zero
 unfoldable pub is_pending : {Code : Type 0} → Slot Code → Bool
 is_pending empty = false
 is_pending (pending s g r) = true
-
-pos-suc : (n : ℕ) → pos n ≡ true → (k : ℕ) × (n ≡ suc k)
-unfolding pos
-pos-suc zero h = never h
-pos-suc (suc k) h = (k, refl)
 
 mod _ (S : Spec) where
   -- The generation has not begun init, or is ready and has a pending event.

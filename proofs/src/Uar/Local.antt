@@ -1,0 +1,678 @@
+-- Invariants that speak of one worker at a time.
+--
+-- A property `G w l` of a worker and its generation (`no_gen`, or the stage,
+-- the mailbox and the slots) holds of every worker in every reachable state,
+-- if the eight changes that the model makes to a generation keep it. `Local`
+-- lists the eight. The proof goes through the definitions of Uar/Step.antt
+-- once, for any such property; I-4 and the bound of I-3 are instances
+-- (Uar/Mailbox.antt).
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], length, reverse, tail, ◌++◌, ◌∷◌
+from std.Nat use suc, ℕ, ◌+◌, ◌-◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌≡◌
+from uar.Uar.Cases use choose_holds, cond_cases, cond_holds, ite_holds, pos-suc
+from uar.Uar.Io use
+    HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, dest_rid,
+    dest_worker, drain_in, fail, init_err, init_ok, inject_in, next, of_host, of_step, outcome,
+    shutdown_in, step_ended, stop_self, sup_exited, sup_restarted, tick_begin_in, tick_end_in,
+    to_addr
+from uar.Uar.Queue use count, enqueue, remove
+from uar.Uar.Step use
+    Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Out, Pick, Result, ResultOf, Send,
+    Slots, WS, adv_result, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot,
+    below, climb, ctx_emit, ctx_send, decide, decision, deliver, deliver_life, deliver_live,
+    deliver_phase, do_advance, do_drain, do_inject, do_restart, do_shutdown, end_active,
+    end_each, end_generation, end_if_live, end_phase, end_stopping, fresh, gen_ok, halt,
+    halt_if_stopping, host, idle, in_step_of, kill_subtree, least_slot, live_below, lower,
+    next_event, notify, notify_all, notify_each, notify_life, notify_one, notify_slot, nothing,
+    on_state, put_life, put_slot, put_worker, raise, run, say, settle, settle_life, shut_result,
+    start_below, start_node, start_subtree, start_worker, step, take_msg, take_slot, terminate,
+    tick_begin, tick_end, tick_end_at, tick_end_of, unless_stopped, wake_stage, with_slot
+from uar.Uar.Types use
+    Phase, Reason, Slot, Spec, Stage, State, StopReason, active, counter_exhausted, created, empty,
+    eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped, live, ltb,
+    no_gen, normal, pending, pos, ready, restart_limit, root_restart_limit, running, shutdown,
+    stopped, stopping
+from uar.Uar.Update use upd, upd_cases
+
+-- The changes that the model makes to the generation of a worker.
+pub record Local (S : Spec) (G : S.Worker → LifeOf S → Type 0) : Type 0 where
+  -- endGeneration
+  pub ended : (w : S.Worker) → G w no_gen
+  -- startWorker, and the initial state
+  pub started : (w : S.Worker) → G w (live created [] (λ y. empty))
+  -- notify: the slot for a watched worker becomes pending, or is overwritten
+  pub notified :
+      (w : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (s g : ℕ)
+      (r : Reason S.Code) (k : ℕ)
+      → count S.dec_worker x (S.watches w) ≡ suc k
+      → G w (live stg mb sl)
+      → G w (live stg mb (upd S.dec_worker sl x (pending s g r)))
+  -- deliver: a message that the worker accepts, into a mailbox that is not full
+  pub accepted :
+      (w : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S) (s : ℕ) (m : S.Msg)
+      → S.accepts w m ≡ true
+      → ltb (length mb) (S.cap w) ≡ true
+      → G w (live stg mb sl)
+      → G w (live stg (mb ++ [ (s, m) ]) sl)
+  -- TickBegin: init begins
+  pub init_begun : (w : S.Worker) (mb : Mailbox S) (sl : Slots S)
+      → G w (live created mb sl)
+      → G w (live initializing mb sl)
+  -- TickBegin: the message at the head is taken
+  pub msg_taken : (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S)
+      → G w (live (ready st) mb sl)
+      → G w (live running (tail mb) sl)
+  -- TickBegin: the Down for `x` is taken
+  pub down_taken : (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (x : S.Worker)
+      → G w (live (ready st) mb sl)
+      → G w (live running mb (upd S.dec_worker sl x empty))
+  -- TickEnd: the generation goes on, ready
+  pub settled : (w : S.Worker) (stg : Stage S.St) (st : S.St) (mb : Mailbox S) (sl : Slots S)
+      → G w (live stg mb sl)
+      → G w (live (ready st) mb sl)
+
+-- The property holds of every worker.
+abbrev pub Each : (S : Spec) → (S.Worker → LifeOf S → Type 0) → State S → Type 0
+Each S G σ = (w : S.Worker) → G w (σ.worker w).life
+
+mod _ (S : Spec) (G : S.Worker → LifeOf S → Type 0) (lc : Local S G) where
+  -- ── A state with the same workers, or with one worker changed ─────────────
+
+  each-same : (σ τ : State S) → τ.worker ≡ σ.worker → Each S G σ → Each S G τ
+  each-same σ τ pw h = λ w. subst (λ (f : S.Worker → WS S). G w (f w).life) (sym pw) (h w)
+
+  each-point : (w : S.Worker) (ws : WS S) (σ τ : State S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → Each S G σ
+      → G w ws.life
+      → Each S G τ
+  each-point w ws σ τ pw h hw = λ v.
+      subst (λ (f : S.Worker → WS S). G v (f v).life) (sym pw)
+        (upd_cases S.dec_worker (λ (y : WS S). G v y.life) σ.worker w ws v
+          (λ e. subst (λ (k : S.Worker). G k ws.life) e hw)
+          (λ ne. h v))
+
+  on_state-each : (f : State S → State S)
+      → ((σ : State S) → (f σ).worker ≡ σ.worker)
+      → (a : Acc S)
+      → Each S G a.st
+      → Each S G (on_state S f a).st
+  unfolding on_state
+  on_state-each f pw a h = each-same a.st (f a.st) (pw a.st) h
+
+  unless_stopped-each : (f : Acc S → Acc S)
+      → ((b : Acc S) → Each S G b.st → Each S G (f b).st)
+      → (a : Acc S)
+      → Each S G a.st
+      → Each S G (unless_stopped S f a).st
+  unfolding unless_stopped
+  unless_stopped-each f g a h =
+      cond_holds (λ (y : Acc S). Each S G y.st) (is_stopped a.st.phase) h (g a h)
+
+  -- ── Sections 4.3 and 4.7: endGeneration and halt ──────────────────────────
+
+  end_generation-each : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Each S G a.st
+      → Each S G (end_generation S w r a).st
+  unfolding end_generation say on_state put_worker
+  end_generation-each w r a h =
+      each-point w (record (a.st.worker w) { life = no_gen; last_reason = some r }) a.st
+        (end_generation S w r a).st refl h (lc.ended w)
+
+  end_if_live-each : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Each S G a.st
+      → Each S G (end_if_live S w r a).st
+  unfolding end_if_live
+  end_if_live-each w r a h =
+      cond_holds (λ (y : Acc S). Each S G y.st) (is_live (a.st.worker w).life)
+        (end_generation-each w r a h) h
+
+  end_each-each : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Each S G a.st
+      → Each S G (end_each S xs r a).st
+  unfolding end_each
+  end_each-each [] r a h = h
+  end_each-each (x ∷ xs) r a h = end_each-each xs r (end_if_live S x r a) (end_if_live-each x r a h)
+
+  halt-each : (r : StopReason) (a : Acc S) → Each S G a.st → Each S G (halt S r a).st
+  unfolding halt say on_state
+  halt-each r a h =
+      each-same (end_each S (reverse S.workers) shutdown a).st (halt S r a).st refl
+        (end_each-each (reverse S.workers) shutdown a h)
+
+  -- ── Section 4.4: notify ───────────────────────────────────────────────────
+
+  with_slot-each :
+      (v : S.Worker) (l : LifeOf S) (x : S.Worker) (s g : ℕ) (r : Reason S.Code) (k : ℕ)
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → G v l
+      → G v (with_slot S l x (pending s g r))
+  unfolding with_slot
+  with_slot-each v no_gen x s g r k px hv = hv
+  with_slot-each v (live stg mb sl) x s g r k px hv = lc.notified v stg mb sl x s g r k px hv
+
+  put_slot-each : (v x : S.Worker) (s g : ℕ) (r : Reason S.Code) (k : ℕ) (σ : State S)
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → Each S G σ
+      → Each S G (put_slot S v x (pending s g r) σ)
+  unfolding put_slot put_life put_worker
+  put_slot-each v x s g r k σ px h =
+      each-point v (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending s g r) })
+        σ (put_slot S v x (pending s g r) σ) refl h
+        (with_slot-each v (σ.worker v).life x s g r k px (h v))
+
+  slot-set-each : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (k : ℕ)
+      (σ : State S)
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → Each S G σ
+      → Each S G (record (put_slot S v x (pending σ.seq g r) σ) {
+            seq = suc σ.seq;
+            queue = wake_stage S stg v σ.queue
+          })
+  slot-set-each v x g r stg k σ px h =
+      each-same (put_slot S v x (pending σ.seq g r) σ)
+        (record (put_slot S v x (pending σ.seq g r) σ) {
+          seq = suc σ.seq;
+          queue = wake_stage S stg v σ.queue
+        })
+        refl (put_slot-each v x σ.seq g r k σ px h)
+
+  notify_slot-each :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (n : Slot S.Code) (k : ℕ)
+      (a : Acc S)
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → Each S G a.st
+      → Each S G (notify_slot S v x g r stg n a).st
+  unfolding notify_slot on_state
+  notify_slot-each v x g r stg empty k a px h =
+      cond_holds (λ (y : Acc S). Each S G y.st) (eqb a.st.seq S.seq_max)
+        (halt-each counter_exhausted a h)
+        (slot-set-each v x g r stg k a.st px h)
+  notify_slot-each v x g r stg (pending s g' r') k a px h = put_slot-each v x s g r k a.st px h
+
+  notify_life-each :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (k : ℕ) (a : Acc S)
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → Each S G a.st
+      → Each S G (notify_life S v x g r l a).st
+  unfolding notify_life
+  notify_life-each v x g r no_gen k a px h = h
+  notify_life-each v x g r (live stg mb sl) k a px h = notify_slot-each v x g r stg (sl x) k a px h
+
+  notify_one-each : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Each S G a.st
+      → Each S G (notify_one S v x g r a).st
+  unfolding notify_one
+  notify_one-each v x g r a h =
+      cond_holds (λ (y : Acc S). Each S G y.st) (is_stopped a.st.phase) h
+        (cond_cases (λ (y : Acc S). Each S G y.st) (pos (count S.dec_worker x (S.watches v)))
+          (λ e.
+            notify_life-each v x g r (a.st.worker v).life
+              (pos-suc (count S.dec_worker x (S.watches v)) e).0 a
+              (pos-suc (count S.dec_worker x (S.watches v)) e).1 h)
+          (λ e. h))
+
+  notify_each-each : (vs : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Each S G a.st
+      → Each S G (notify_each S vs x g r a).st
+  unfolding notify_each
+  notify_each-each [] x g r a h = h
+  notify_each-each (v ∷ vs) x g r a h =
+      notify_each-each vs x g r (notify_one S v x g r a) (notify_one-each v x g r a h)
+
+  notify-each : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Each S G a.st
+      → Each S G (notify S x g r a).st
+  unfolding notify
+  notify-each x g r a h = notify_each-each S.workers x g r a h
+
+  -- ── Section 4.5: startWorker and startSubtree ─────────────────────────────
+
+  started-each : (x : S.Worker) (ws : WS S) (σ : State S)
+      → G x ws.life
+      → Each S G σ
+      → Each S G (record (put_worker S x ws σ) { queue = enqueue S.dec_worker x σ.queue })
+  unfolding put_worker
+  started-each x ws σ hx h =
+      each-point x ws σ
+        (record (put_worker S x ws σ) { queue = enqueue S.dec_worker x σ.queue })
+        refl h hx
+
+  start_worker-each : (x : S.Worker) (a : Acc S) → Each S G a.st → Each S G (start_worker S x a).st
+  unfolding start_worker say on_state
+  start_worker-each x a h =
+      cond_holds (λ (y : Acc S). Each S G y.st) (is_stopped a.st.phase) h
+        (cond_holds (λ (y : Acc S). Each S G y.st) (eqb (a.st.worker x).gen S.gen_max)
+          (halt-each counter_exhausted a h)
+          (started-each x
+            (record {
+              gen = suc (a.st.worker x).gen;
+              life = live created [] (λ y. empty);
+              last_reason = (a.st.worker x).last_reason
+            })
+            a.st (lc.started x) h))
+
+  start_below-each : (s : S.Sup) (xs : List S.Worker) (a : Acc S)
+      → Each S G a.st
+      → Each S G (start_below S s xs a).st
+  unfolding start_below
+  start_below-each s [] a h = h
+  start_below-each s (x ∷ xs) a h =
+      start_below-each s xs (cond (below S s x) (start_worker S x a) a)
+        (cond_holds (λ (y : Acc S). Each S G y.st) (below S s x) (start_worker-each x a h) h)
+
+  raised-each : (s : S.Sup) (a : Acc S) → Each S G a.st → Each S G (on_state S (raise S s) a).st
+  unfolding raise
+  raised-each s a h = on_state-each (raise S s) (λ σ. refl) a h
+
+  start_subtree-each : (s : S.Sup) (a : Acc S)
+      → Each S G a.st
+      → Each S G (start_subtree S s a).st
+  unfolding start_subtree say
+  start_subtree-each s a h =
+      unless_stopped-each (say S (sup_restarted s)) (λ b hb. hb)
+        (start_below S s S.workers (on_state S (raise S s) a))
+        (start_below-each s S.workers (on_state S (raise S s) a) (raised-each s a h))
+
+  -- ── Section 4.6: decide and escalate ──────────────────────────────────────
+
+  start_node-each : (nd : NodeOf S) (a : Acc S) → Each S G a.st → Each S G (start_node S nd a).st
+  unfolding start_node
+  start_node-each (a_worker w) a h = start_worker-each w a h
+  start_node-each (a_sup t) a h = start_subtree-each t a h
+
+  do_restart-each : (s : S.Sup) (nd : NodeOf S) (a : Acc S)
+      → Each S G a.st
+      → Each S G (do_restart S s nd a).st
+  unfolding do_restart
+  do_restart-each s nd a h = start_node-each nd _ (on_state-each _ (λ σ. refl) a h)
+
+  notify_all-each : (xs : List S.Worker) (a : Acc S)
+      → Each S G a.st
+      → Each S G (notify_all S xs a).st
+  unfolding notify_all
+  notify_all-each [] a h = h
+  notify_all-each (x ∷ xs) a h =
+      notify_all-each xs (notify S x (a.st.worker x).gen shutdown a)
+        (notify-each x (a.st.worker x).gen shutdown a h)
+
+  lowered-each : (s : S.Sup) (b : Acc S)
+      → Each S G b.st
+      → Each S G (say S (sup_exited s) (on_state S (lower S s) b)).st
+  unfolding say lower
+  lowered-each s b h = on_state-each (lower S s) (λ σ. refl) b h
+
+  kill_subtree-each : (s : S.Sup) (a : Acc S)
+      → Each S G a.st
+      → Each S G (kill_subtree S s a).st
+  unfolding kill_subtree
+  kill_subtree-each s a h =
+      unless_stopped-each (λ b. say S (sup_exited s) (on_state S (lower S s) b)) (lowered-each s)
+        (notify_all S (live_below S s a.st (reverse S.workers))
+          (end_each S (live_below S s a.st (reverse S.workers)) shutdown a))
+        (notify_all-each (live_below S s a.st (reverse S.workers))
+          (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
+          (end_each-each (live_below S s a.st (reverse S.workers)) shutdown a h))
+
+  climb-each : (s : S.Sup) (ps : List S.Sup) (a : Acc S)
+      → Each S G a.st
+      → Each S G (climb S s ps a).st
+  unfolding climb say
+  climb-each s [] a h =
+      unless_stopped-each (halt S root_restart_limit) (halt-each root_restart_limit)
+        (kill_subtree S s a) (kill_subtree-each s a h)
+  climb-each s (p ∷ ps) a h =
+      cond_holds (λ (y : Acc S). Each S G y.st) (is_stopped (kill_subtree S s a).st.phase)
+        (kill_subtree-each s a h)
+        (choose_holds (λ (y : Acc S). Each S G y.st)
+          (decision S p (a_sup s) restart_limit (kill_subtree S s a).st)
+          (kill_subtree-each s a h)
+          (do_restart-each p (a_sup s) _ (kill_subtree-each s a h))
+          (climb-each p ps _ (kill_subtree-each s a h)))
+
+  decide-each : (s : S.Sup) (nd : NodeOf S) (r : Reason S.Code) (a : Acc S)
+      → Each S G a.st
+      → Each S G (decide S s nd r a).st
+  unfolding decide say
+  decide-each s nd r a h =
+      choose_holds (λ (y : Acc S). Each S G y.st) (decision S s nd r a.st)
+        h
+        (do_restart-each s nd _ h)
+        (climb-each s (S.ancestors s) _ h)
+
+  terminate-each : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Each S G a.st
+      → Each S G (terminate S w r a).st
+  unfolding terminate
+  terminate-each w r a h =
+      unless_stopped-each (decide S (S.parent w) (a_worker w) r)
+        (decide-each (S.parent w) (a_worker w) r)
+        (notify S w (a.st.worker w).gen r (end_generation S w r a))
+        (notify-each w (a.st.worker w).gen r (end_generation S w r a)
+          (end_generation-each w r a h))
+
+  -- ── Section 4.2: deliver ──────────────────────────────────────────────────
+
+  accepted-each :
+      (w : S.Worker) (m : S.Msg) (σ : State S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      → G w (live stg (mb ++ [ (σ.seq, m) ]) sl)
+      → Each S G σ
+      → Each S G (record (put_life S w (live stg (mb ++ [ (σ.seq, m) ]) sl) σ) {
+            seq = suc σ.seq;
+            queue = wake_stage S stg w σ.queue
+          })
+  unfolding put_life put_worker
+  accepted-each w m σ stg mb sl hw h =
+      each-point w (record (σ.worker w) { life = live stg (mb ++ [ (σ.seq, m) ]) sl }) σ
+        (record (put_life S w (live stg (mb ++ [ (σ.seq, m) ]) sl) σ) {
+          seq = suc σ.seq;
+          queue = wake_stage S stg w σ.queue
+        })
+        refl h hw
+
+  deliver_live-each :
+      (w : S.Worker) (m : S.Msg) (σ : State S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      → S.accepts w m ≡ true
+      → G w (live stg mb sl)
+      → Each S G σ
+      → Each S G (deliver_live S w m σ stg mb sl).0
+  unfolding deliver_live
+  deliver_live-each w m σ stg mb sl ha hw h =
+      cond_cases (λ (p : State S × Send S). Each S G p.0) (ltb (length mb) (S.cap w))
+        (λ lt.
+          cond_holds (λ (p : State S × Send S). Each S G p.0) (eqb σ.seq S.seq_max)
+            (each-same σ (record σ { phase = stopping counter_exhausted }) refl h)
+            (accepted-each w m σ stg mb sl (lc.accepted w stg mb sl σ.seq m ha lt hw) h))
+        (λ e. h)
+
+  deliver_life-each : (d : DestOf S) (w : S.Worker) (m : S.Msg) (σ : State S) (l : LifeOf S)
+      → S.accepts w m ≡ true
+      → G w l
+      → Each S G σ
+      → Each S G (deliver_life S d w m σ l).0
+  unfolding deliver_life
+  deliver_life-each d w m σ no_gen ha hw h = h
+  deliver_life-each d w m σ (live stg mb sl) ha hw h =
+      cond_holds (λ (p : State S × Send S). Each S G p.0) (gen_ok S d (σ.worker w).gen)
+        (deliver_live-each w m σ stg mb sl ha hw h) h
+
+  deliver_phase-each : (d : DestOf S) (m : S.Msg) (σ : State S) (ph : Phase)
+      → S.accepts (dest_worker d) m ≡ true
+      → Each S G σ
+      → Each S G (deliver_phase S d m σ ph).0
+  unfolding deliver_phase
+  deliver_phase-each d m σ active ha h =
+      deliver_life-each d (dest_worker d) m σ (σ.worker (dest_worker d)).life ha
+        (h (dest_worker d)) h
+  deliver_phase-each d m σ (stopping r) ha h = h
+  deliver_phase-each d m σ (stopped r) ha h = h
+
+  deliver-each : (d : DestOf S) (m : S.Msg) (σ : State S)
+      → S.accepts (dest_worker d) m ≡ true
+      → Each S G σ
+      → Each S G (deliver S d m σ).0
+  unfolding deliver
+  deliver-each d m σ ha h =
+      ite_holds (λ (p : State S × Send S). Each S G p.0) (S.dec_rid (dest_rid d) S.rid)
+        (deliver_phase-each d m σ σ.phase ha h) h
+
+  -- ── Section 5.1: TickBegin ────────────────────────────────────────────────
+
+  begun-each : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → G w l
+      → Each S G σ
+      → Each S G (record (put_life S w l σ) {
+            running = some w;
+            queue = remove S.dec_worker w σ.queue
+          })
+  unfolding put_life put_worker
+  begun-each w σ l hw h =
+      each-point w (record (σ.worker w) { life = l }) σ
+        (record (put_life S w l σ) { running = some w; queue = remove S.dec_worker w σ.queue })
+        refl h hw
+
+  begin_slot-each :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S) (x : S.Worker)
+      (n : Slot S.Code)
+      → G w (live (ready st) mb sl)
+      → Each S G σ
+      → Each S G (begin_slot S w st mb sl σ x n).state
+  unfolding begin_slot idle
+  begin_slot-each w st mb sl σ x empty hw h = h
+  begin_slot-each w st mb sl σ x (pending s g r) hw h =
+      begun-each w σ (live running mb (upd S.dec_worker sl x empty))
+        (lc.down_taken w st mb sl x hw) h
+
+  begin_ready-each :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
+      (n : Next S.Worker S.Msg)
+      → G w (live (ready st) mb sl)
+      → Each S G σ
+      → Each S G (begin_ready S w st mb sl σ n).state
+  unfolding begin_ready idle
+  begin_ready-each w st mb sl σ nothing hw h = h
+  begin_ready-each w st mb sl σ (take_msg s m) hw h =
+      begun-each w σ (live running (tail mb) sl) (lc.msg_taken w st mb sl hw) h
+  begin_ready-each w st mb sl σ (take_slot x) hw h = begin_slot-each w st mb sl σ x (sl x) hw h
+
+  begin_life-each : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → G w l
+      → Each S G σ
+      → Each S G (begin_life S w σ l).state
+  unfolding begin_life idle
+  begin_life-each w σ no_gen hw h = h
+  begin_life-each w σ (live created mb sl) hw h =
+      begun-each w σ (live initializing mb sl) (lc.init_begun w mb sl hw) h
+  begin_life-each w σ (live initializing mb sl) hw h = h
+  begin_life-each w σ (live (ready st) mb sl) hw h =
+      begin_ready-each w st mb sl σ (next_event S mb (least_slot S (S.watches w) sl)) hw h
+  begin_life-each w σ (live running mb sl) hw h = h
+
+  begin_pick-each : (σ : State S) (o : Option S.Worker)
+      → Each S G σ
+      → Each S G (begin_pick S σ o).state
+  unfolding begin_pick idle
+  begin_pick-each σ none h = h
+  begin_pick-each σ (some w) h = begin_life-each w σ (σ.worker w).life (h w) h
+
+  tick_begin-each : (pick : Pick S) (σ : State S)
+      → Each S G σ
+      → Each S G (tick_begin S pick σ).state
+  unfolding tick_begin idle
+  tick_begin-each pick σ h =
+      cond_holds (λ (x : Result S (Out S)). Each S G x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Each S G x.state) (is_stopped σ.phase)
+          h (begin_pick-each σ (pick σ.queue) h))
+        h
+
+  -- ── Section 5.2: CtxSend and CtxEmit ──────────────────────────────────────
+
+  ctx_send-each : (d : DestOf S) (m : S.Msg) (σ : State S)
+      → S.accepts (dest_worker d) m ≡ true
+      → Each S G σ
+      → Each S G (ctx_send S d m σ).state
+  unfolding ctx_send idle
+  ctx_send-each d m σ ha h =
+      cond_holds (λ (x : Result S (Out S)). Each S G x.state) (in_step_of S σ σ.running)
+        (deliver-each d m σ ha h) h
+
+  ctx_emit-each : (o : S.Out) (σ : State S) → Each S G σ → Each S G (ctx_emit S o σ).state
+  unfolding ctx_emit idle
+  ctx_emit-each o σ h =
+      cond_holds (λ (x : Result S (Out S)). Each S G x.state) (in_step_of S σ σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Each S G x.state) (ltb (length σ.outbox) S.k_out)
+          (each-same σ (record σ { outbox = σ.outbox ++ [ o ]; emitted = σ.emitted ++ [ o ] })
+            refl h)
+          h)
+        h
+
+  -- ── Section 5.3: TickEnd ──────────────────────────────────────────────────
+
+  settle_life-each : (w : S.Worker) (st : S.St) (act : Bool) (l : LifeOf S) (σ : State S)
+      → G w l
+      → Each S G σ
+      → Each S G (settle_life S w st act l σ)
+  unfolding settle_life put_life put_worker
+  settle_life-each w st act no_gen σ hw h = h
+  settle_life-each w st act (live stg mb sl) σ hw h =
+      each-point w (record (σ.worker w) { life = live (ready st) mb sl }) σ
+        (settle_life S w st act (live stg mb sl) σ)
+        refl h (lc.settled w stg st mb sl hw)
+
+  settle-each : (w : S.Worker) (st : S.St) (act : Bool) (a : Acc S)
+      → Each S G a.st
+      → Each S G (settle S w st act a).st
+  unfolding settle on_state
+  settle-each w st act a h = settle_life-each w st act (a.st.worker w).life a.st (h w) h
+
+  end_active-each : (w : S.Worker) (r : ResultOf S) (a : Acc S)
+      → Each S G a.st
+      → Each S G (end_active S w r a).st
+  unfolding end_active
+  end_active-each w (init_ok st) a h = settle-each w st true a h
+  end_active-each w (init_err c) a h = terminate-each w (failed c) a h
+  end_active-each w (next st) a h = settle-each w st true a h
+  end_active-each w stop_self a h = terminate-each w normal a h
+  end_active-each w (fail c) a h = terminate-each w (failed c) a h
+
+  end_stopping-each : (w : S.Worker) (sr : StopReason) (r : ResultOf S) (a : Acc S)
+      → Each S G a.st
+      → Each S G (end_stopping S w sr r a).st
+  unfolding end_stopping
+  end_stopping-each w sr (init_ok st) a h = h
+  end_stopping-each w sr (init_err c) a h = h
+  end_stopping-each w sr (next st) a h =
+      halt-each sr (settle S w st false a) (settle-each w st false a h)
+  end_stopping-each w sr stop_self a h =
+      halt-each sr (end_generation S w normal a) (end_generation-each w normal a h)
+  end_stopping-each w sr (fail c) a h =
+      halt-each sr (end_generation S w (failed c) a) (end_generation-each w (failed c) a h)
+
+  end_phase-each : (w : S.Worker) (r : ResultOf S) (ph : Phase) (a : Acc S)
+      → Each S G a.st
+      → Each S G (end_phase S w r ph a).st
+  unfolding end_phase
+  end_phase-each w r active a h = end_active-each w r a h
+  end_phase-each w r (stopping sr) a h = end_stopping-each w sr r a h
+  end_phase-each w r (stopped sr) a h = h
+
+  tick_end_at-each : (w : S.Worker) (r : ResultOf S) (σ : State S)
+      → Each S G σ
+      → Each S G (tick_end_at S w r σ).state
+  unfolding tick_end_at idle
+  tick_end_at-each w r σ h =
+      cond_holds (λ (x : Result S (Out S)). Each S G x.state)
+        (allowed_life S σ.phase (σ.worker w).life r)
+        (end_phase-each w r σ.phase
+          (record {
+            st = record σ { running = none };
+            log = [ step_ended w (σ.worker w).gen (outcome r) ]
+          })
+          (each-same σ (record σ { running = none }) refl h))
+        h
+
+  tick_end_of-each : (r : ResultOf S) (σ : State S) (o : Option S.Worker)
+      → Each S G σ
+      → Each S G (tick_end_of S r σ o).state
+  unfolding tick_end_of idle
+  tick_end_of-each r σ none h = h
+  tick_end_of-each r σ (some w) h = tick_end_at-each w r σ h
+
+  tick_end-each : (r : ResultOf S) (σ : State S) → Each S G σ → Each S G (tick_end S r σ).state
+  unfolding tick_end
+  tick_end-each r σ h = tick_end_of-each r σ σ.running h
+
+  -- ── Sections 5.4 to 5.7: the host's inputs ────────────────────────────────
+
+  do_advance-each : (dt : ℕ) (σ : State S) → Each S G σ → Each S G (do_advance S dt σ).state
+  unfolding do_advance adv_result fresh idle
+  do_advance-each dt σ h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Each S G x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Each S G x.state) (is_stopped σ.phase)
+          h
+          (cond_holds (λ (x : Result S (HostOutOf S)). Each S G x.state)
+            (ltb (S.time_max - σ.now) dt)
+            (halt-each counter_exhausted (fresh S σ) h)
+            (each-same σ (record σ { now = σ.now + dt }) refl h)))
+        h
+
+  halt_if_stopping-each : (ph : Phase) (a : Acc S)
+      → Each S G a.st
+      → Each S G (halt_if_stopping S ph a).st
+  unfolding halt_if_stopping
+  halt_if_stopping-each active a h = h
+  halt_if_stopping-each (stopping sr) a h = halt-each sr a h
+  halt_if_stopping-each (stopped sr) a h = h
+
+  do_inject-each : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → S.accepts w m ≡ true
+      → Each S G σ
+      → Each S G (do_inject S r w m σ).state
+  unfolding do_inject fresh idle
+  do_inject-each r w m σ ha h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Each S G x.state) (is_none σ.running)
+        (halt_if_stopping-each (deliver S (to_addr r w) m σ).0.phase
+          (fresh S (deliver S (to_addr r w) m σ).0)
+          (deliver-each (to_addr r w) m σ ha h))
+        h
+
+  do_drain-each : (σ : State S) → Each S G σ → Each S G (do_drain S σ).state
+  unfolding do_drain idle
+  do_drain-each σ h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Each S G x.state) (is_none σ.running)
+        (each-same σ (record σ { drained = σ.drained ++ σ.outbox; outbox = [] }) refl h)
+        h
+
+  do_shutdown-each : (σ : State S) → Each S G σ → Each S G (do_shutdown S σ).state
+  unfolding do_shutdown shut_result fresh idle
+  do_shutdown-each σ h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Each S G x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Each S G x.state) (is_stopped σ.phase)
+          h (halt-each host_shutdown (fresh S σ) h))
+        h
+
+  -- ── Every transition keeps the property ───────────────────────────────────
+
+  -- A send is an input only with a proof that the target accepts the message.
+  step-each : (pick : Pick S) (inp : StepInput S) (σ : State S)
+      → Each S G σ
+      → Each S G (step S pick inp σ).state
+  unfolding step
+  step-each pick tick_begin_in σ h = tick_begin-each pick σ h
+  step-each pick (ctx_send_in d m e) σ h = ctx_send-each d m σ e h
+  step-each pick (ctx_emit_in o) σ h = ctx_emit-each o σ h
+  step-each pick (tick_end_in r) σ h = tick_end-each r σ h
+
+  host-each : (inp : HostInput S) (σ : State S) → Each S G σ → Each S G (host S inp σ).state
+  unfolding host
+  host-each (advance_in dt) σ h = do_advance-each dt σ h
+  host-each (inject_in r w m e) σ h = do_inject-each r w m σ e h
+  host-each drain_in σ h = do_drain-each σ h
+  host-each shutdown_in σ h = do_shutdown-each σ h
+
+  apply-each : (pick : Pick S) (inp : Input S) (a : Acc S)
+      → Each S G a.st
+      → Each S G (apply S pick inp a).st
+  unfolding apply
+  apply-each pick (of_step inp) a h = step-each pick inp a.st h
+  apply-each pick (of_host inp) a h = host-each inp a.st h
+
+  run-each : (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+      → Each S G a.st
+      → Each S G (run S pick ins a).st
+  unfolding run
+  run-each pick [] a h = h
+  run-each pick (inp ∷ ins) a h = run-each pick ins (apply S pick inp a) (apply-each pick inp a h)
+
+  init-each : Each S G (init S)
+  unfolding init
+  init-each = lc.started
+
+  -- The property holds of every worker in every state that the initial state
+  -- reaches, by any inputs and under any scheduler.
+  pub reachable-each : (pick : Pick S) (ins : List (Input S))
+      → Each S G (run S pick ins (fresh S (init S))).st
+  unfolding fresh
+  reachable-each pick ins = run-each pick ins (fresh S (init S)) init-each

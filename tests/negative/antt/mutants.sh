@@ -55,6 +55,9 @@ mutants=(
   "settle-always-requeue|src/Uar/Step.antt|s/cond (act && has_pending mb (least_slot (S.watches w) sl))/cond act/|settle_life-queued"
   # TickBegin begins a step for a due worker: a pending Down that is never taken
   "down-never-taken|src/Uar/Step.antt|s/next_event \[\] (some t) = take_slot t.0/next_event [] (some t) = nothing/|begin_next-begins"
+  # I-3 and I-4: a full mailbox takes one more; a mailbox loses nothing when a message is taken
+  "no-full-check|src/Uar/Step.antt|s/cond (ltb (length mb) (S.cap w))/cond true/|deliver_live-each"
+  "take-keeps-message|src/Uar/Step.antt|s/state = record (put_life w (live running (tail mb) sl) σ) {/state = record (put_life w (live running mb sl) σ) {/|begin_ready-each"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

@@ -3,7 +3,8 @@
 from std.Bool use Bool, cond, false, true, true≢false
 from std.Logic use ite
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
-from uar.Uar.Types use Decision, choose, escalate, restart, stop
+from std.Nat use suc, zero, ℕ
+from uar.Uar.Types use Decision, choose, escalate, pos, restart, stop
 
 pub cond_holds {ℓ} : {A : Type ℓ} (P : A → Type 0) (b : Bool) {x y : A} → P x → P y → P (cond b x y)
 cond_holds P true p q = p
@@ -46,3 +47,9 @@ clash p q = absurd (true≢false (sym p ∙ q))
 
 pub never {ℓ} : {A : Type ℓ} → false ≡ true → A
 never p = absurd (true≢false (sym p))
+
+-- A number that is positive is a successor.
+pub pos-suc : (n : ℕ) → pos n ≡ true → (k : ℕ) × (n ≡ suc k)
+unfolding pos
+pos-suc zero h = never h
+pos-suc (suc k) h = (k, refl)
