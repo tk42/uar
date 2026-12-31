@@ -1,0 +1,347 @@
+-- deliver (docs/semantics.md, section 4.2): the kernel over native numbers
+-- does what the model does.
+--
+-- `Sim c σ` says that the state `c` of the kernel stands for the state `σ`
+-- of the model: the numbers of `σ` are those of `c` in unary, and the worker
+-- `w` of `σ` is read at the place `ix w` of `c`. `deliver-sim` says that
+-- after deliver the two states still stand so, and that the two answers are
+-- the same.
+--
+-- `Sim` holds what deliver reads and writes. The running worker and the
+-- supervisors come with the procedures that use them.
+from Prim.Native.Nat use zero, ℕ, ◌<◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.Bridge use from_ℕ
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], ◌++◌, ◌∷◌
+use std.List as L
+from std.Logic use ite
+use std.Nat as M
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use never
+from uar.Uar.Io use to_addr, to_pid
+from uar.Uar.Queue use add_if, bump, count, enqueue
+from uar.Uar.Step use
+    DestOf, LifeOf, Mailbox, Send, Slots, WS, deliver, deliver_life, deliver_live, deliver_phase,
+    gen_ok, miss, put_life, put_worker, wake_stage
+from uar.Uar.Types use
+    Phase, Slot, Spec, Stage, State, active, created, eqb as model_eqb,
+    initializing, live, ltb as model_ltb, no_gen, pos, ready, running, stopped, stopping
+from uar.Uar.Update use upd, upd-other, upd-same
+from uar_refine.Kernel use
+    CDest, CLife, CSlot, CState, CWorker, Config, c_addr, c_dead, c_deliver, c_deliver_life,
+    c_deliver_live, c_deliver_phase, c_enqueue, c_gen_ok, c_has, c_live, c_miss, c_none, c_pid,
+    c_wake
+from uar_refine.Numbers use eqb-agrees, ltb-agrees, unary, unary-from
+
+-- ── Two choices by the same answer ──────────────────────────────────────────
+
+cond-sim {ℓ κ} : {A : Type ℓ} {B : Type κ} (R : A → B → Type 0) (b b' : Bool) {x y : A} {x' y' : B}
+    → b' ≡ b
+    → R x x'
+    → R y y'
+    → R (cond b x y) (cond b' x' y')
+cond-sim R true true e p q = p
+cond-sim R true false e p q = never e
+cond-sim R false true e p q = absurd (true≢false e)
+cond-sim R false false e p q = q
+
+ite-sim {ℓ κ μ} : {Q : Type μ} {A : Type ℓ} {B : Type κ} (R : A → B → Type 0) (b : Bool) (dd : Dec Q)
+    {x y : A} {x' y' : B}
+    → (Q → b ≡ true)
+    → (¬ Q → b ≡ false)
+    → R x x'
+    → R y y'
+    → R (cond b x y) (ite dd x' y')
+ite-sim R true (yes h) s t p q = p
+ite-sim R false (yes h) s t p q = never (s h)
+ite-sim R true (no h) s t p q = absurd (true≢false (t h))
+ite-sim R false (no h) s t p q = q
+
+-- ── How a specification of the model is numbered ────────────────────────────
+
+-- `ix` gives each worker its place, `rx` each runtime identifier its number.
+-- `Slots` is how the list of slots of a watcher stands for its slots in the
+-- model; deliver does not touch the slots.
+pub record Frame (S : Spec) : Type 1 where
+  pub cfg : Config
+  pub ix : S.Worker → ℕ
+  pub rx : S.Rid → ℕ
+  pub Slots : S.Worker → List (CSlot S.Code) → (S.Worker → Slot S.Code) → Type 0
+  pub apart : (v w : S.Worker) → ix v ≡ ix w → v ≡ w
+  pub rid_apart : (a b : S.Rid) → rx a ≡ rx b → a ≡ b
+  pub same_rid : rx S.rid ≡ cfg.rid
+  pub same_cap : (w : S.Worker) → S.cap w ≡ unary (get_or cfg.caps (ix w) zero)
+  pub same_seq_max : S.seq_max ≡ unary cfg.seq_max
+
+mod _ (S : Spec) where
+  abbrev pub KS : Type 0
+  KS = CState S.Msg S.Out S.St S.Code
+
+  abbrev pub KW : Type 0
+  KW = CWorker S.Msg S.St S.Code
+
+  -- a mailbox of the kernel, as the model has it
+  unfoldable pub mb_up : List (ℕ × S.Msg) → Mailbox S
+  mb_up [] = []
+  mb_up (e ∷ r) = (unary e.0, e.1) ∷ mb_up r
+
+  length-up : (mb : List (ℕ × S.Msg)) → L.length (mb_up mb) ≡ unary (length mb)
+  unfolding mb_up
+  length-up [] = refl
+  length-up (e ∷ r) = ap M.suc (length-up r)
+
+  up-snoc : (mb : List (ℕ × S.Msg)) (e : ℕ × S.Msg)
+      → mb_up (mb ++ [ e ]) ≡ mb_up mb ++ [ (unary e.0, e.1) ]
+  unfolding mb_up
+  up-snoc [] e = refl
+  up-snoc (x ∷ r) e = ap (λ (t : Mailbox S). (unary x.0, x.1) ∷ t) (up-snoc r e)
+
+mod _ (S : Spec) (F : Frame S) where
+  -- the places of a list of workers
+  unfoldable pub ixs : List S.Worker → List ℕ
+  ixs [] = []
+  ixs (w ∷ q) = F.ix w ∷ ixs q
+
+  unfoldable pub dest_down : DestOf S → CDest
+  dest_down (to_addr r w) = c_addr (F.rx r) (F.ix w)
+  dest_down (to_pid r w g) = c_pid (F.rx r) (F.ix w) (from_ℕ g)
+
+  -- the life of the worker `w`
+  unfoldable pub LSim : S.Worker → CLife S.Msg S.St S.Code → LifeOf S → Type 0
+  LSim w c_none no_gen = Unit {0}
+  LSim w c_none (live stg' mb' sl') = ⊥
+  LSim w (c_live stg mb sl) no_gen = ⊥
+  LSim w (c_live stg mb sl) (live stg' mb' sl') =
+      (stg' ≡ stg) × ((mb' ≡ mb_up S mb) × F.Slots w sl sl')
+
+  abbrev pub WSim : S.Worker → KW S → WS S → Type 0
+  WSim w cw ws = (ws.gen ≡ unary cw.gen) × LSim w cw.life ws.life
+
+  -- ── The queue ─────────────────────────────────────────────────────────────
+
+  ixs-snoc : (q : List S.Worker) (w : S.Worker) → ixs (q ++ [ w ]) ≡ ixs q ++ [ F.ix w ]
+  unfolding ixs
+  ixs-snoc [] w = refl
+  ixs-snoc (x ∷ q) w = ap (λ (t : List ℕ). F.ix x ∷ t) (ixs-snoc q w)
+
+  has-step : (w x : S.Worker) (dd : Dec (w ≡ x)) (k : M.ℕ) (b : Bool)
+      → b ≡ pos k
+      → cond (eqb (F.ix w) (F.ix x)) true b ≡ pos (bump dd k)
+  unfolding bump pos
+  has-step w x (yes p) k b e =
+      subst (λ (t : Bool). cond t true b ≡ true)
+        (sym ((eqb-eq-true_iff (F.ix w) (F.ix x)).1 (ap (λ (z : S.Worker). F.ix z) p)))
+        refl
+  has-step w x (no np) k b e =
+      subst (λ (t : Bool). cond t true b ≡ pos k)
+        (sym ((eqb-eq-false_iff (F.ix w) (F.ix x)).1 (λ same. np (F.apart w x same))))
+        e
+
+  has-sim : (w : S.Worker) (q : List S.Worker)
+      → c_has (F.ix w) (ixs q) ≡ pos (count S.dec_worker w q)
+  unfolding c_has ixs count pos
+  has-sim w [] = refl
+  has-sim w (x ∷ q) =
+      has-step w x (S.dec_worker w x) (count S.dec_worker w q) (c_has (F.ix w) (ixs q)) (has-sim w q)
+
+  add-sim : (k : M.ℕ) (w : S.Worker) (q : List S.Worker)
+      → ixs (add_if k w q) ≡ cond (pos k) (ixs q) (ixs q ++ [ F.ix w ])
+  unfolding add_if pos
+  add-sim M.zero w q = ixs-snoc q w
+  add-sim (M.suc k) w q = refl
+
+  enqueue-sim : (w : S.Worker) (q : List S.Worker)
+      → ixs (enqueue S.dec_worker w q) ≡ c_enqueue (F.ix w) (ixs q)
+  unfolding enqueue c_enqueue
+  enqueue-sim w q =
+      add-sim (count S.dec_worker w q) w q
+      ∙ ap (λ (t : Bool). cond t (ixs q) (ixs q ++ [ F.ix w ])) (sym (has-sim w q))
+
+  wake-sim : (stg : Stage S.St) (w : S.Worker) (q : List S.Worker)
+      → ixs (wake_stage S stg w q) ≡ c_wake stg (F.ix w) (ixs q)
+  unfolding wake_stage c_wake
+  wake-sim created w q = refl
+  wake-sim initializing w q = refl
+  wake-sim (ready st) w q = enqueue-sim w q
+  wake-sim running w q = refl
+
+  -- ── The address ───────────────────────────────────────────────────────────
+
+  miss-sim : (d : DestOf S) (m : S.Msg) → miss S d m ≡ c_miss (dest_down d) m
+  unfolding miss c_miss dest_down
+  miss-sim (to_addr r w) m = refl
+  miss-sim (to_pid r w g) m = refl
+
+  gen-sim : (d : DestOf S) (g : M.ℕ) (cg : ℕ)
+      → g ≡ unary cg
+      → gen_ok S d g ≡ c_gen_ok (dest_down d) cg
+  unfolding gen_ok c_gen_ok dest_down
+  gen-sim (to_addr r w) g cg e = refl
+  gen-sim (to_pid r w g') g cg e =
+      ap₂ (λ (a : M.ℕ). λ (b : M.ℕ). model_eqb a b) (sym (unary-from g')) e
+      ∙ sym (eqb-agrees (from_ℕ g') cg)
+
+-- ── The states ──────────────────────────────────────────────────────────────
+
+pub record Sim (S : Spec) (F : Frame S) (c : CState S.Msg S.Out S.St S.Code) (σ : State S) : Type 0 where
+  pub phase : σ.phase ≡ c.phase
+  pub now : σ.now ≡ unary c.now
+  pub seq : σ.seq ≡ unary c.seq
+  pub worker : (w : S.Worker) → WSim S F w (get_or c.workers (F.ix w) c_dead) (σ.worker w)
+  pub inside : (w : S.Worker) → F.ix w < length c.workers
+  pub queue : ixs S F σ.queue ≡ c.queue
+  pub outbox : σ.outbox ≡ c.outbox
+
+mod _ (S : Spec) (F : Frame S) where
+  -- The states stand for each other and the answers are the same.
+  abbrev pub Agree : KS S × Send S → State S × Send S → Type 0
+  Agree p q = Sim S F p.0 q.0 × (q.1 ≡ p.1)
+
+  -- One worker is written on both sides: every worker still stands.
+  written : (c : KS S) (σ : State S) (h : Sim S F c σ) (w : S.Worker) (cw : KW S) (ws : WS S)
+      → WSim S F w cw ws
+      → (v : S.Worker) (dd : Dec (w ≡ v))
+      → WSim S F v (get_or (set c.workers (F.ix w) cw) (F.ix v) c_dead)
+          (upd S.dec_worker σ.worker w ws v)
+  written c σ h w cw ws hw v (yes p) =
+      subst
+        (λ (x : S.Worker). WSim S F x (get_or (set c.workers (F.ix w) cw) (F.ix x) c_dead)
+            (upd S.dec_worker σ.worker w ws x))
+        p
+        (subst (λ (t : KW S). WSim S F w t (upd S.dec_worker σ.worker w ws w))
+          (sym (get_or-set_same c.workers (F.ix w) cw c_dead (h.inside w)))
+          (subst (λ (t : WS S). WSim S F w cw t) (sym (upd-same S.dec_worker σ.worker w ws)) hw))
+  written c σ h w cw ws hw v (no np) =
+      subst (λ (t : KW S). WSim S F v t (upd S.dec_worker σ.worker w ws v))
+        (sym (get_or-set-ne c.workers (F.ix w) (F.ix v) cw c_dead (λ same. np (F.apart w v same))))
+        (subst (λ (t : WS S). WSim S F v (get_or c.workers (F.ix v) c_dead) t)
+          (sym (upd-other S.dec_worker σ.worker w ws v np))
+          (h.worker v))
+
+  -- steps 4 to 6
+  live-sim : (w : S.Worker) (m : S.Msg) (c : KS S) (σ : State S) (h : Sim S F c σ) (g : ℕ)
+      → (σ.worker w).gen ≡ unary g
+      → (stg : Stage S.St) (mb : List (ℕ × S.Msg)) (sl : List (CSlot S.Code)) (sl' : Slots S)
+      → F.Slots w sl sl'
+      → Agree (c_deliver_live F.cfg (F.ix w) m c g stg mb sl)
+          (deliver_live S w m σ stg (mb_up S mb) sl')
+  unfolding deliver_live c_deliver_live put_life put_worker LSim
+  live-sim w m c σ h g hg stg mb sl sl' hs =
+      cond-sim (λ (p : KS S × Send S). λ (q : State S × Send S). Agree p q)
+        (ltb (length mb) (get_or F.cfg.caps (F.ix w) zero))
+        (model_ltb (L.length (mb_up S mb)) (S.cap w))
+        (ap₂ (λ (a : M.ℕ). λ (b : M.ℕ). model_ltb a b) (length-up S mb) (F.same_cap w)
+          ∙ sym (ltb-agrees (length mb) (get_or F.cfg.caps (F.ix w) zero)))
+        (cond-sim (λ (p : KS S × Send S). λ (q : State S × Send S). Agree p q)
+          (eqb c.seq F.cfg.seq_max)
+          (model_eqb σ.seq S.seq_max)
+          (ap₂ (λ (a : M.ℕ). λ (b : M.ℕ). model_eqb a b) h.seq F.same_seq_max
+            ∙ sym (eqb-agrees c.seq F.cfg.seq_max))
+          (record {
+              phase = refl;
+              now = h.now;
+              seq = h.seq;
+              worker = h.worker;
+              inside = h.inside;
+              queue = h.queue;
+              outbox = h.outbox
+            }, refl)
+          (record {
+              phase = h.phase;
+              now = h.now;
+              seq = ap M.suc h.seq;
+              worker = λ v.
+                  written c σ h w
+                    (record { gen = g; life = c_live stg (mb ++ [ (c.seq, m) ]) sl })
+                    (record (σ.worker w) { life = live stg (mb_up S mb ++ [ (σ.seq, m) ]) sl' })
+                    (hg, (refl,
+                      (ap (λ (n : M.ℕ). mb_up S mb ++ [ (n, m) ]) h.seq ∙ sym (up-snoc S mb (c.seq, m)),
+                       hs)))
+                    v (S.dec_worker w v);
+              inside = λ v.
+                  subst (λ (n : ℕ). F.ix v < n)
+                    (sym (length-set c.workers (F.ix w)
+                      (record { gen = g; life = c_live stg (mb ++ [ (c.seq, m) ]) sl })))
+                    (h.inside v);
+              queue = wake-sim S F stg w σ.queue ∙ ap (λ (t : List ℕ). c_wake stg (F.ix w) t) h.queue;
+              outbox = h.outbox
+            }, refl))
+        (h, refl)
+
+  -- step 3
+  life-sim : (d : DestOf S) (w : S.Worker) (m : S.Msg) (c : KS S) (σ : State S) (h : Sim S F c σ)
+      (g : ℕ)
+      → (σ.worker w).gen ≡ unary g
+      → (cl : CLife S.Msg S.St S.Code) (al : LifeOf S)
+      → LSim S F w cl al
+      → Agree (c_deliver_life F.cfg (dest_down S F d) (F.ix w) m c g cl) (deliver_life S d w m σ al)
+  unfolding deliver_life c_deliver_life LSim
+  life-sim d w m c σ h g hg c_none no_gen ls = (h, miss-sim S F d m)
+  life-sim d w m c σ h g hg c_none (live stg' mb' sl') ls = absurd ls
+  life-sim d w m c σ h g hg (c_live stg mb sl) no_gen ls = absurd ls
+  life-sim d w m c σ h g hg (c_live stg mb sl) (live stg' mb' sl') ls =
+      subst
+        (λ (t : Stage S.St).
+          Agree (c_deliver_life F.cfg (dest_down S F d) (F.ix w) m c g (c_live stg mb sl))
+            (deliver_life S d w m σ (live t mb' sl')))
+        (sym ls.0)
+        (subst
+          (λ (t : Mailbox S).
+            Agree (c_deliver_life F.cfg (dest_down S F d) (F.ix w) m c g (c_live stg mb sl))
+              (deliver_life S d w m σ (live stg t sl')))
+          (sym ls.1.0)
+          (cond-sim (λ (p : KS S × Send S). λ (q : State S × Send S). Agree p q)
+            (c_gen_ok (dest_down S F d) g)
+            (gen_ok S d (σ.worker w).gen)
+            (gen-sim S F d (σ.worker w).gen g hg)
+            (live-sim w m c σ h g hg stg mb sl sl' ls.1.1)
+            (h, miss-sim S F d m)))
+
+  -- step 2
+  phase-sim : (d : DestOf S) (m : S.Msg) (c : KS S) (σ : State S) (h : Sim S F c σ) (ph : Phase)
+      → Agree (c_deliver_phase F.cfg (dest_down S F d) m c ph) (deliver_phase S d m σ ph)
+  unfolding deliver_phase c_deliver_phase dest_down
+  phase-sim (to_addr r w) m c σ h active =
+      life-sim (to_addr r w) w m c σ h (get_or c.workers (F.ix w) c_dead).gen (h.worker w).0
+        (get_or c.workers (F.ix w) c_dead).life (σ.worker w).life (h.worker w).1
+  phase-sim (to_pid r w g) m c σ h active =
+      life-sim (to_pid r w g) w m c σ h (get_or c.workers (F.ix w) c_dead).gen (h.worker w).0
+        (get_or c.workers (F.ix w) c_dead).life (σ.worker w).life (h.worker w).1
+  phase-sim d m c σ h (stopping r) = (h, refl)
+  phase-sim d m c σ h (stopped r) = (h, refl)
+
+  -- deliver: the kernel and the model stay together, and answer the same.
+  pub deliver-sim : (d : DestOf S) (m : S.Msg) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → Agree (c_deliver F.cfg (dest_down S F d) m c) (deliver S d m σ)
+  unfolding deliver c_deliver dest_down
+  deliver-sim (to_addr r w) m c σ h =
+      ite-sim (λ (p : KS S × Send S). λ (q : State S × Send S). Agree p q)
+        (eqb (F.rx r) F.cfg.rid)
+        (S.dec_rid r S.rid)
+        (λ same. (eqb-eq-true_iff (F.rx r) F.cfg.rid).1 (ap (λ (z : S.Rid). F.rx z) same ∙ F.same_rid))
+        (λ other. (eqb-eq-false_iff (F.rx r) F.cfg.rid).1
+          (λ same. other (F.rid_apart r S.rid (same ∙ sym F.same_rid))))
+        (subst
+          (λ (ph : Phase).
+            Agree (c_deliver_phase F.cfg (dest_down S F (to_addr r w)) m c c.phase)
+              (deliver_phase S (to_addr r w) m σ ph))
+          (sym h.phase)
+          (phase-sim (to_addr r w) m c σ h c.phase))
+        (h, refl)
+  deliver-sim (to_pid r w g) m c σ h =
+      ite-sim (λ (p : KS S × Send S). λ (q : State S × Send S). Agree p q)
+        (eqb (F.rx r) F.cfg.rid)
+        (S.dec_rid r S.rid)
+        (λ same. (eqb-eq-true_iff (F.rx r) F.cfg.rid).1 (ap (λ (z : S.Rid). F.rx z) same ∙ F.same_rid))
+        (λ other. (eqb-eq-false_iff (F.rx r) F.cfg.rid).1
+          (λ same. other (F.rid_apart r S.rid (same ∙ sym F.same_rid))))
+        (subst
+          (λ (ph : Phase).
+            Agree (c_deliver_phase F.cfg (dest_down S F (to_pid r w g)) m c c.phase)
+              (deliver_phase S (to_pid r w g) m σ ph))
+          (sym h.phase)
+          (phase-sim (to_pid r w g) m c σ h c.phase))
+        (h, refl)

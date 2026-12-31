@@ -4,7 +4,7 @@
 **作成日:** 2026-12-31
 **状態:** 基本アーキテクチャの確定候補。意味論の詳細は `docs/semantics.md`(Core Semantics v0.2.0-draft)を正とする
 **対象:** 監視付きアクターランタイム。v0.1 の成果物は参照アクターカーネル
-**検証:** Phase 0(技術スパイク)と Phase 1(AnTT のモデルと証明)は完了した。結果は `docs/phase0.md` と `docs/phase1.md` にある。Phase 2 以降の実装は未実施。
+**検証:** Phase 0(技術スパイク)と Phase 1(AnTT のモデルと証明)は完了した。結果は `docs/phase0.md` と `docs/phase1.md` にある。Phase 2 は始めたところで、記録は `docs/phase2.md` にある。Rattle の実装はまだ無い。
 
 ---
 

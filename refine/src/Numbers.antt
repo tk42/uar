@@ -26,6 +26,10 @@ back (suc n) = ap suc (back n)
 pub unary-is : (n : ℕ) → unary n ≡ to_ℕ n
 unary-is n = sym (to_ℕ-from_ℕ (unary n)) ∙ ap to_ℕ (back n)
 
+-- and back
+pub unary-from : (n : M.ℕ) → unary (from_ℕ n) ≡ n
+unary-from n = unary-is (from_ℕ n) ∙ to_ℕ-from_ℕ n
+
 pub unary-add : (a b : ℕ) → unary (a + b) ≡ M.◌+◌ (unary a) (unary b)
 unary-add a b =
     unary-is (a + b) ∙ to_ℕ-+ a b ∙ sym (ap₂ (λ (x : M.ℕ). λ (y : M.ℕ). M.◌+◌ x y) (unary-is a) (unary-is b))

@@ -3,4 +3,7 @@
 -- Rattle contract sees, and the proofs that they agree with the model.
 -- Root module: every other module must be named here.
 
+pub mod Deliver
+pub mod Kernel
 pub mod Numbers
+pub mod Sample
