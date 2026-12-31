@@ -8,11 +8,13 @@ on:
   push:
     paths:
       - "proofs/**"
+      - "refine/**"
       - "tests/negative/antt/**"
       - ".github/workflows/antt.yml"
   pull_request:
     paths:
       - "proofs/**"
+      - "refine/**"
       - "tests/negative/antt/**"
       - ".github/workflows/antt.yml"
   workflow_dispatch:
@@ -86,6 +88,20 @@ jobs:
           set -o pipefail
           mkdir -p "$ANTT_CACHE_DIR"
           ../../rattle/antt/target/release/antt check src 2>&1 | tee "$RUNNER_TEMP/antt-check.log"
+
+      # refine/ stands between the model and the Rattle code. It mounts the
+      # model (proofs/) and the library of native numbers, and turns on the
+      # `nat` extension, which the model itself does not use. It has a cache
+      # of its own: the re-check of the model below runs without the
+      # extension and must not meet files that need it.
+      - name: Check the refinement
+        working-directory: uar/refine
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache-refine
+        run: |
+          set -o pipefail
+          mkdir -p "$ANTT_CACHE_DIR"
+          ../../rattle/antt/target/release/antt check src 2>&1 | tee "$RUNNER_TEMP/antt-refine.log"
 
       # The fast kernel is trusted; the slow kernel is the one upstream
       # verified. Re-check the closure of each main result with it.

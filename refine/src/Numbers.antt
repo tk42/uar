@@ -1,0 +1,59 @@
+-- The numbers.
+--
+-- A Rattle contract sees the native numbers of AnTT (`Prim.Native.Nat`). The
+-- model of Phase 1 counts in the unary numbers of the standard library
+-- (`std.Nat`). `unary` takes the first to the second. Each test and operation
+-- on numbers that the model uses agrees with the native one across `unary`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb
+from native.Bridge use from_ℕ, to_ℕ, to_ℕ-+, to_ℕ--, to_ℕ-from_ℕ
+use native.List as N
+from std.List use List, [], ◌∷◌
+use std.List as L
+use std.Nat as M
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Types use eqb as model_eqb, ltb as model_ltb
+
+abbrev pub unary : ℕ → M.ℕ
+unary zero = M.zero
+unary (suc n) = M.suc (unary n)
+
+-- `unary` is the library's `to_ℕ`, which does not unfold outside its module.
+back : (n : ℕ) → from_ℕ (unary n) ≡ n
+back zero = refl
+back (suc n) = ap suc (back n)
+
+pub unary-is : (n : ℕ) → unary n ≡ to_ℕ n
+unary-is n = sym (to_ℕ-from_ℕ (unary n)) ∙ ap to_ℕ (back n)
+
+pub unary-add : (a b : ℕ) → unary (a + b) ≡ M.◌+◌ (unary a) (unary b)
+unary-add a b =
+    unary-is (a + b) ∙ to_ℕ-+ a b ∙ sym (ap₂ (λ (x : M.ℕ). λ (y : M.ℕ). M.◌+◌ x y) (unary-is a) (unary-is b))
+
+pub unary-sub : (a b : ℕ) → unary (a - b) ≡ M.◌-◌ (unary a) (unary b)
+unary-sub a b =
+    unary-is (a - b) ∙ to_ℕ-- a b ∙ sym (ap₂ (λ (x : M.ℕ). λ (y : M.ℕ). M.◌-◌ x y) (unary-is a) (unary-is b))
+
+-- The order.
+pub ltb-agrees : (a b : ℕ) → ltb a b ≡ model_ltb (unary a) (unary b)
+unfolding model_ltb
+ltb-agrees a zero = grind_qf
+ltb-agrees zero (suc b) = grind_qf
+ltb-agrees (suc a) (suc b) =
+    let step : ltb (suc a) (suc b) ≡ ltb a b = grind_qf in
+    step ∙ ltb-agrees a b
+
+-- Equality.
+pub eqb-agrees : (a b : ℕ) → eqb a b ≡ model_eqb (unary a) (unary b)
+unfolding model_eqb
+eqb-agrees zero zero = grind_qf
+eqb-agrees zero (suc b) = grind_qf
+eqb-agrees (suc a) zero = grind_qf
+eqb-agrees (suc a) (suc b) =
+    let step : eqb (suc a) (suc b) ≡ eqb a b = grind_qf in
+    step ∙ eqb-agrees a b
+
+-- The length of a list.
+pub length-agrees {ℓ} : {A : Type ℓ} (l : List A) → unary (N.length l) ≡ L.length l
+length-agrees [] = refl
+length-agrees (x ∷ xs) = ap M.suc (length-agrees xs)
