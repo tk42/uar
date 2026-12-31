@@ -23,6 +23,7 @@ on the Rattle implementation.
     src/Uar/Outputs.antt   proof of I-12
     src/Uar/Running.antt   proof of I-5 and I-7
     src/Uar/Due.antt       proof of I-6
+    src/Uar/Progress.antt  TickBegin begins a step for a worker of the queue
     src/Uar/Example.antt   a small tree, and runs of the model on it
 
 `docs/phase1.md` records what is modelled, what is proved, and what is not.
