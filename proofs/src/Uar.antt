@@ -20,6 +20,7 @@ pub mod Numbers
 pub mod Outputs
 pub mod Progress
 pub mod Queue
+pub mod Restarts
 pub mod Running
 pub mod Step
 pub mod Subtree

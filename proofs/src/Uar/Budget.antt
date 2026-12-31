@@ -158,7 +158,7 @@ mod _ (S : Spec) where
       past = λ t.
         cond_holds (λ (y : SState). AllLe σ.now y.history) (covers S s t) tt (h.past t)
     };
-    judged = λ s c r σ lg h. h;
+    judged = λ s c r σ lg cs h. h;
     noted = λ s c r σ lg e h. noted-budget s c r σ e h;
     init_begun = λ w mb sl σ lg e ns pk pl bd h. same σ _ refl refl h;
     msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h. same σ _ refl refl h;

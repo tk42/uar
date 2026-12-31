@@ -35,6 +35,7 @@ on the Rattle implementation.
     src/Uar/Numbers.antt   proof of I-2 and of the order of I-3
     src/Uar/Began.antt     proof of S-2, S-3 and S-4
     src/Uar/Exits.antt     proof of S-6
+    src/Uar/Restarts.antt  proof of S-7 and S-9
     src/Uar/Waiting.antt   proof of BW-1
     src/Uar/Host.antt      host operations; none of their inputs is refused
     src/Uar/Example.antt   a small tree, and runs of the model on it

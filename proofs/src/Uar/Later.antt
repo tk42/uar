@@ -187,7 +187,7 @@ mod _ (S : Spec) where
     raised = λ s σ lg h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
     sup_started = λ s σ lg ns h. h;
     lowered = λ s σ lg ns h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
-    judged = λ s c r σ lg h. h;
+    judged = λ s c r σ lg cs h. h;
     noted = λ s c r σ lg e h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
     init_begun = λ w mb sl σ lg e ns pk pl bd h.
       relife σ₀ w (live initializing mb sl) created mb sl σ _ refl pl (ltb-self σ.seq)

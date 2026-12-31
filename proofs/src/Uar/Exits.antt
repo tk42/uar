@@ -311,7 +311,7 @@ mod _ (S : Spec) where
     lowered = λ s σ lg ns h.
       same σ _ (lg ++ [ sup_exited s ]) refl
         (said σ lg (sup_exited s) (λ y h' q' k. k) (λ y g' r' d. d) h);
-    judged = λ s c r σ lg h.
+    judged = λ s c r σ lg cs h.
       said σ lg (decided s c (decision S s c r σ)) (λ y h' q' k. k) (λ y g' r' d. d) h;
     noted = λ s c r σ lg e h. same σ _ lg refl h;
     init_begun = λ w mb sl σ lg e ns pk pl bd h.
@@ -344,7 +344,7 @@ mod _ (S : Spec) where
     out_drained = λ σ lg e h. same σ _ lg refl h
   }
 
-  init-recent : Recent S (init S) []
+  pub init-recent : Recent S (init S) []
   unfolding init Named
   init-recent = record {
     last = λ x g r l. absurd (none-ne-some r l.0);
