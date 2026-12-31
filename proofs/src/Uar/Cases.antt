@@ -4,7 +4,7 @@ from std.Bool use Bool, cond, false, true, true≢false
 from std.Logic use ite
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
 from std.Nat use suc, zero, ℕ
-from uar.Uar.Types use Decision, choose, escalate, pos, restart, stop
+from uar.Uar.Types use Decision, choose, escalate, ltb, pos, restart, stop
 
 pub cond_holds {ℓ} : {A : Type ℓ} (P : A → Type 0) (b : Bool) {x y : A} → P x → P y → P (cond b x y)
 cond_holds P true p q = p
@@ -53,3 +53,28 @@ pub pos-suc : (n : ℕ) → pos n ≡ true → (k : ℕ) × (n ≡ suc k)
 unfolding pos
 pos-suc zero h = never h
 pos-suc (suc k) h = (k, refl)
+
+-- Both answers of a test, each with what it answered.
+pub either {ℓ} : {A : Type ℓ} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+either true p q = p refl
+either false p q = q refl
+
+-- ── `less than` on numbers ──────────────────────────────────────────────────
+
+-- One more on the right keeps `less than`.
+pub ltb-step : (n c : ℕ) → ltb n c ≡ true → ltb n (suc c) ≡ true
+unfolding ltb
+ltb-step zero zero h = never h
+ltb-step zero (suc c) h = refl
+ltb-step (suc n) zero h = never h
+ltb-step (suc n) (suc c) h = ltb-step n c h
+
+pub ltb-self : (n : ℕ) → ltb n (suc n) ≡ true
+unfolding ltb
+ltb-self zero = refl
+ltb-self (suc n) = ltb-self n
+
+pub ltb-irrefl : (n : ℕ) → ltb n n ≡ false
+unfolding ltb
+ltb-irrefl zero = refl
+ltb-irrefl (suc n) = ltb-irrefl n

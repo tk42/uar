@@ -7,21 +7,13 @@
 -- proof that the target accepts the message (Uar/Io.antt).
 from std.Bool use true
 from std.List use List, [], length, tail, ◌++◌, ◌∷◌
-from std.Nat use suc, zero, ℕ
+from std.Nat use suc, ℕ
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
-from uar.Uar.Cases use never
+from uar.Uar.Cases use ltb-step
 from uar.Uar.Io use Input
 from uar.Uar.Local use Each, Local, reachable-each
 from uar.Uar.Step use LifeOf, Mailbox, Pick, Slots, fresh, run
 from uar.Uar.Types use Spec, Stage, State, init, live, ltb, no_gen
-
--- One more on the right keeps `less than`.
-ltb-step : (n c : ℕ) → ltb n c ≡ true → ltb n (suc c) ≡ true
-unfolding ltb
-ltb-step zero zero h = never h
-ltb-step zero (suc c) h = refl
-ltb-step (suc n) zero h = never h
-ltb-step (suc n) (suc c) h = ltb-step n c h
 
 mod _ (S : Spec) where
   -- I-4: the worker accepts every message of the mailbox.

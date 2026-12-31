@@ -1,11 +1,217 @@
 -- What the declarations of a tree must satisfy (docs/semantics.md, section
--- 2.2). The proofs of the invariants take it as a hypothesis; a tree that is
--- used shows it (Uar/Example.antt).
-from std.Nat use suc, zero
-from std.Path use ◌≡◌
-from uar.Uar.Queue use count
-from uar.Uar.Types use Spec
+-- 2.2), and what follows about the subtrees. The proofs of the invariants
+-- take `WellFormed` as a hypothesis; a tree that is used shows it
+-- (Uar/Example.antt).
+from std.Bool use Bool, false, true
+from std.List use List, [], length, tail, ◌∷◌
+from std.Logic use dite, inl, inr, ⊎_elim, ◌⊎◌
+from std.Nat use suc, suc-ne-zero, zero, ℕ
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use clash, either, ltb-irrefl, ltb-self, ltb-step, never
+from uar.Uar.Queue use bump, bump-no, bump-yes, count
+from uar.Uar.Step use covers
+from uar.Uar.Types use Spec, ltb, pos
 
 pub record WellFormed (S : Spec) : Type 0 where
   -- every worker stands in `workers` once
   pub every_worker : (w : S.Worker) → count S.dec_worker w S.workers ≡ suc zero
+  -- above a supervisor is nothing, or its parent and what is above the parent
+  pub chain : (s : S.Sup)
+      → (S.ancestors s ≡ []) ⊎ ((p : S.Sup) × (S.ancestors s ≡ p ∷ S.ancestors p))
+
+-- ── Lists ───────────────────────────────────────────────────────────────────
+
+first : {W : Type 0} → W → List W → W
+first d [] = d
+first d (x ∷ l) = x
+
+cons-head : {W : Type 0} (x y : W) (l k : List W) → x ∷ l ≡ y ∷ k → x ≡ y
+unfolding first
+cons-head x y l k e = ap (λ (q : List W). first x q) e
+
+cons-tail : {W : Type 0} (x y : W) (l k : List W) → x ∷ l ≡ y ∷ k → l ≡ k
+cons-tail x y l k e = ap (λ (q : List W). tail q) e
+
+nil-cons {ℓ} : {A : Type ℓ} {W : Type 0} (y : W) (k : List W) → [] ≡ y ∷ k → A
+nil-cons y k e = absurd (suc-ne-zero (length k) (sym (ap (λ (q : List W). length q) e)))
+
+pos-bump {ℓ} : {P : Type ℓ} (d : Dec P) (n : ℕ) → pos n ≡ true → pos (bump d n) ≡ true
+unfolding bump pos
+pos-bump (yes p) n h = refl
+pos-bump (no np) n h = h
+
+mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
+  -- `v` stands in the list.
+  abbrev pub has : W → List W → Bool
+  has v l = pos (count dec v l)
+
+  pub has-nil {ℓ} : {A : Type ℓ} (v : W) → has v [] ≡ true → A
+  unfolding count pos
+  has-nil v h = never h
+
+  pub has-here : (v x : W) (l : List W) → v ≡ x → has v (x ∷ l) ≡ true
+  unfolding count pos
+  has-here v x l p = ap pos (bump-yes (dec v x) p (count dec v l))
+
+  pub has-there : (v x : W) (l : List W) → has v l ≡ true → has v (x ∷ l) ≡ true
+  unfolding count
+  has-there v x l h = pos-bump (dec v x) (count dec v l) h
+
+  pub has-cases : (v x : W) (l : List W) → has v (x ∷ l) ≡ true → (v ≡ x) ⊎ (has v l ≡ true)
+  unfolding count
+  has-cases v x l h =
+      dite (dec v x)
+        (λ p. inl p)
+        (λ np. inr (ap pos (sym (bump-no (dec v x) np (count dec v l))) ∙ h))
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- ── The supervisors above a supervisor ────────────────────────────────────
+
+  -- If `p` is the first above `s`, the rest is what is above `p`.
+  pub chain-tail : (s p : S.Sup) (ps : List S.Sup) → S.ancestors s ≡ p ∷ ps → S.ancestors p ≡ ps
+  chain-tail s p ps e =
+      ⊎_elim
+        (λ (e0 : S.ancestors s ≡ []). nil-cons p ps (sym e0 ∙ e))
+        (λ (pe : (q : S.Sup) × (S.ancestors s ≡ q ∷ S.ancestors q)).
+          subst (λ (k : S.Sup). S.ancestors k ≡ ps)
+            (cons-head pe.0 p (S.ancestors pe.0) ps (sym pe.1 ∙ e))
+            (cons-tail pe.0 p (S.ancestors pe.0) ps (sym pe.1 ∙ e)))
+        (wf.chain s)
+
+  -- What is above a supervisor above `u` is above `u`.
+  anc-closed : (l : List S.Sup) (u t s : S.Sup)
+      → S.ancestors u ≡ l
+      → has S.dec_sup t l ≡ true
+      → has S.dec_sup s (S.ancestors t) ≡ true
+      → has S.dec_sup s l ≡ true
+  anc-closed [] u t s pl ht hs = has-nil S.dec_sup t ht
+  anc-closed (p ∷ l) u t s pl ht hs =
+      has-there S.dec_sup s p l
+        (⊎_elim
+          (λ (q : t ≡ p).
+            subst (λ (k : List S.Sup). has S.dec_sup s k ≡ true)
+              (ap (λ (k : S.Sup). S.ancestors k) q ∙ chain-tail u p l pl) hs)
+          (λ (ht' : has S.dec_sup t l ≡ true). anc-closed l p t s (chain-tail u p l pl) ht' hs)
+          (has-cases S.dec_sup t p l ht))
+
+  -- A supervisor above `u` has fewer supervisors above it than `u` has.
+  anc-shorter : (l : List S.Sup) (u t : S.Sup)
+      → S.ancestors u ≡ l
+      → has S.dec_sup t l ≡ true
+      → ltb (length (S.ancestors t)) (length l) ≡ true
+  anc-shorter [] u t pl ht = has-nil S.dec_sup t ht
+  anc-shorter (p ∷ l) u t pl ht =
+      ⊎_elim
+        (λ (q : t ≡ p).
+          subst (λ (k : List S.Sup). ltb (length k) (suc (length l)) ≡ true)
+            (sym (ap (λ (k : S.Sup). S.ancestors k) q ∙ chain-tail u p l pl))
+            (ltb-self (length l)))
+        (λ (ht' : has S.dec_sup t l ≡ true).
+          ltb-step (length (S.ancestors t)) (length l)
+            (anc-shorter l p t (chain-tail u p l pl) ht'))
+        (has-cases S.dec_sup t p l ht)
+
+  -- No supervisor is above itself.
+  pub no-cycle : (s : S.Sup) → has S.dec_sup s (S.ancestors s) ≡ false
+  no-cycle s =
+      either (has S.dec_sup s (S.ancestors s))
+        (λ e. clash (anc-shorter (S.ancestors s) s s refl e) (ltb-irrefl (length (S.ancestors s))))
+        (λ e. e)
+
+  -- ── subtree(s): `covers s t` says that `t` is `s` or below `s` ────────────
+
+  pub covers-refl : (s : S.Sup) → covers S s s ≡ true
+  unfolding covers
+  covers-refl s = has-here S.dec_sup s s (S.ancestors s) refl
+
+  pub above-covers : (t s : S.Sup) → has S.dec_sup t (S.ancestors s) ≡ true → covers S t s ≡ true
+  unfolding covers
+  above-covers t s h = has-there S.dec_sup t s (S.ancestors s) h
+
+  pub covers-trans : (s t u : S.Sup)
+      → covers S s t ≡ true
+      → covers S t u ≡ true
+      → covers S s u ≡ true
+  unfolding covers
+  covers-trans s t u hst htu =
+      ⊎_elim
+        (λ (q : t ≡ u). subst (λ (k : S.Sup). has S.dec_sup s (k ∷ S.ancestors k) ≡ true) q hst)
+        (λ (ht : has S.dec_sup t (S.ancestors u) ≡ true).
+          has-there S.dec_sup s u (S.ancestors u)
+            (⊎_elim
+              (λ (q : s ≡ t).
+                subst (λ (k : S.Sup). has S.dec_sup k (S.ancestors u) ≡ true) (sym q) ht)
+              (λ (hs : has S.dec_sup s (S.ancestors t) ≡ true).
+                anc-closed (S.ancestors u) u t s refl ht hs)
+              (has-cases S.dec_sup s t (S.ancestors t) hst)))
+        (has-cases S.dec_sup t u (S.ancestors u) htu)
+
+  -- A supervisor above `s` is not in the subtree of `s`.
+  pub above-not-below : (s t : S.Sup)
+      → has S.dec_sup t (S.ancestors s) ≡ true
+      → covers S s t ≡ false
+  unfolding covers
+  above-not-below s t ht =
+      either (has S.dec_sup s (t ∷ S.ancestors t))
+        (λ e.
+          clash
+            (⊎_elim
+              (λ (q : s ≡ t).
+                subst (λ (k : S.Sup). has S.dec_sup k (S.ancestors s) ≡ true) (sym q) ht)
+              (λ (hs : has S.dec_sup s (S.ancestors t) ≡ true).
+                anc-closed (S.ancestors s) s t s refl ht hs)
+              (has-cases S.dec_sup s t (S.ancestors t) e))
+            (no-cycle s))
+        (λ e. e)
+
+  -- Of two supervisors, the first covers the second, or the second is above
+  -- the first.
+  abbrev pub Compared : S.Sup → S.Sup → Type 0
+  Compared s s1 = (covers S s s1 ≡ true) ⊎ (has S.dec_sup s1 (S.ancestors s) ≡ true)
+
+  compare-step : (l : List S.Sup) (t s s1 : S.Sup)
+      → S.ancestors t ≡ l
+      → has S.dec_sup s (t ∷ l) ≡ true
+      → has S.dec_sup s1 (t ∷ l) ≡ true
+      → (has S.dec_sup s l ≡ true → has S.dec_sup s1 l ≡ true → Compared s s1)
+      → Compared s s1
+  unfolding covers
+  compare-step l t s s1 pl hs h1 next =
+      ⊎_elim
+        (λ (q : s ≡ t).
+          ⊎_elim
+            (λ (q1 : s1 ≡ t). inl (has-here S.dec_sup s s1 (S.ancestors s1) (q ∙ sym q1)))
+            (λ (h1' : has S.dec_sup s1 l ≡ true).
+              inr
+                (subst (λ (k : List S.Sup). has S.dec_sup s1 k ≡ true)
+                  (sym (ap (λ (k : S.Sup). S.ancestors k) q ∙ pl)) h1'))
+            (has-cases S.dec_sup s1 t l h1))
+        (λ (hs' : has S.dec_sup s l ≡ true).
+          ⊎_elim
+            (λ (q1 : s1 ≡ t).
+              inl
+                (has-there S.dec_sup s s1 (S.ancestors s1)
+                  (subst (λ (k : List S.Sup). has S.dec_sup s k ≡ true)
+                    (sym (ap (λ (k : S.Sup). S.ancestors k) q1 ∙ pl)) hs')))
+            (λ (h1' : has S.dec_sup s1 l ≡ true). next hs' h1')
+            (has-cases S.dec_sup s1 t l h1))
+        (has-cases S.dec_sup s t l hs)
+
+  compare-in : (l : List S.Sup) (t s s1 : S.Sup)
+      → S.ancestors t ≡ l
+      → has S.dec_sup s (t ∷ l) ≡ true
+      → has S.dec_sup s1 (t ∷ l) ≡ true
+      → Compared s s1
+  compare-in [] t s s1 pl hs h1 =
+      compare-step [] t s s1 pl hs h1 (λ hs' h1'. has-nil S.dec_sup s hs')
+  compare-in (p ∷ l) t s s1 pl hs h1 =
+      compare-step (p ∷ l) t s s1 pl hs h1
+        (λ hs' h1'. compare-in l p s s1 (chain-tail t p l pl) hs' h1')
+
+  -- Two supervisors that cover a third are on one path to the root.
+  pub covers-compare : (s s1 t : S.Sup)
+      → covers S s t ≡ true
+      → covers S s1 t ≡ true
+      → Compared s s1
+  unfolding covers
+  covers-compare s s1 t hs h1 = compare-in (S.ancestors t) t s s1 refl hs h1

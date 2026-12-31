@@ -2,6 +2,7 @@
 -- The worker `wa` accepts `ping` and watches `wb`; `wb` accepts `job`.
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
+from std.Logic use inl
 from std.Nat use ℕ
 from std.Option use Option, some
 from std.Path use ap, refl, subst, sym, ◌≡◌
@@ -87,14 +88,15 @@ spec = record {
   time_max = 20;
 }
 
--- The tree is well formed: each worker is declared once.
+-- The tree is well formed: each worker is declared once, and nothing is
+-- above the one supervisor.
 spec-every : (w : W) → count dec_w w [ wa, wb ] ≡ 1
 unfolding uar.Uar.Queue.count uar.Uar.Queue.bump
 spec-every wa = refl
 spec-every wb = refl
 
 pub spec-wf : WellFormed spec
-spec-wf = record { every_worker = spec-every }
+spec-wf = record { every_worker = spec-every; chain = λ s. inl refl }
 
 -- The initial state: both workers are due, in declaration order.
 init-queue : (init spec).queue ≡ [ wa, wb ]
