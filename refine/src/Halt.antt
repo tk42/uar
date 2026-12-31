@@ -1,0 +1,174 @@
+-- endGeneration and halt (docs/semantics.md, sections 4.3 and 4.7): the
+-- kernel over native numbers does what the model does, and observes the
+-- same.
+--
+-- The model ends the workers in the reverse of the order of their
+-- declaration. The kernel counts their places down. `Frame.order` says that
+-- these are the same order.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from native.Bridge use from_ℕ
+from native.List use get_or, length, length-set
+from std.Bool use false
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+use std.Nat as M
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use exited, runtime_stopped
+from uar.Uar.Step use
+    Acc, LifeOf, end_each, end_generation, end_if_live, halt, on_state, put_worker, say
+from uar.Uar.Types use Reason, Spec, StopReason, is_live, live, no_gen, shutdown, stopped
+from uar_refine.Kernel use
+    CAcc, CLife, CObs, CSup, c_dead, c_downs, c_end_down, c_end_generation, c_end_if_live,
+    c_end_list, c_exited, c_halt, c_is_live, c_live, c_none, c_remove, c_runtime_stopped,
+    c_sdead, c_stop, countdown
+from uar_refine.Numbers use from-unary
+from uar_refine.Sim use
+    ASim, Frame, KA, LSim, SSim, cond-sim, logs-snoc, obs_down, places, remove-sim, times_up,
+    written
+
+-- ── The kernel alone ────────────────────────────────────────────────────────
+
+-- Counting the places down is ending the list of them.
+mod _ {Msg Out St Code : Type 0} where
+  pub down-list : (n : ℕ) (r : Reason Code) (a : CAcc Msg Out St Code)
+      → c_end_list (countdown n) r a ≡ c_end_down n r a
+  unfolding c_end_list c_end_down countdown
+  down-list zero r a = refl
+  down-list (suc k) r a = down-list k r (c_end_if_live k r a)
+
+-- After halt every supervisor is down, at every place.
+pub downs-dead : (l : List CSup) (i : ℕ) → get_or (c_downs l) i c_sdead ≡ c_sdead
+unfolding c_downs
+downs-dead [] i = refl
+downs-dead (x ∷ l) zero = refl
+downs-dead (x ∷ l) (suc i) = downs-dead l i
+
+pub length-downs : (l : List CSup) → length (c_downs l) ≡ length l
+unfolding c_downs
+length-downs [] = refl
+length-downs (x ∷ l) = ap suc (length-downs l)
+
+-- ── With the model ──────────────────────────────────────────────────────────
+
+mod _ (S : Spec) (F : Frame S) where
+  live-same : (w : S.Worker) (cl : CLife S.Msg S.St S.Code) (al : LifeOf S)
+      → LSim S F w cl al
+      → is_live al ≡ c_is_live cl
+  unfolding LSim is_live c_is_live
+  live-same w c_none no_gen ls = refl
+  live-same w c_none (live stg' mb' sl') ls = absurd ls
+  live-same w (c_live stg mb sl) no_gen ls = absurd ls
+  live-same w (c_live stg mb sl) (live stg' mb' sl') ls = refl
+
+  -- 4.3: the generation of `w` ends
+  pub ended-sim : (w : S.Worker) (r : Reason S.Code) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_end_generation (F.ix w) r ca) (end_generation S w r a)
+  unfolding end_generation c_end_generation say on_state put_worker LSim obs_down
+  ended-sim w r ca a h =
+      (record {
+          phase = h.0.phase;
+          now = h.0.now;
+          seq = h.0.seq;
+          worker = λ v.
+              written S F ca.st a.st h.0 w
+                (record { gen = (get_or ca.st.workers (F.ix w) c_dead).gen; life = c_none })
+                (record (a.st.worker w) { life = no_gen; last_reason = some r })
+                ((h.0.worker w).0, tt)
+                v (S.dec_worker w v);
+          inside = λ v.
+              subst (λ (n : ℕ). F.ix v < n)
+                (sym (length-set ca.st.workers (F.ix w)
+                  (record { gen = (get_or ca.st.workers (F.ix w) c_dead).gen; life = c_none })))
+                (h.0.inside v);
+          size =
+              length-set ca.st.workers (F.ix w)
+                (record { gen = (get_or ca.st.workers (F.ix w) c_dead).gen; life = c_none })
+              ∙ h.0.size;
+          sup = h.0.sup;
+          sup_inside = h.0.sup_inside;
+          queue =
+              remove-sim S F w a.st.queue ∙ ap (λ (t : List ℕ). c_remove (F.ix w) t) h.0.queue;
+          running = h.0.running;
+          outbox = h.0.outbox
+        },
+        ap₂ (λ (l : List (CObs S.Code)). λ (g : ℕ). l ++ [ c_exited (F.ix w) g r ]) h.1
+          (sym (ap (λ (n : M.ℕ). from_ℕ n) (h.0.worker w).0
+            ∙ from-unary (get_or ca.st.workers (F.ix w) c_dead).gen))
+        ∙ sym (logs-snoc S F a.log (exited w (a.st.worker w).gen r)))
+
+  pub end_if-sim : (w : S.Worker) (r : Reason S.Code) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_end_if_live (F.ix w) r ca) (end_if_live S w r a)
+  unfolding end_if_live c_end_if_live
+  end_if-sim w r ca a h =
+      cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+        (c_is_live (get_or ca.st.workers (F.ix w) c_dead).life)
+        (is_live (a.st.worker w).life)
+        (live-same w (get_or ca.st.workers (F.ix w) c_dead).life (a.st.worker w).life
+          (h.0.worker w).1)
+        (ended-sim w r ca a h)
+        h
+
+  pub each-sim : (l : List S.Worker) (r : Reason S.Code) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_end_list (places F.ix l) r ca) (end_each S l r a)
+  unfolding end_each c_end_list places
+  each-sim [] r ca a h = h
+  each-sim (x ∷ l) r ca a h =
+      each-sim l r (c_end_if_live (F.ix x) r ca) (end_if_live S x r a) (end_if-sim x r ca a h)
+
+  -- the end of halt: every supervisor down, the queue empty, the runtime stopped
+  pub stop-sim : (sr : StopReason) (cb : KA S) (b : Acc S)
+      → ASim S F cb b
+      → ASim S F (c_stop sr cb)
+          (record {
+            st = record b.st {
+              sup = λ t. record { up = false; history = [] };
+              queue = [];
+              phase = stopped sr
+            };
+            log = b.log ++ [ runtime_stopped sr ]
+          })
+  unfolding c_stop places times_up obs_down
+  stop-sim sr cb b h =
+      (record {
+          phase = refl;
+          now = h.0.now;
+          seq = h.0.seq;
+          worker = h.0.worker;
+          inside = h.0.inside;
+          size = h.0.size;
+          sup = λ t.
+              subst (λ (x : CSup). SSim x (record { up = false; history = [] }))
+                (sym (downs-dead cb.st.sups (F.sx t)))
+                (refl, refl);
+          sup_inside = λ t.
+              subst (λ (n : ℕ). F.sx t < n) (sym (length-downs cb.st.sups)) (h.0.sup_inside t);
+          queue = refl;
+          running = h.0.running;
+          outbox = h.0.outbox
+        },
+        ap (λ (l : List (CObs S.Code)). l ++ [ c_runtime_stopped sr ]) h.1
+        ∙ sym (logs-snoc S F b.log (runtime_stopped sr)))
+
+  -- 4.7 halt: the kernel and the model stay together, and observe the same.
+  pub halt-sim : (sr : StopReason) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_halt sr ca) (halt S sr a)
+  unfolding halt c_halt say on_state
+  halt-sim sr ca a h =
+      stop-sim sr (c_end_down (length ca.st.workers) shutdown ca)
+        (end_each S (reverse S.workers) shutdown a)
+        (subst (λ (x : KA S). ASim S F x (end_each S (reverse S.workers) shutdown a))
+          (down-list (length ca.st.workers) shutdown ca)
+          (subst
+            (λ (n : ℕ).
+              ASim S F (c_end_list (countdown n) shutdown ca)
+                (end_each S (reverse S.workers) shutdown a))
+            (sym h.0.size)
+            (subst
+              (λ (l : List ℕ).
+                ASim S F (c_end_list l shutdown ca) (end_each S (reverse S.workers) shutdown a))
+              F.order
+              (each-sim (reverse S.workers) shutdown ca a h))))

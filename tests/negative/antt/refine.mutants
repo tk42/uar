@@ -16,8 +16,17 @@ addr-reports-gone|src/Kernel.antt|s/^c_miss (c_addr r w) m = not_running m$/c_mi
 stopped-accepts|src/Kernel.antt|s/^  c_deliver_phase d m c (stopped r) = (c, send_stopped m)$/  c_deliver_phase d m c (stopped r) = (c, accepted)/|phase-sim
 wrong-runtime-delivers|src/Kernel.antt|s/cond (eqb (c_dest_rid d) cfg\.rid) (c_deliver_phase/cond true (c_deliver_phase/|deliver-sim
 
+# endGeneration and halt
+exit-keeps-queue|src/Kernel.antt|s/^      queue = c_remove w a\.st\.queue$/      queue = a.st.queue/|ended-sim
+exit-says-next-generation|src/Kernel.antt|s/log = a\.log ++ \[ c_exited w (get_or a\.st\.workers w c_dead)\.gen r \]/log = a.log ++ [ c_exited w (suc (get_or a.st.workers w c_dead).gen) r ]/|ended-sim
+exit-of-a-dead-worker|src/Kernel.antt|s/^      cond (c_is_live (get_or a\.st\.workers w c_dead)\.life) (c_end_generation w r a) a$/      c_end_generation w r a/|end_if-sim
+halt-in-declaration-order|src/Kernel.antt|s/^  c_end_down (suc k) r a = c_end_down k r (c_end_if_live k r a)$/  c_end_down (suc k) r a = c_end_if_live k r (c_end_down k r a)/|down-list
+halt-keeps-supervisors|src/Kernel.antt|s/^      sups = c_downs b\.st\.sups;$//|stop-sim
+halt-keeps-queue|src/Kernel.antt|s/^      queue = \[\];$//|stop-sim
+halt-says-nothing|src/Kernel.antt|s/^    log = b\.log ++ \[ c_runtime_stopped r \]$/    log = b.log/|stop-sim
+
 # the numbers
-unary-forgets-one|src/Numbers.antt|s/^unary (suc n) = M\.suc (unary n)$/unary (suc n) = unary n/|back
+unary-forgets-one|src/Numbers.antt|s/^unary (suc n) = M\.suc (unary n)$/unary (suc n) = unary n/|from-unary
 
 # the sample: what the kernel computes on a concrete state
 sample-is-full|src/Kernel.antt|s/^        (c, full m)$/        (c, accepted)/|live-sim

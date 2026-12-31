@@ -13,10 +13,11 @@ from native.List use get_or, length, set
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option
-from uar.Uar.Io use SendResult, accepted, full, gone, not_running, send_stopped, wrong_runtime
+from uar.Uar.Io use
+    Outcome, SendResult, accepted, full, gone, not_running, send_stopped, wrong_runtime
 from uar.Uar.Types use
-    Phase, Reason, Stage, active, counter_exhausted, created, initializing, ready, running,
-    stopped, stopping
+    Decision, Phase, Reason, Stage, StopReason, active, counter_exhausted, created, initializing,
+    ready, running, shutdown, stopped, stopping
 
 -- ── The state ───────────────────────────────────────────────────────────────
 
@@ -53,10 +54,41 @@ pub record Config : Type 0 where
   pub rid : ℕ
   pub caps : List ℕ
   pub seq_max : ℕ
+  pub time_max : ℕ
 
 -- What a place outside `workers` reads as.
 abbrev pub c_dead : {Msg St Code : Type 0} → CWorker Msg St Code
 c_dead = record { gen = zero; life = c_none }
+
+-- What a place outside `sups` reads as: a supervisor that is not up.
+abbrev pub c_sdead : CSup
+c_sdead = record { up = false; history = [] }
+
+-- ── Observations ────────────────────────────────────────────────────────────
+
+pub data CKind (Code : Type 0) : Type 0 where
+  c_of_init : CKind Code
+  c_of_msg : ℕ → CKind Code
+  c_of_down : ℕ → ℕ → ℕ → Reason Code → CKind Code
+
+pub data CNode : Type 0 where
+  c_a_worker : ℕ → CNode
+  c_a_sup : ℕ → CNode
+
+pub data CObs (Code : Type 0) : Type 0 where
+  c_step_began : ℕ → ℕ → CKind Code → CObs Code
+  c_step_ended : ℕ → ℕ → Outcome Code → CObs Code
+  c_exited : ℕ → ℕ → Reason Code → CObs Code
+  c_decided : ℕ → CNode → Decision → CObs Code
+  c_sup_exited : ℕ → CObs Code
+  c_restarted : ℕ → ℕ → CObs Code
+  c_sup_restarted : ℕ → CObs Code
+  c_runtime_stopped : StopReason → CObs Code
+
+-- The state and the observations so far.
+pub record CAcc (Msg Out St Code : Type 0) : Type 0 where
+  pub st : CState Msg Out St Code
+  pub log : List (CObs Code)
 
 -- ── Addresses ───────────────────────────────────────────────────────────────
 
@@ -137,3 +169,62 @@ mod _ {Msg Out St Code : Type 0} (cfg : Config) where
       CDest → Msg → CState Msg Out St Code → CState Msg Out St Code × SendResult Msg
   c_deliver d m c =
       cond (eqb (c_dest_rid d) cfg.rid) (c_deliver_phase d m c c.phase) (c, wrong_runtime m)
+
+-- ── 4.3 endGeneration ───────────────────────────────────────────────────────
+
+unfoldable pub c_remove : ℕ → List ℕ → List ℕ
+c_remove w [] = []
+c_remove w (x ∷ q) = cond (eqb w x) (c_remove w q) (x ∷ c_remove w q)
+
+unfoldable pub c_is_live : {Msg St Code : Type 0} → CLife Msg St Code → Bool
+c_is_live c_none = false
+c_is_live (c_live stg mb sl) = true
+
+-- the places below `n`, the last first
+unfoldable pub countdown : ℕ → List ℕ
+countdown zero = []
+countdown (suc k) = k ∷ countdown k
+
+unfoldable pub c_downs : List CSup → List CSup
+c_downs [] = []
+c_downs (x ∷ l) = c_sdead ∷ c_downs l
+
+mod _ {Msg Out St Code : Type 0} where
+  unfoldable pub c_end_generation :
+      ℕ → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_end_generation w r a = record {
+    st = record a.st {
+      workers = set a.st.workers w (record { gen = (get_or a.st.workers w c_dead).gen; life = c_none });
+      queue = c_remove w a.st.queue
+    };
+    log = a.log ++ [ c_exited w (get_or a.st.workers w c_dead).gen r ]
+  }
+
+  unfoldable pub c_end_if_live : ℕ → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_end_if_live w r a =
+      cond (c_is_live (get_or a.st.workers w c_dead).life) (c_end_generation w r a) a
+
+  unfoldable pub c_end_list :
+      List ℕ → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_end_list [] r a = a
+  c_end_list (x ∷ xs) r a = c_end_list xs r (c_end_if_live x r a)
+
+  -- every worker below the place `n`, the last first
+  unfoldable pub c_end_down : ℕ → Reason Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_end_down zero r a = a
+  c_end_down (suc k) r a = c_end_down k r (c_end_if_live k r a)
+
+  -- ── 4.7 halt ──────────────────────────────────────────────────────────────
+
+  unfoldable pub c_stop : StopReason → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_stop r b = record {
+    st = record b.st {
+      sups = c_downs b.st.sups;
+      queue = [];
+      phase = stopped r
+    };
+    log = b.log ++ [ c_runtime_stopped r ]
+  }
+
+  unfoldable pub c_halt : StopReason → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_halt r a = c_stop r (c_end_down (length a.st.workers) shutdown a)

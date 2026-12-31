@@ -1,25 +1,28 @@
--- A tree of the model that is numbered, and one deliver on it.
+-- A tree of the model that is numbered, and what the kernel computes on it.
 --
 -- The tree is that of proofs/src/Uar/Example.antt: one supervisor, the
--- workers `wa` and `wb`. This module shows that the hypotheses of
--- Deliver.antt can be met (`frame`, `first-sim`), and what the kernel
--- computes on a concrete state.
+-- workers `wa` and `wb`. This module shows that the hypotheses of Sim.antt
+-- can be met (`frame`, `first-sim`), and what the kernel computes on a
+-- concrete state.
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from native.List use get_or, length
 from native.Nat use suc-ne-zero
-from std.Bool use true
-from std.List use [], ◌∷◌
+from std.Bool use false, true
+from std.List use [], reverse, ◌∷◌
 from std.Option use none
 from std.Path use refl, sym, ◌≡◌
 use uar.Uar.Example as E
 from uar.Uar.Io use accepted, to_addr
 from uar.Uar.Step use deliver
-from uar.Uar.Types use active, created, init
-from uar_refine.Deliver use Agree, Frame, KS, LSim, Sim, WSim, deliver-sim, dest_down, ixs, mb_up
+from uar.Uar.Types use active, counter_exhausted, created, init, shutdown, stopped
+from uar_refine.Deliver use Agree, deliver-sim
 from uar_refine.Kernel use
-    c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_gen_ok, c_live,
-    c_wake
+    c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
+    c_end_down, c_end_generation, c_end_if_live, c_exited, c_gen_ok, c_halt, c_is_live, c_live,
+    c_remove, c_runtime_stopped, c_sdead, c_stop, c_wake, countdown
 from uar_refine.Numbers use unary
+from uar_refine.Sim use
+    Frame, KS, LSim, Sim, WSim, dest_down, mb_up, opt_ix, places, times_up
 
 -- `wa` is at the place 0, `wb` at the place 1.
 abbrev pub ix_w : E.W → ℕ
@@ -36,18 +39,28 @@ pub cap-same : (w : E.W) → E.spec.cap w ≡ unary (get_or [ 2, 2 ] (ix_w w) ze
 cap-same E.wa = refl
 cap-same E.wb = refl
 
--- The slots are not read by deliver; any relation on them does here.
+-- Read from the last, the places of the workers count down from 2.
+pub order-same : places ix_w (reverse E.spec.workers) ≡ countdown 2
+unfolding places countdown
+order-same = refl
+
+-- No procedure proved so far reads the slots; any relation on them does here.
 abbrev pub frame : Frame E.spec
 frame = record {
-  cfg = record { rid = zero; caps = [ 2, 2 ]; seq_max = 8 };
+  cfg = record { rid = zero; caps = [ 2, 2 ]; seq_max = 8; time_max = 20 };
   ix = ix_w;
+  sx = λ s. zero;
   rx = λ r. zero;
+  count = 2;
   Slots = λ w sl sl'. Unit {0};
   apart = ix-apart;
+  sup_apart = λ s t e. refl;
   rid_apart = λ a b e. refl;
+  order = order-same;
   same_rid = refl;
   same_cap = cap-same;
   same_seq_max = refl;
+  same_time_max = refl;
 }
 
 -- The first state of the kernel: both workers created, both in the queue.
@@ -78,14 +91,18 @@ first-inside E.wb = omega
 
 -- It stands for the first state of the model.
 pub first-sim : Sim E.spec frame first (init E.spec)
-unfolding init ixs
+unfolding init places times_up opt_ix
 first-sim = record {
   phase = refl;
   now = refl;
   seq = refl;
   worker = first-worker;
   inside = first-inside;
+  size = refl;
+  sup = λ t. (refl, refl);
+  sup_inside = λ t. omega;
   queue = refl;
+  running = refl;
   outbox = refl;
 }
 
@@ -118,3 +135,21 @@ sample-seq = refl
 sample-queue : (c_deliver frame.cfg (c_addr zero zero) E.ping first).0.queue ≡ [ zero, suc zero ]
 unfolding c_deliver c_deliver_phase c_deliver_life c_deliver_live c_gen_ok c_wake
 sample-queue = refl
+
+-- halt in the first state: the two workers end, the last first, and then the
+-- runtime stops. Nobody is in the queue and the supervisor is down.
+sample-halt-log :
+    (c_halt counter_exhausted (record { st = first; log = [] })).log
+    ≡ [ c_exited 1 zero shutdown, c_exited zero zero shutdown, c_runtime_stopped counter_exhausted ]
+unfolding c_halt c_stop c_end_down c_end_if_live c_end_generation c_is_live
+sample-halt-log = refl
+
+sample-halt-phase :
+    (c_halt counter_exhausted (record { st = first; log = [] })).st.phase ≡ stopped counter_exhausted
+unfolding c_halt c_stop
+sample-halt-phase = refl
+
+sample-halt-sups :
+    (c_halt counter_exhausted (record { st = first; log = [] })).st.sups ≡ [ c_sdead ]
+unfolding c_halt c_stop c_end_down c_end_if_live c_end_generation c_is_live c_downs
+sample-halt-sups = refl
