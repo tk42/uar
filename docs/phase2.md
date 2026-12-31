@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2027-01-01):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)と、ホストから見た tick(§3.3)について、その層とモデルの一致を証明した。ホスト操作の列(モデルの `play` と `answers`)についても一致を証明した。これで、モデルの手続きとホスト操作はすべて `refine/` にある。さらに、モデルの上限の不変条件(I-1、I-11)と、操作の後はステップの外で Stopping でないことを、Kernel が到達する状態に移した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick の入力の4つと、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.4)。
+**状態(2027-01-01):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)と、ホストから見た tick(§3.3)について、その層とモデルの一致を証明した。ホスト操作の列(モデルの `play` と `answers`)についても一致を証明した。これで、モデルの手続きとホスト操作はすべて `refine/` にある。さらに、モデルの上限の不変条件(I-1、I-11)と、操作の後はステップの外で Stopping でないことを、Kernel が到達する状態に移した。数で宣言した木(`Decl`)から、モデルの仕様(`Spec`)、番号付け(`Frame`)、整形式性(`WellFormed`)、Kernel の初期状態を作った。検査を通る宣言ならどれでも、これらについて一致と上限が成り立つことを示した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick の入力の4つと、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.4)。
 
 ## 1. 決めたこと
 
@@ -60,7 +60,8 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 | `Operate.antt` | ホスト操作(`COp`)、1つの操作(`c_operate`、`c_perform`)、操作の列(`c_play`)とその答えの列(`c_answers`) | 6 |
 | `Play.antt` | 両側の操作の組(`Twin`)、操作の列が `Sim` を保ち、ホストへの答えの列が同じであること | 13 |
 | `Reached.antt` | Kernel の側の上限(`KBounds`)、モデルの到達可能な状態についての定理を Kernel の到達する状態に移したもの(`reached-bounds`) | 14 |
-| `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver、halt、ホスト操作、notify、startSubtree、terminate、TickBegin、TickEnd、ホストから見た tick、操作の列の評価、例の木で到達する状態の上限 | 59 |
+| `Declared.antt` | 数で宣言した木(`Decl`)とその検査(`d_valid`)、そこから作る仕様(`spec_of`)、番号付け(`frame_of`)、整形式性(`wf_of`)、Kernel の初期状態(`c_init`)とモデルの初期状態との対応(`init-sim`)、宣言した木での一致と上限(`declared-play`、`declared-bounds`) | 73 |
+| `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver、halt、ホスト操作、notify、startSubtree、terminate、TickBegin、TickEnd、ホストから見た tick、操作の列の評価、例の木で到達する状態の上限、例の木を数で宣言したもの | 64 |
 
 **状態の対応。** `Sim c σ` は、Kernel の状態 `c` がモデルの状態 `σ` を表すことを言う。
 
@@ -161,6 +162,13 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
         → (ts : List (Twin S F))
         → KBounds F.cfg F.shape (c_play F.cfg F.shape cp (kernel_ops S F ts) (c_fresh c0)).st
 
+    -- Declared.antt。d は数で宣言した木、ok はそれが検査を通るという証明
+    init-sim : Sim (spec_of d) (frame_of d ok) (c_init d) (init (spec_of d))
+
+    declared-bounds : (ts : List (Twin (spec_of d) (frame_of d ok)))
+        → KBounds d.cfg d.shape
+            (c_play d.cfg d.shape c_first (kernel_ops (spec_of d) (frame_of d ok) ts) (c_fresh (c_init d))).st
+
 `Agree p q` は、2つの結果の状態がまた `Sim` で対応し、2つの返り値(`Accepted`、`Full` など)が等しいことである。`ASim` は、状態が `Sim` で対応し、そこまでの観測イベントの列が対応することである。`RSim` は、ホスト操作の結果について、状態が `Sim` で対応し、答え(`adv_ok`、`injected accepted`、`drained_out` の列など)が等しく、観測イベントの列が対応することである。つまり、対応する状態から同じ手続きを行うと、対応する状態に移り、同じ答えを返し、同じ観測イベントを出す。
 
 `TSim` は、tick の入力の結果について、状態が `Sim` で対応し、答え(`StartInit`、`StartStep`、`SendResult`、`Done` など)がモデルの答えを Kernel の形に写したもの(ワーカーを位置に、世代と通し番号をネイティブな数に)に等しく、観測イベントの列が対応することである。次に動かすワーカーは、モデルでは実行キューから選ぶ関数 `pick` が決める。Kernel では位置の列から選ぶ関数 `cp` が決め、`PickSim` は、どのキューでも `cp` が `pick` の選んだワーカーの位置を選ぶことを言う。キューの先頭を選ぶもの(`c_first` と `first_of`)はこれを満たす(`first-pick`)。
@@ -173,6 +181,27 @@ tick の入力の証明は、deliver、endGeneration、halt、terminate の定�
 
 **Kernel が到達する状態。** `KBounds` は、Kernel の状態について次を言う。通し番号が上限以下、時刻が上限以下、どのワーカーの世代も上限以下(`gens_le`。Rattle の側の `requires` と同じ形)、Outbox の長さが上限以下、ステップの外である(`running` が無い)、Stopping でない。`reached-bounds` は、モデルの整形式性(`WellFormed`)を仮定し、初期状態を表す Kernel の状態から、どの操作の列を行っても `KBounds` が成り立つことを言う。証明は、`play-sim` で両側を対応させ、モデルの `reachable-bounds`(I-1、I-11)と `reachable-rest`(操作の後は落ち着いている)を `Sim` で写す。世代については、位置が数より小さければそれがあるワーカーの位置であること(`onto`。`Frame` の `order` から)を使う。例の木では、これがどの操作の列についても成り立つ(`sample-reached`)。
 
+**宣言した木。** `Decl` は、Kernel が読む形で木を宣言する。中身は次のとおりである。
+
+- 設定(`Config`)と形(`Shape`)
+- ワーカーの数と Supervisor の数
+- root の位置(Supervisor の数より小さいという証明つき)
+- 各位置のワーカーが受け付けるメッセージ
+
+`spec_of` は、宣言からモデルの仕様を作る。ワーカーは、ワーカーの数より小さい位置(`Fin`)である。Supervisor も同じように位置で表す。`workers` は位置を 0 から並べた列である。各ワーカーの親、各 Supervisor の祖先、watch する相手は、`Shape` の表から引く。
+
+検査 `d_valid` は、真偽値の計算で次の3つを確かめる。
+
+- watch する相手が、すべてワーカーの位置である。
+- 親と祖先が、すべて Supervisor の位置である。
+- 各 Supervisor の祖先の列は、空か、「親と、その親の祖先の列」である。
+
+検査を通る宣言について、`frame_of` は番号付けを作り、`wf_of` はモデルの整形式性を示す。番号付けでは、位置をそのまま番号にする。どのワーカーも `workers` にちょうど1回現れることは、位置の列の中でその位置を数えて示した。
+
+`c_init` は Kernel の初期状態である。どのワーカーも created で、実行キューは位置の順に並び、どの Supervisor も稼働中である。`init-sim` は、これがモデルの初期状態を表すことを言う。したがって、`play-sim` と `reached-bounds` は検査を通るどの宣言にも当てはまる(`declared-play`、`declared-bounds`)。
+
+表が短くて値を引けないときは、既定の値を使う。親は root、方針は temporary、数は 0 である。方針や上限の表の長さは検査していない。
+
 ホスト操作の証明は、deliver と halt の定理を使い、ほかには、ステップの途中かどうか(`running`)とフェーズの判定が両側で同じになることと、時刻の加算と減算の変換(`Numbers.antt`)だけを使う。drain は、モデルが持つ取り出し済みの列(`drained`)を Kernel は持たない。`Sim` はこの列を対応させていないので、Kernel は取り出したものを捨ててよい。
 
 **空虚でないことの確認。**
@@ -183,8 +212,9 @@ tick の入力の証明は、deliver、endGeneration、halt、terminate の定�
   - halt。初期状態で行うと、観測イベントは「位置 1 のワーカーの終了、位置 0 のワーカーの終了、runtime の停止」の順になり、フェーズは Stopped、Supervisor は稼働していない状態になる。
   - 操作の列。2回の tick と drain を初期状態から行うと、答えの列は `tick_progress`、`tick_progress`、`drained_out []` になる。1回目の tick で位置 0、2回目で位置 1 のワーカーが init を行う。一致の定理を例に当てはめたもの(`sample-play-agrees`、`sample-answers-agree`)も通る。
   - ホストから見た tick。init では状態 0 で成功し、ステップでは何も呼ばずに状態を保つアクター(`quiet`)で初期状態を tick すると、観測イベントは「位置 0 のワーカーが世代 0 で init を始めた、init が成功して終わった」の2つになり、答えは `tick_progress` になる。一致の定理を例に当てはめたもの(`sample-tick-agrees`)も通る。
+  - 宣言した木。例の木を数で宣言したもの(`decl`)は、検査を通る(`decl-valid`)。その初期状態は、手で書いた初期状態に等しい(`decl-first`)。どちらも `refl` で通る。`declared-bounds` を `decl` に当てはめたもの(`sample-declared`)も通る。
   - tick。初期状態でキューの先頭を選んで TickBegin を行うと、位置 0 のワーカーが世代 0 で init を始め(`c_start_init 0 0`)、キューは位置 1 だけになる。続けて init が成功して TickEnd を行うと、位置 0 のワーカーは Ready になり、取るものが無いのでキューに戻らない。どちらの一致の定理も例に当てはめて通る(`sample-begin-agrees`、`sample-end-agrees`)。
-- Kernel の定義を1か所ずつ誤らせた89通りを、すべて拒否した(`tests/negative/antt/refine.mutants`)。どれも、名指しした証明の中で拒否されている。
+- Kernel の定義を1か所ずつ誤らせた98通りを、すべて拒否した(`tests/negative/antt/refine.mutants`)。どれも、名指しした証明の中で拒否されている。
   - deliver(11通り): 通し番号を進めない、容量を1つ多く見る、メッセージに次の番号を付ける、隣の位置に書く、created のワーカーをキューに入れる、キューに二重に入れる、Pid の世代を見ない、Addr 宛てに Gone を返す、停止後に受理する、別の runtime 宛てを配送する、満杯なのに受理する。
   - endGeneration と halt(7通り): 終了したワーカーをキューに残す、終了の観測イベントに次の世代を書く、生存していないワーカーを終了させる、ワーカーを宣言の順に終了させる、Supervisor を稼働中のままにする、キューを空にしない、停止の観測イベントを出さない。
   - ホスト操作(8通り): advance が時刻の上限を今の時刻から数えない、advance が時刻を進めない、停止後の advance に `adv_ok` を返す、inject が宛先の番号を取り違える、inject が Stopping のまま停止しない、drain が Outbox を空にしない、停止後の shutdown に `host_invalid` を返す、shutdown が別の停止理由で止める。
@@ -195,11 +225,12 @@ tick の入力の証明は、deliver、endGeneration、halt、terminate の定�
   - tick(19通り): TickBegin がワーカーをキューに残す、init の答えに別の世代を書く、取った slot を空にしない、取ったメッセージを Mailbox に残す、slot を通し番号の大きい順に選ぶ、Mailbox の先頭と slot の比べ方を逆にする、停止後も TickBegin でワーカーを選ぶ、キューの先頭を選ばない、ステップの外でも送信を受け付ける、CtxEmit が Outbox の上限を見ない、CtxEmit が出力を Outbox に入れない、Stopping 中の TickEnd でもキューに入れる、slot だけが残っているときに取るものが無いとする、StopSelf でワーカーを終了させない、Stopping 中の init の結果で停止する、Stopping 中のステップの結果で停止しない、Stopping 中に init の結果を受け付ける、TickEnd が実行中のワーカーを消さない、TickEnd が `step_ended` を出さない。
   - ホストから見た tick(7通り): init の終わり方を入力にしない、ステップの呼び出しを入力にしない、入力の観測イベントを捨てる、入力の列を1つ目で止める、停止したのに `tick_progress` を返す、ステップを行ったことを数えない、TickBegin を入力の列に入れない。
   - 操作の列(4通り): 操作の観測イベントを捨てる、操作を飛ばす、答えを最初の状態から計算し続ける、drain で shutdown を行う。
+  - 宣言した木(9通り): 祖先の列の検査を外す、親の検査を外す、watch する相手の検査を外す、空の列と空でない列を等しいとする、位置を逆の順に並べる、どの位置も数える、初期状態の Supervisor を止めておく、初期状態のワーカーを1つ多く作る、初期状態のキューを逆の順にする。
   - その他(2通り): `unary` が1つ数え落とす、例の2つのワーカーを同じ位置に置く。
 
 - 同じモジュールで、ホスト操作を例の初期状態で評価した。inject は `injected accepted` を返す。advance で 3 進めると時刻は 3 になり、上限 20 を越えて 21 進めると `adv_stopped counter_exhausted` を返す。drain は空の列を返す。shutdown は「位置 1 のワーカーの終了、位置 0 のワーカーの終了、runtime の停止(host_shutdown)」を観測し、`shut_down host_shutdown` を返す。inject の一致の定理を例に当てはめたもの(`sample-inject-agrees`)も通る。
 
-**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`notify-sim`、`start-sim`、`subtree-sim`、`restart-sim`、`decide-sim`、`terminate-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees`、`sample-notify-agrees`、`sample-subtree-agrees`、`sample-terminate-agrees`、`tick-begin-sim`、`ctx-send-sim`、`ctx-emit-sim`、`tick-end-sim`、`step-sim`、`run-sim`、`tick-sim`、`play-sim`、`answers-sim`、`sample-begin-agrees`、`sample-end-agrees`、`sample-tick-agrees`、`sample-play-agrees`、`sample-answers-agree`、`reached-bounds`、`sample-reached` を遅いカーネルで再検査した。34個とも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。tick の入力では `step-sim` が 2356 項目に依存し、そのうち 419 項目である。ホストから見た tick の `tick-sim` は 2529 項目に依存し、そのうち 438 項目である。操作の列の `answers-sim` は 2661 項目に依存し、そのうち 471 項目である。
+**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`notify-sim`、`start-sim`、`subtree-sim`、`restart-sim`、`decide-sim`、`terminate-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees`、`sample-notify-agrees`、`sample-subtree-agrees`、`sample-terminate-agrees`、`tick-begin-sim`、`ctx-send-sim`、`ctx-emit-sim`、`tick-end-sim`、`step-sim`、`run-sim`、`tick-sim`、`play-sim`、`answers-sim`、`sample-begin-agrees`、`sample-end-agrees`、`sample-tick-agrees`、`sample-play-agrees`、`sample-answers-agree`、`reached-bounds`、`sample-reached`、`wf_of`、`init-sim`、`declared-play`、`declared-bounds`、`decl-valid`、`decl-first`、`sample-declared` を遅いカーネルで再検査した。41個とも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。tick の入力では `step-sim` が 2356 項目に依存し、そのうち 419 項目である。ホストから見た tick の `tick-sim` は 2529 項目に依存し、そのうち 438 項目である。操作の列の `answers-sim` は 2661 項目に依存し、そのうち 471 項目である。宣言した木の `declared-bounds` は 3803 項目に依存し、そのうち 619 項目である。
 
 ### 2.1 Rattle の側: deliver
 
@@ -391,11 +422,11 @@ escalate の契約が `c_climb` を使うのは、`refine/` が escalate(s) を�
 
 - **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick の入力の4つと、tick を除くホスト操作である(§2.1〜§2.4)。ホストから見た tick(`op_tick`)は、Rattle の側にはまだ無い。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
 - **アクターの対応。** ホストから見た tick の定理は、Kernel の側のアクターとモデルのアクターが同じことをする(`ActSim`)と仮定する。Kernel の側のアクターからモデルのアクターを作ることはしていない。作るには、位置からワーカーへの逆の番号付けと、送信の宛先がメッセージを受け付けるという証明(モデルの `Call` が持つ)が要る。Kernel は受け付けるかを確かめない。
-- **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
+- **宣言から先。** 数で宣言した木(`Decl`)から、`Spec`、`Frame`、`WellFormed`、初期状態を作った。まだしていないことが2つある。設定ファイルを読んで `Decl` を作ること、Rattle の側の Kernel を `Decl` の初期状態から始めることである。方針や上限の表の長さは検査しておらず、足りなければ既定の値を使う。
 - **モデルの性質を実装へ移すこと。** 上限(I-1、I-11)と、操作の後の落ち着き(ステップの外、Stopping でない)は Kernel が到達する状態に移した(`reached-bounds`)。ほかの不変条件(I-2〜I-10、I-12)は移していない。Rattle の側の `requires` はこの形の言明で示せるが、Rattle の側の契約から `reached-bounds` を使うことは、まだしていない。
 
 ## 4. 次の作業
 
 1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick の入力の4つと、tick を除くホスト操作を書いた(§2.1〜§2.4)。次は、ホストから見た tick(`op_tick`)を、同じ方法で Rattle の側に書く。
 2. Kernel の手続き、ホスト操作、操作の列は、すべて `refine/` に書いて一致を証明した。
-3. 設定から `Spec` と `Frame` を作る。
+3. 数で宣言した木から、`Spec`、`Frame`、`WellFormed` と初期状態を作った(`Declared.antt`)。次は、Rattle の側の初期状態をこれに合わせる。
