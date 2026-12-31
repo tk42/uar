@@ -115,6 +115,10 @@ mutants=(
   # restart of a worker whose generation has not ended
   "down-shows-next-generation|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Began.antt,src/Uar/Exits.antt|s/(of_down s x g r)/(of_down s x (suc g) r)/|down-recent"
   "restart-without-exit|src/Uar/Step.antt|s/(notify w (a.st.worker w).gen r (end_generation w r a))/(notify w (a.st.worker w).gen r a)/|terminate-at"
+  # BW-1: a woken worker goes to the head of the queue, enqueue adds at the
+  # head
+  "wake-to-front|src/Uar/Step.antt|s/wake_stage (ready st) w q = enqueue S.dec_worker w q/wake_stage (ready st) w q = w ∷ q/|within-wake"
+  "enqueue-to-front|src/Uar/Queue.antt|s/add_if zero w q = q ++ \\[ w \\]/add_if zero w q = w ∷ q/|within-add_if"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

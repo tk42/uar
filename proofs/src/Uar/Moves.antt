@@ -246,6 +246,23 @@ Moves S pick P = MovesAt S pick (λ σ. Unit {0}) P
 abbrev pub OfState : (S : Spec) → (State S → Type 0) → State S → List (Ob S) → Type 0
 OfState S Q σ lg = Q σ
 
+mod _ (S : Spec) where
+  -- The input is TickBegin.
+  unfoldable pub begin_step : StepInput S → Bool
+  begin_step tick_begin_in = true
+  begin_step (ctx_send_in d m e) = false
+  begin_step (ctx_emit_in o) = false
+  begin_step (tick_end_in r) = false
+
+  unfoldable pub begin_input : Input S → Bool
+  begin_input (of_step inp) = begin_step inp
+  begin_input (of_host inp) = false
+
+  -- None of the inputs is TickBegin.
+  unfoldable pub Past : List (Input S) → Type 0
+  Past [] = Unit {0}
+  Past (inp ∷ ins) = (begin_input inp ≡ false) × Past ins
+
 mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P : State S → List (Ob S) → Type 0) (mv : MovesAt S pick B P) where
   -- The property, of the state of `b` and of the observations `pre` followed
   -- by those of `b`. A procedure adds to the observations of the transition
@@ -914,6 +931,35 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
   run-moves-at [] a kb bd h = h
   run-moves-at (inp ∷ ins) a kb bd h =
       run-moves-at ins (apply S pick inp a) kb (kb inp a bd) (apply-moves-at inp a bd h)
+
+  -- An input other than TickBegin keeps the property, whatever is known
+  -- between two transitions: only TickBegin uses `B`.
+  step-moves-past : (inp : StepInput S) (σ : State S) (lg : List (Ob S))
+      → begin_step S inp ≡ false
+      → P σ lg
+      → P (step S pick inp σ).state (lg ++ (step S pick inp σ).obs)
+  unfolding step begin_step
+  step-moves-past tick_begin_in σ lg nb h = clash refl nb
+  step-moves-past (ctx_send_in d m e) σ lg nb h = ctx_send-moves d m σ lg e h
+  step-moves-past (ctx_emit_in o) σ lg nb h = ctx_emit-moves o σ lg h
+  step-moves-past (tick_end_in r) σ lg nb h = tick_end-moves r σ lg h
+
+  pub apply-moves-past : (inp : Input S) (a : Acc S)
+      → begin_input S inp ≡ false
+      → P a.st a.log
+      → P (apply S pick inp a).st (apply S pick inp a).log
+  unfolding apply begin_input
+  apply-moves-past (of_step inp) a nb h = step-moves-past inp a.st a.log nb h
+  apply-moves-past (of_host inp) a nb h = host-moves inp a.st a.log h
+
+  pub run-moves-past : (ins : List (Input S)) (a : Acc S)
+      → Past S ins
+      → P a.st a.log
+      → P (run S pick ins a).st (run S pick ins a).log
+  unfolding run Past
+  run-moves-past [] a ps h = h
+  run-moves-past (inp ∷ ins) a ps h =
+      run-moves-past ins (apply S pick inp a) ps.1 (apply-moves-past inp a ps.0 h)
 
   -- If the property and `B` hold at the start and every input keeps `B`, the
   -- property holds of the state and of the observations after any inputs.

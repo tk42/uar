@@ -122,6 +122,7 @@ jobs:
             uar.Uar.Began.reachable-link \
             uar.Uar.Began.none-after-exit \
             uar.Uar.Exits.down-names-last \
+            uar.Uar.Waiting.bw1 \
             uar.Uar.Example.scenario-answers-is \
             uar.Uar.Nested.nested-log-is
           do

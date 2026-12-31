@@ -1,0 +1,530 @@
+-- BW-1 (docs/semantics.md, section 9): bounded waiting for a step.
+--
+-- The scheduler takes the head of the queue. In a state between steps let `w`
+-- stand in the queue with `k` workers before it, and let the generation `g`
+-- of `w` be live there and after every operation of a row. If the row has
+-- more than `k` ticks, one of its first `k + 1` ticks takes `w`.
+--
+-- The grounds are those of the document. A worker is added at the tail. A
+-- worker leaves the queue when TickBegin takes it and when its generation
+-- ends. While `w` stands in the queue the runtime has not stopped (I-7), and
+-- the worker at the head is due (I-6), so a tick begins a step of it.
+--
+-- The proof follows the place of `w` through every change of the model
+-- (Uar/Moves.antt): no change puts `w` further back while its generation is
+-- the same, and a TickBegin that takes another worker brings it one place
+-- nearer. That the generation is the same is asked only between operations;
+-- within an operation the number of the generation says it, since a worker
+-- that is started again has a greater one.
+--
+-- (A1) of the document, that the runtime is active, is not asked: between
+-- steps a runtime is not stopping, and with a worker in its queue it has not
+-- stopped.
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], length, tail, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Nat use suc, zero, ℕ
+from std.Option use Option, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use clash, cond_holds, either, ltb-irrefl, ltb-self, ltb-step, ltb-zero, never
+from uar.Uar.Due use Queued, reachable-queued, run-queued
+from uar.Uar.Host use
+    Actors, Begun, Call, Op, body, call_emit, call_input, call_send, inputs, op_host, op_tick,
+    perform, perform-taken, play, played, reachable-rest, reply, step_result, tick_begin-begun
+from uar.Uar.Io use
+    HostInput, Input, done, emit_result, invalid, no_step, of_host, of_step, send_result,
+    start_init, start_step, tick_begin_in
+from uar.Uar.Moves use
+    MovesAt, OfState, Past, apply-moves-at, begin_input, begin_step, run-moves-past
+from uar.Uar.Progress use begins, round_robin-begins
+from uar.Uar.Queue use
+    Within, enqueue, remove, within-at, within-enqueue, within-more, within-next, within-remove
+from uar.Uar.Running use Calm, resting
+from uar.Uar.Step use
+    Acc, LifeOf, Out, ResultOf, WS, apply, fresh, has_pending, least_slot, lower, put_life,
+    put_slot, put_worker, raise, run, step, tick_begin, wake_stage, with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Spec, Stage, State, created, empty, front, init, initializing, is_live, is_none, is_stopped,
+    live, ltb, no_gen, pending, ready, running
+from uar.Uar.Update use upd, upd_cases
+
+mod _ (S : Spec) where
+  -- ── The head of the queue ─────────────────────────────────────────────────
+
+  -- With nothing before it, `w` is the head.
+  within-head : (w : S.Worker) (q : List S.Worker) → Within zero w q → front q ≡ some w
+  unfolding Within front
+  within-head w [] h = absurd h
+  within-head w (y ∷ q) h = ap (λ (c : S.Worker). some c) h
+
+  -- A queue where `w` stands has a head.
+  within-front : (n : ℕ) (w : S.Worker) (q : List S.Worker)
+      → Within n w q
+      → (x : S.Worker) × (front q ≡ some x)
+  unfolding Within front
+  within-front zero w [] h = absurd h
+  within-front zero w (y ∷ q) h = (y, refl)
+  within-front (suc n) w [] h = absurd h
+  within-front (suc n) w (y ∷ q) h = (y, refl)
+
+  -- The head is taken, and it is not `w`: `w` stands one place nearer.
+  within-taken : (x w : S.Worker)
+      → ¬ (x ≡ w)
+      → (n : ℕ) (q : List S.Worker)
+      → front q ≡ some x
+      → Within (suc n) w q
+      → Within n w (remove S.dec_worker x q)
+  unfolding Within front
+  within-taken x w ne n [] pk h = absurd h
+  within-taken x w ne n (y ∷ q) pk h =
+      subst (λ (c : S.Worker). Within n w (remove S.dec_worker c (y ∷ q)))
+        (some-injective y x pk)
+        (within-next S.dec_worker y w (λ p. ne (sym (some-injective y x pk) ∙ p)) n q h)
+
+  -- deliver and notify wake a ready worker: it goes to the tail.
+  within-wake : (stg : Stage S.St) (x : S.Worker) (n : ℕ) (w : S.Worker) (q : List S.Worker)
+      → Within n w q
+      → Within n w (wake_stage S stg x q)
+  unfolding wake_stage
+  within-wake created x n w q h = h
+  within-wake initializing x n w q h = h
+  within-wake (ready st) x n w q h = within-enqueue S.dec_worker x n w q h
+  within-wake running x n w q h = h
+
+  -- ── Rows of operations ────────────────────────────────────────────────────
+
+  -- The number of ticks of a row.
+  unfoldable pub ticks : List (Op S) → ℕ
+  ticks [] = zero
+  ticks (op_tick act ∷ ops) = suc (ticks ops)
+  ticks (op_host i ∷ ops) = ticks ops
+
+  -- One of the first `n` ticks of the row takes `w`: the scheduler, which
+  -- takes the head of the queue, finds `w` there.
+  unfoldable pub Picks : S.Worker → ℕ → List (Op S) → Acc S → Type 0
+  Picks w zero ops a = ⊥
+  Picks w (suc n) [] a = ⊥
+  Picks w (suc n) (op_tick act ∷ ops) a =
+      (front a.st.queue ≡ some w) ⊎ Picks w n ops (perform S front (op_tick act) a)
+  Picks w (suc n) (op_host i ∷ ops) a = Picks w (suc n) ops (perform S front (op_host i) a)
+
+  -- What follows TickBegin in a tick has no TickBegin.
+  body-past : (cs : List (Call S)) (r : ResultOf S) → Past S (body S cs r)
+  unfolding body call_input Past begin_input begin_step
+  body-past [] r = (refl, tt)
+  body-past (call_send d m e ∷ cs) r = (refl, body-past cs r)
+  body-past (call_emit o ∷ cs) r = (refl, body-past cs r)
+
+  reply-past : (act : Actors S) (o : Out S) → Past S (reply S act o)
+  unfolding reply Past begin_input begin_step
+  reply-past act (start_init x k) = (refl, tt)
+  reply-past act (start_step x st e) =
+      body-past (act.on_step x st e).0 (step_result S (act.on_step x st e).1)
+  reply-past act no_step = tt
+  reply-past act (send_result r) = tt
+  reply-past act (emit_result r) = tt
+  reply-past act done = tt
+  reply-past act invalid = tt
+
+  -- If TickBegin begins init or a step, a worker is running after it.
+  begun-busy : (σ τ : State S) (o : Out S)
+      → Begun S σ τ o
+      → begins o ≡ true
+      → is_none τ.running ≡ false
+  unfolding Begun begins is_none
+  begun-busy σ τ (start_init x k) b e = ap (λ (c : Option S.Worker). is_none c) b.0
+  begun-busy σ τ (start_step x st ev) b e = ap (λ (c : Option S.Worker). is_none c) b.0
+  begun-busy σ τ no_step b e = never e
+  begun-busy σ τ (send_result r) b e = absurd b
+  begun-busy σ τ (emit_result r) b e = absurd b
+  begun-busy σ τ done b e = absurd b
+  begun-busy σ τ invalid b e = absurd b
+
+  -- Between steps, a runtime with a worker in its queue has not stopped (I-7).
+  awake : (σ : State S) (x : S.Worker)
+      → Calm S σ
+      → front σ.queue ≡ some x
+      → is_stopped σ.phase ≡ false
+  unfolding front
+  awake σ x cm pk =
+      either (is_stopped σ.phase)
+        (λ e.
+          absurd
+            (none-ne-some x
+              (subst (λ (q : List S.Worker). front q ≡ some x) (cm.if_stopped e).no_queue pk)))
+        (λ e. e)
+
+mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
+  -- ── The generation `g` of `w`, and its place ──────────────────────────────
+
+  -- (A2): the generation `g` of `w` is live.
+  abbrev pub Alive : State S → Type 0
+  Alive σ = ((σ.worker w).gen ≡ g) × (is_live (σ.worker w).life ≡ true)
+
+  -- (A2) between the operations of a row: before the first, and after each.
+  unfoldable pub Throughout : List (Op S) → Acc S → Type 0
+  Throughout [] a = Alive a.st
+  Throughout (op ∷ ops) a = Alive a.st × Throughout ops (perform S front op a)
+
+  -- What is known of `w` within a transition. The number of its generation
+  -- is `g` at least; and if it is `g` and the generation is live, `w` stands
+  -- in the queue `q` with at most `m` workers before it.
+  abbrev pub Hold : WS S → ℕ → List S.Worker → Type 0
+  Hold ws m q =
+      (ltb g (suc ws.gen) ≡ true) × (ws.gen ≡ g → is_live ws.life ≡ true → Within m w q)
+
+  -- The bound: `hi` between steps, `lo` within a step.
+  abbrev pub gap : ℕ → ℕ → State S → ℕ
+  gap hi lo σ = cond (is_none σ.running) hi lo
+
+  abbrev pub Wait : ℕ → ℕ → State S → Type 0
+  Wait hi lo σ = Hold (σ.worker w) (gap hi lo σ) σ.queue
+
+  -- The scheduler does not find `w` at the head.
+  abbrev pub Free : State S → Type 0
+  Free σ = front σ.queue ≡ some w → ⊥
+
+  -- Only the queue and the bound differ.
+  moved : (ws : WS S) (m m' : ℕ) (q q' : List S.Worker)
+      → (Within m w q → Within m' w q')
+      → Hold ws m q
+      → Hold ws m' q'
+  moved ws m m' q q' k h = (h.0, (λ e l. k (h.1 e l)))
+
+  -- One worker is written. Its generation has the same number, and is live
+  -- only if it was.
+  point :
+      (x : S.Worker) (ws : WS S) (f : S.Worker → WS S) (m m' : ℕ) (q q' : List S.Worker)
+      → ws.gen ≡ (f x).gen
+      → (is_live ws.life ≡ true → is_live (f x).life ≡ true)
+      → (Within m w q → Within m' w q')
+      → Hold (f w) m q
+      → Hold (upd S.dec_worker f x ws w) m' q'
+  point x ws f m m' q q' pg lv k h =
+      upd_cases S.dec_worker (λ (y : WS S). Hold y m' q') f x ws w
+        (λ p.
+          ( subst (λ (c : ℕ). ltb g (suc c) ≡ true) (sym pg)
+              (subst (λ (c : S.Worker). ltb g (suc (f c).gen) ≡ true) (sym p) h.0),
+            (λ e l.
+              k
+                ((subst (λ (c : S.Worker). Hold (f c) m q) (sym p) h).1 (sym pg ∙ e) (lv l))) ))
+        (λ np. moved (f w) m m' q q' k h)
+
+  -- One worker is written, and has no generation after it.
+  gone :
+      (x : S.Worker) (ws : WS S) (f : S.Worker → WS S) (m m' : ℕ) (q q' : List S.Worker)
+      → ws.gen ≡ (f x).gen
+      → is_live ws.life ≡ false
+      → (¬ (x ≡ w) → Within m w q → Within m' w q')
+      → Hold (f w) m q
+      → Hold (upd S.dec_worker f x ws w) m' q'
+  gone x ws f m m' q q' pg dd k h =
+      upd_cases S.dec_worker (λ (y : WS S). Hold y m' q') f x ws w
+        (λ p.
+          ( subst (λ (c : ℕ). ltb g (suc c) ≡ true) (sym pg)
+              (subst (λ (c : S.Worker). ltb g (suc (f c).gen) ≡ true) (sym p) h.0),
+            (λ e l. clash l dd) ))
+        (λ np. moved (f w) m m' q q' (k np) h)
+
+  -- startWorker: the new generation has the next number, which is not `g`.
+  renewed : (x : S.Worker) (ws : WS S) (f : S.Worker → WS S) (m : ℕ) (q : List S.Worker)
+      → ws.gen ≡ suc (f x).gen
+      → Hold (f w) m q
+      → Hold (upd S.dec_worker f x ws w) m (enqueue S.dec_worker x q)
+  renewed x ws f m q pg h =
+      upd_cases S.dec_worker (λ (y : WS S). Hold y m (enqueue S.dec_worker x q)) f x ws w
+        (λ p.
+          ( subst (λ (c : ℕ). ltb g (suc c) ≡ true) (sym pg)
+              (ltb-step g (suc (f x).gen)
+                (subst (λ (c : S.Worker). ltb g (suc (f c).gen) ≡ true) (sym p) h.0)),
+            (λ e l.
+              clash
+                (subst (λ (c : ℕ). ltb c (suc (f x).gen) ≡ true) (sym e ∙ pg)
+                  (subst (λ (c : S.Worker). ltb g (suc (f c).gen) ≡ true) (sym p) h.0))
+                (ltb-irrefl (suc (f x).gen))) ))
+        (λ np.
+          moved (f w) m m q (enqueue S.dec_worker x q) (within-enqueue S.dec_worker x m w q) h)
+
+  -- TickBegin takes the head of the queue, which is not `w`.
+  begun : (hi lo : ℕ)
+      → ((x : S.Worker)
+          → ¬ (x ≡ w)
+          → (q : List S.Worker)
+          → front q ≡ some x
+          → Within hi w q
+          → Within lo w (remove S.dec_worker x q))
+      → (x : S.Worker) (l : LifeOf S) (σ : State S)
+      → is_none σ.running ≡ true
+      → front σ.queue ≡ some x
+      → is_live (σ.worker x).life ≡ true
+      → Free σ
+      → Wait hi lo σ
+      → Hold (upd S.dec_worker σ.worker x (record (σ.worker x) { life = l }) w) lo
+          (remove S.dec_worker x σ.queue)
+  begun hi lo down x l σ e pk lv fr h =
+      point x (record (σ.worker x) { life = l }) σ.worker hi lo σ.queue
+        (remove S.dec_worker x σ.queue)
+        refl
+        (λ k. lv)
+        (down x (λ p. fr (pk ∙ ap (λ (c : S.Worker). some c) p)) σ.queue pk)
+        (subst (λ (b : Bool). Hold (σ.worker w) (cond b hi lo) σ.queue) e h)
+
+  -- TickEnd: the bound is `hi` again.
+  top : (b : Bool) (hi lo : ℕ)
+      → ((q : List S.Worker) → Within lo w q → Within hi w q)
+      → (q : List S.Worker)
+      → Within (cond b hi lo) w q
+      → Within hi w q
+  top true hi lo up q h = h
+  top false hi lo up q h = up q h
+
+  -- Every change of the model keeps what is known of `w`, if no TickBegin
+  -- takes `w`. `up` says that `lo` is at most `hi`; `down` says what the
+  -- bound is after another worker has been taken from the head.
+  pub wait-moves : (hi lo : ℕ)
+      → ((q : List S.Worker) → Within lo w q → Within hi w q)
+      → ((x : S.Worker)
+          → ¬ (x ≡ w)
+          → (q : List S.Worker)
+          → front q ≡ some x
+          → Within hi w q
+          → Within lo w (remove S.dec_worker x q))
+      → MovesAt S front Free (OfState S (Wait hi lo))
+  unfolding put_life put_worker put_slot raise lower is_live is_none
+  wait-moves hi lo up down = record {
+    accepted = λ x m stg mb sl σ lg ha pp pl lt ne h.
+      point x (record (σ.worker x) { life = live stg (mb ++ [ (σ.seq, m) ]) sl }) σ.worker
+        (gap hi lo σ) (gap hi lo σ) σ.queue (wake_stage S stg x σ.queue)
+        refl
+        (λ t. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (within-wake S stg x (gap hi lo σ) w σ.queue)
+        h;
+    exhausted = λ σ lg pp e h. h;
+    ended = λ x r σ lg h.
+      gone x (record (σ.worker x) { life = no_gen; last_reason = some r }) σ.worker
+        (gap hi lo σ) (gap hi lo σ) σ.queue (remove S.dec_worker x σ.queue)
+        refl refl
+        (λ np. within-remove S.dec_worker x w np (gap hi lo σ) σ.queue)
+        h;
+    halted = λ r σ lg dead h. (h.0, (λ e l. clash l (dead w)));
+    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne h.
+      point v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending σ.seq g' r) })
+        σ.worker (gap hi lo σ) (gap hi lo σ) σ.queue (wake_stage S stg v σ.queue)
+        refl
+        (λ t. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (within-wake S stg v (gap hi lo σ) w σ.queue)
+        h;
+    slot_kept = λ v x g' r stg mb sl k s g'' r' σ lg ns px pl pn h.
+      point v (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending s g' r) })
+        σ.worker (gap hi lo σ) (gap hi lo σ) σ.queue σ.queue
+        refl
+        (λ t. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (λ t. t)
+        h;
+    started = λ x σ lg ns ne dd h.
+      renewed x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ.worker (gap hi lo σ) σ.queue refl h;
+    raised = λ s σ lg h. h;
+    sup_started = λ s σ lg ns h. h;
+    lowered = λ s σ lg ns h. h;
+    judged = λ s c r σ lg h. h;
+    noted = λ s c r σ lg e h. h;
+    init_begun = λ x mb sl σ lg e ns pk pl bd h.
+      begun hi lo down x (live initializing mb sl) σ e pk
+        (subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        bd h;
+    msg_begun = λ x st mb sl s m σ lg e ns pk pl pe bd h.
+      begun hi lo down x (live running (tail mb) sl) σ e pk
+        (subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        bd h;
+    down_begun = λ x st mb sl y s g' r σ lg e ns pk pl pe pn bd h.
+      begun hi lo down x (live running mb (upd S.dec_worker sl y empty)) σ e pk
+        (subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        bd h;
+    out_added = λ o σ lg ig lt h. h;
+    step_done = λ x r σ lg pr al h.
+      moved (σ.worker w) (gap hi lo σ) hi σ.queue σ.queue
+        (top (is_none σ.running) hi lo up σ.queue)
+        h;
+    settled = λ x st act stg mb sl σ lg pl h.
+      point x (record (σ.worker x) { life = live (ready st) mb sl }) σ.worker
+        (gap hi lo σ) (gap hi lo σ) σ.queue
+        (cond (act && has_pending S mb (least_slot S (S.watches x) sl))
+          (enqueue S.dec_worker x σ.queue)
+          σ.queue)
+        refl
+        (λ t. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (λ t.
+          cond_holds (λ (q' : List S.Worker). Within (gap hi lo σ) w q')
+            (act && has_pending S mb (least_slot S (S.watches x) sl))
+            (within-enqueue S.dec_worker x (gap hi lo σ) w σ.queue t)
+            t)
+        h;
+    advanced = λ dt σ lg e ns nlt h. h;
+    out_drained = λ σ lg e h. h
+  }
+
+  -- Where (A2) holds, what is known of `w` is its place.
+  hold : (σ : State S) (n : ℕ) → Alive σ → Within n w σ.queue → Hold (σ.worker w) n σ.queue
+  hold σ n al h =
+      ( subst (λ (c : ℕ). ltb c (suc (σ.worker w).gen) ≡ true) al.0
+          (ltb-self (σ.worker w).gen),
+        (λ e l. h) )
+
+  -- (A2) holds before the first operation of a row.
+  first : (ops : List (Op S)) (a : Acc S) → Throughout ops a → Alive a.st
+  unfolding Throughout
+  first [] a th = th
+  first (op ∷ ops) a th = th.0
+
+mod _ (S : Spec) (wf : WellFormed S) (w : S.Worker) (g : ℕ) where
+  -- ── One operation ─────────────────────────────────────────────────────────
+
+  -- to and from the property with one bound
+  flat : (b : Bool) (ws : WS S) (n : ℕ) (q : List S.Worker)
+      → Hold S w g ws n q
+      → Hold S w g ws (cond b n n) q
+  flat true ws n q h = h
+  flat false ws n q h = h
+
+  unflat : (b : Bool) (ws : WS S) (n : ℕ) (q : List S.Worker)
+      → Hold S w g ws (cond b n n) q
+      → Hold S w g ws n q
+  unflat true ws n q h = h
+  unflat false ws n q h = h
+
+  -- No change puts `w` further back.
+  weak : (n : ℕ) → MovesAt S front (Free S w g) (OfState S (Wait S w g n n))
+  weak n =
+      wait-moves S w g n n (λ q h. h)
+        (λ x ne q pk h. within-remove S.dec_worker x w ne n q h)
+
+  -- A TickBegin that takes another worker brings `w` one place nearer.
+  strict : (n : ℕ) → MovesAt S front (Free S w g) (OfState S (Wait S w g (suc n) n))
+  strict n =
+      wait-moves S w g (suc n) n (λ q h. within-more n w q h)
+        (λ x ne q pk h. within-taken S x w ne n q pk h)
+
+  -- Inputs other than TickBegin.
+  past-wait : (ins : List (Input S)) (a : Acc S) (n : ℕ)
+      → Past S ins
+      → Hold S w g (a.st.worker w) n a.st.queue
+      → Hold S w g ((run S front ins a).st.worker w) n (run S front ins a).st.queue
+  past-wait ins a n ps h =
+      unflat (is_none (run S front ins a).st.running) ((run S front ins a).st.worker w) n
+        (run S front ins a).st.queue
+        (run-moves-past S wf front (Free S w g) (OfState S (Wait S w g n n)) (weak n) ins a ps
+          (flat (is_none a.st.running) (a.st.worker w) n a.st.queue h))
+
+  -- advance, inject, drain and shutdown
+  host-wait : (i : HostInput S) (a : Acc S) (n : ℕ)
+      → Hold S w g (a.st.worker w) n a.st.queue
+      → Hold S w g ((perform S front (op_host i) a).st.worker w) n
+          (perform S front (op_host i) a).st.queue
+  unfolding perform inputs Past begin_input
+  host-wait i a n h = past-wait [ of_host i ] a n (refl, tt) h
+
+  -- A tick that takes another worker than `w`: TickBegin begins a step of the
+  -- head of the queue, and the rest of the tick has no TickBegin.
+  tick-wait : (act : Actors S) (a : Acc S) (n : ℕ) (x : S.Worker)
+      → Calm S a.st
+      → Queued S a.st
+      → front a.st.queue ≡ some x
+      → Free S w g a.st
+      → Hold S w g (a.st.worker w) (suc n) a.st.queue
+      → Hold S w g ((perform S front (op_tick act) a).st.worker w) n
+          (perform S front (op_tick act) a).st.queue
+  unfolding perform inputs run apply step is_none
+  tick-wait act a n x cm qd pk fr h =
+      past-wait (reply S act (tick_begin S front a.st).out)
+        (apply S front (of_step tick_begin_in) a) n
+        (reply-past S act (tick_begin S front a.st).out)
+        (subst
+          (λ (b : Bool).
+            Hold S w g ((tick_begin S front a.st).state.worker w) (cond b (suc n) n)
+              (tick_begin S front a.st).state.queue)
+          (begun-busy S a.st (tick_begin S front a.st).state (tick_begin S front a.st).out
+            (tick_begin-begun S front a.st cm.at_rest)
+            (round_robin-begins S a.st x qd cm.at_rest (awake S a.st x cm pk) pk))
+          (apply-moves-at S wf front (Free S w g) (OfState S (Wait S w g (suc n) n)) (strict n)
+            (of_step tick_begin_in) a fr
+            (subst
+              (λ (o : Option S.Worker).
+                Hold S w g (a.st.worker w) (cond (is_none o) (suc n) n) a.st.queue)
+              (sym cm.at_rest) h)))
+
+  -- An operation keeps I-6 between steps.
+  perform-queued : (op : Op S) (a : Acc S)
+      → Calm S a.st
+      → Queued S a.st
+      → Queued S (perform S front op a).st
+  unfolding perform
+  perform-queued op a cm qd = run-queued S wf front (inputs S front op a.st) a (resting cm) qd
+
+  -- ── A row of operations ───────────────────────────────────────────────────
+
+  -- The head of the queue is `w`, or it is not.
+  taken-or : (X : Type 0) (q : List S.Worker) (x : S.Worker) (d : Dec (x ≡ w))
+      → front q ≡ some x
+      → ((front q ≡ some w → ⊥) → X)
+      → (front q ≡ some w) ⊎ X
+  taken-or X q x (yes p) pk k = inl (pk ∙ ap (λ (c : S.Worker). some c) p)
+  taken-or X q x (no np) pk k = inr (k (λ e. np (some-injective x w (sym pk ∙ e))))
+
+  -- BW-1, from any state between steps where I-6 holds.
+  pub waits : (ops : List (Op S)) (a : Acc S) (n : ℕ)
+      → Calm S a.st
+      → Queued S a.st
+      → Within n w a.st.queue
+      → Throughout S w g ops a
+      → ltb n (ticks S ops) ≡ true
+      → Picks S w (suc n) ops a
+  unfolding Picks Throughout ticks ltb
+  waits [] a n cm qd h th lt = clash lt (ltb-zero n)
+  waits (op_host i ∷ ops) a n cm qd h th lt =
+      waits ops (perform S front (op_host i) a) n
+        (perform-taken S wf front (op_host i) a cm).1
+        (perform-queued (op_host i) a cm qd)
+        ((host-wait i a n (hold S w g a.st n th.0 h)).1
+          (first S w g ops (perform S front (op_host i) a) th.1).0
+          (first S w g ops (perform S front (op_host i) a) th.1).1)
+        th.1 lt
+  waits (op_tick act ∷ ops) a zero cm qd h th lt = inl (within-head S w a.st.queue h)
+  waits (op_tick act ∷ ops) a (suc n) cm qd h th lt =
+      let f = within-front S (suc n) w a.st.queue h in
+      taken-or (Picks S w (suc n) ops (perform S front (op_tick act) a)) a.st.queue f.0
+        (S.dec_worker f.0 w) f.1
+        (λ fr.
+          waits ops (perform S front (op_tick act) a) n
+            (perform-taken S wf front (op_tick act) a cm).1
+            (perform-queued (op_tick act) a cm qd)
+            ((tick-wait act a n f.0 cm qd f.1 fr (hold S w g a.st (suc n) th.0 h)).1
+              (first S w g ops (perform S front (op_tick act) a) th.1).0
+              (first S w g ops (perform S front (op_tick act) a) th.1).1)
+            th.1 lt)
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- BW-1. After any row of operations from the initial state, let `w` stand
+  -- in the queue behind `pre`, and let the generation `g` of `w` be live
+  -- there and after every operation of the row `ops`. If `ops` has more
+  -- ticks than `pre` has workers, the scheduler finds `w` at the head of the
+  -- queue in one of the first `length pre + 1` ticks of `ops`.
+  pub bw1 : (before ops : List (Op S)) (w : S.Worker) (g : ℕ) (pre post : List S.Worker)
+      → (play S front before (fresh S (init S))).st.queue ≡ pre ++ w ∷ post
+      → Throughout S w g ops (play S front before (fresh S (init S)))
+      → ltb (length pre) (ticks S ops) ≡ true
+      → Picks S w (suc (length pre)) ops (play S front before (fresh S (init S)))
+  bw1 before ops w g pre post pq th lt =
+      waits S wf w g ops (play S front before (fresh S (init S))) (length pre)
+        (reachable-rest S wf front before)
+        (played S (λ (σ : State S). Queued S σ) front
+          (λ ins. reachable-queued S wf front ins) before)
+        (subst (λ (q : List S.Worker). Within (length pre) w q) (sym pq) (within-at pre w post))
+        th lt
