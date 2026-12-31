@@ -571,7 +571,7 @@ abbrev pub n_accepts : ℕ → E.M → Bool
 n_accepts zero m = E.accepts E.wa m
 n_accepts (suc i) m = E.accepts E.wb m
 
-abbrev pub decl : Decl E.M ℕ ℕ ℕ
+abbrev pub decl : Decl E.M M.ℕ M.ℕ M.ℕ
 decl = record {
   cfg = frame.cfg;
   shape = frame.shape;
