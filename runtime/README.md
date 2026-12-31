@@ -8,15 +8,17 @@ The Rattle code of UAR. Its contracts are stated against the procedures of
 
     kernel/              the crate `uar_kernel`: the Actor Kernel
       src/lib.rt         the state, its models, the procedures of section 4
-                         of the Core Semantics (deliver to terminate), and
-                         the host operations other than tick
+                         of the Core Semantics (deliver to terminate), the
+                         inputs of a tick (section 5), and the host
+                         operations other than tick
       specs/Lib.antt     the names that the contracts cite, from the model
                          and from refine/
       proofs/            the equations of refine's procedures, and the lemmas
                          on lists, added to the default tactic's rules;
                          Equations.antt for deliver, endGeneration, halt
                          and the host operations, Supervision.antt for
-                         notify to terminate; Invariants.antt has the
+                         notify to terminate, Ticks.antt for the inputs
+                         of a tick; Invariants.antt has the
                          loops' invariants and the recursions' sizes
     logic/               the model and refine/ as AnTT libraries, added to
                          Rattle's logic; their src/ is copied at sync

@@ -139,6 +139,37 @@ mutant model-restarted-swaps kernel src/lib.rt 's/ghost Restarted = \{ λ w g\. 
 mutant recent-without-invariant kernel proofs/Invariants.antt 's/c_recent now\.time now\.win \(take now\.index now\.history\.now\)/c_recent now.time now.win now.history.now/'
 mutant rules-without-bounded-next kernel proofs/Lib.antt '/^pub ruleset/,$ s/ bounded-next,//'
 
+# TickBegin (Core Semantics §5.1)。契約は refine/ の c_tick_begin。
+mutant begin-while-stopped kernel src/lib.rt '/pub fn tick_begin/,/^    \}$/ s/^        if let Phase::Stopped\(_\) = self\.phase \{$/        if false {/'
+mutant begin-second-in-queue kernel src/lib.rt 's/let first = match self\.queue\.get\(0\) \{/let first = match self.queue.get(1) {/'
+mutant begin-init-as-running kernel src/lib.rt 's/^                        \*stage = Stage::Initializing;$/                        *stage = Stage::Running;/'
+mutant begin-ties-to-message kernel src/lib.rt 's/if s < least \{ Next::TakeMsg\(s, m\) \}/if s <= least { Next::TakeMsg(s, m) }/'
+mutant begin-keeps-slot kernel src/lib.rt '/^                                \*slot = Slot::Empty;$/d'
+mutant begin-message-kind kernel src/lib.rt 's/Obs::StepBegan\(w, g, Kind::OfMsg\(s\)\)/Obs::StepBegan(w, g, Kind::OfMsg(m))/'
+
+# CtxSend と CtxEmit (Core Semantics §5.2)。契約は refine/ の c_ctx_send、c_ctx_emit。
+mutant send-outside-step kernel src/lib.rt '/pub fn ctx_send/,/^    \}$/ s/^        if !self\.in_step\(\) \{$/        if false {/'
+mutant send-says-done kernel src/lib.rt 's/out: Internal::SendResult\(sent\)/out: Internal::Done/'
+mutant send-no-bound kernel src/lib.rt '/pub fn ctx_send/,/^    \{$/{/requires seq/d}'
+mutant emit-outside-step kernel src/lib.rt '/pub fn ctx_emit/,/^    \}$/ s/^        if !self\.in_step\(\) \{$/        if false {/'
+mutant emit-one-more kernel src/lib.rt 's/if !\(self\.outbox\.len\(\) < sh\.k_out\) \{/if !(self.outbox.len() <= sh.k_out) {/'
+mutant emit-not-kept kernel src/lib.rt '/^        c\.outbox\.push\(o\);$/d'
+
+# TickEnd (Core Semantics §5.3)。契約は refine/ の c_tick_end。
+mutant end-keeps-running kernel src/lib.rt '/^        c\.running = None;$/d'
+mutant end-init-as-step kernel src/lib.rt 's/^            Stage::Initializing => is_init\(r\),$/            Stage::Initializing => is_step(r),/'
+mutant end-next-not-queued kernel src/lib.rt 's/^            StepResult::Next\(st\) => self\.settle\(sh, w, st, true\),$/            StepResult::Next(st) => self.settle(sh, w, st, false),/'
+mutant end-stop-as-shutdown kernel src/lib.rt 's/StepResult::StopSelf => self\.terminate\(cfg, sh, w, Reason::Normal\),/StepResult::StopSelf => self.terminate(cfg, sh, w, Reason::Shutdown),/'
+mutant end-outcome-next kernel src/lib.rt 's/^        StepResult::StopSelf => Ended::Stop,$/        StepResult::StopSelf => Ended::Next,/'
+mutant end-no-bound kernel src/lib.rt '/pub fn tick_end/,/^    \{$/{/requires bounded/d}'
+
+# tick の入力の振り分け。契約は refine/ の c_step。
+mutant step-skips-begin kernel src/lib.rt 's/^            Input::TickBegin => self\.tick_begin\(sh\),$/            Input::TickBegin => sidle(Internal::NoStep, self),/'
+
+# 契約から見た値、再帰の大きさ、規則。
+mutant model-began-swaps kernel src/lib.rt 's/ghost StepBegan = \{ λ w g k\. specs\.c_step_began w g k \};/ghost StepBegan = { λ w g k. specs.c_step_began g w k };/'
+mutant rules-without-first-is kernel proofs/Lib.antt '/^pub ruleset/,$ s/ first-is,//'
+
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"
 [ "$accepted" = 0 ]

@@ -6,20 +6,23 @@
 -- `gens_le`)だけである。
 pub from native.List use drop, get_or, replicate
 pub from uar.Uar.Io use
-    HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, full, gone, host_invalid,
-    injected, not_running, send_stopped, shut_down, tick_idle, tick_progress, tick_stopped,
-    wrong_runtime
+    EmitResult, HostOut, Outcome, SendResult, StepResult, accepted, adv_ok, adv_stopped,
+    drained_out, emit_accepted, emit_full, ended_fail, ended_init_err, ended_init_ok, ended_next,
+    ended_stop, fail, full, gone, host_invalid, init_err, init_ok, injected, is_init_result,
+    is_step_result, next, not_running, outcome, send_stopped, shut_down, stop_self, tick_idle,
+    tick_progress, tick_stopped, wrong_runtime
 pub from uar.Uar.Types use
     Class, Decision, Mode, Phase, Reason, Stage, StopReason, active, classify, counter_exhausted,
     created, ends_abnormal, ends_normal, ends_planned, escalate, failed, host_shutdown,
     initializing, normal, permanent, ready, resource_exceeded, restart, restart_limit,
     root_restart_limit, running, shutdown, stop, stopped, stopping, temporary, transient, wants
 pub from uar_refine.Kernel use
-    CAcc, CDest, CLife, CNode, CObs, CSlot, CState, CSup, CWorker, Config, c_a_sup, c_a_worker,
-    c_addr, c_dead, c_decided, c_deliver, c_dest_rid, c_dest_worker, c_empty, c_end_down,
-    c_end_generation, c_end_if_live, c_end_list, c_enqueue, c_exited, c_halt, c_is_live, c_live,
-    c_miss, c_none, c_pending, c_pid, c_remove, c_restarted, c_runtime_stopped, c_sdead,
-    c_stop, c_sup_exited, c_sup_restarted, c_wake, countdown
+    CAcc, CDest, CKind, CLife, CNode, CObs, CSlot, CState, CSup, CWorker, Config, c_a_sup,
+    c_a_worker, c_addr, c_dead, c_decided, c_deliver, c_dest_rid, c_dest_worker, c_empty,
+    c_end_down, c_end_generation, c_end_if_live, c_end_list, c_enqueue, c_exited, c_halt,
+    c_is_live, c_live, c_miss, c_none, c_of_down, c_of_init, c_of_msg, c_pending, c_pid,
+    c_remove, c_restarted, c_runtime_stopped, c_sdead, c_step_began, c_step_ended, c_stop,
+    c_sup_exited, c_sup_restarted, c_wake, countdown
 pub from uar_refine.Ops use
     CResult, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_idle, c_inject,
     c_shut_result, c_shutdown
@@ -31,6 +34,13 @@ pub from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, 
 pub from uar_refine.Escalate use
     c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower_from, c_notify_all,
     c_terminate
+pub from uar_refine.Tick use
+    CEvent, CInternal, CNext, CStep, CStepInput, c_allowed, c_begin_life, c_better, c_ctx_emit,
+    c_ctx_emit_in, c_ctx_send, c_ctx_send_in, c_done, c_down, c_emit_result, c_end_active,
+    c_end_phase, c_end_stopping, c_first, c_has_pending, c_in_step_of, c_invalid, c_least_slot,
+    c_message, c_next_event, c_no_step, c_nothing, c_send_result, c_settle, c_sidle,
+    c_start_init, c_start_step, c_step, c_take_msg, c_take_slot, c_tick_begin, c_tick_begin_in,
+    c_tick_end, c_tick_end_in
 
 from Prim.Native.Nat use ℕ
 from native.Bool use ltb

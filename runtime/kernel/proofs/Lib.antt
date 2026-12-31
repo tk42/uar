@@ -1,6 +1,7 @@
 -- Actor Kernel の証明。
 --
--- 既定のタクティクに、refine/ の手続きの定義の式(`Equations.antt`)を加える。
+-- 既定のタクティクに、refine/ の手続きの定義の式(`Equations.antt`、`Supervision.antt`、
+-- `Ticks.antt`)を加える。
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
@@ -28,9 +29,29 @@ from Rattle.uar_kernel.crate.proofs.Supervision use
     lower_from-pop, lower_from-nil, lower-is, live_below-zero, live_below-pred, end_list-nil,
     end_list-cons, notify_all-nil, notify_all-cons, say_sup_exited-is, kill_with-is,
     kill_subtree-is, say_decided-is, climb-nil, climb-cons, decide-is, terminate-is
+from Rattle.uar_kernel.crate.proofs.Ticks use
+    first-is, sidle-is, put_life-is, better-empty, better-none,
+    better-some, least_slot-nil, least_slot-cons, next_event-empty-none, next_event-empty-some,
+    next_event-head-none, next_event-head-some, begin_slot-empty, begin_slot-pending,
+    begin_ready-nothing, begin_ready-msg, begin_ready-slot, begin_life-none, begin_life-created,
+    begin_life-initializing, begin_life-ready, begin_life-running, begin_pick-none, begin_pick-some,
+    tick_begin-is, is_running-none, is_running-live, running_stage-created,
+    running_stage-initializing, running_stage-ready, running_stage-running, in_step_of-none,
+    in_step_of-some, ctx_send-is, ctx_emit-is, has_pending-head, has_pending-empty-none,
+    has_pending-empty-some, settle_life-none, settle_life-live, settle-is, end_active-init_ok,
+    end_active-init_err, end_active-next, end_active-stop_self, end_active-fail,
+    end_stopping-init_ok, end_stopping-init_err, end_stopping-next, end_stopping-stop_self,
+    end_stopping-fail, end_phase-active, end_phase-stopping, end_phase-stopped, allowed-active,
+    allowed-stopping, allowed-stopped, fits-created, fits-initializing, fits-ready, fits-running,
+    fits_step-created, fits_step-initializing, fits_step-ready, fits_step-running, init-init_ok,
+    init-init_err, init-next, init-stop_self, init-fail, step-init_ok, step-init_err, step-next,
+    step-stop_self, step-fail, outcome-init_ok, outcome-init_err, outcome-next, outcome-stop_self,
+    outcome-fail, allowed_life-none, allowed_life-live, tick_end_at-is, tick_end_of-none,
+    tick_end_of-some, tick_end-is, step-tick_begin, step-ctx_send, step-ctx_emit, step-tick_end
 from native.List use drop_of_length-le, get_or-eq_default, set_of_length-le, take_of_length-le
 pub mod Equations
 pub mod Supervision
+pub mod Ticks
 
 pub ruleset default_tactic = (
     auto, deliver-is, deliver_phase-active, deliver_phase-stopping, deliver_phase-stopped,
@@ -55,5 +76,23 @@ pub ruleset default_tactic = (
     start_node-worker, start_node-sup, do_restart-is, choose-stop, choose-restart, choose-escalate,
     lower_from-pop, lower_from-nil, lower-is, live_below-zero, live_below-pred, end_list-nil,
     end_list-cons, notify_all-nil, notify_all-cons, say_sup_exited-is, kill_with-is,
-    kill_subtree-is, say_decided-is, climb-nil, climb-cons, decide-is, terminate-is
+    kill_subtree-is, say_decided-is, climb-nil, climb-cons, decide-is, terminate-is,
+    first-is, sidle-is, put_life-is, better-empty, better-none,
+    better-some, least_slot-nil, least_slot-cons, next_event-empty-none, next_event-empty-some,
+    next_event-head-none, next_event-head-some, begin_slot-empty, begin_slot-pending,
+    begin_ready-nothing, begin_ready-msg, begin_ready-slot, begin_life-none, begin_life-created,
+    begin_life-initializing, begin_life-ready, begin_life-running, begin_pick-none, begin_pick-some,
+    tick_begin-is, is_running-none, is_running-live, running_stage-created,
+    running_stage-initializing, running_stage-ready, running_stage-running, in_step_of-none,
+    in_step_of-some, ctx_send-is, ctx_emit-is, has_pending-head, has_pending-empty-none,
+    has_pending-empty-some, settle_life-none, settle_life-live, settle-is, end_active-init_ok,
+    end_active-init_err, end_active-next, end_active-stop_self, end_active-fail,
+    end_stopping-init_ok, end_stopping-init_err, end_stopping-next, end_stopping-stop_self,
+    end_stopping-fail, end_phase-active, end_phase-stopping, end_phase-stopped, allowed-active,
+    allowed-stopping, allowed-stopped, fits-created, fits-initializing, fits-ready, fits-running,
+    fits_step-created, fits_step-initializing, fits_step-ready, fits_step-running, init-init_ok,
+    init-init_err, init-next, init-stop_self, init-fail, step-init_ok, step-init_err, step-next,
+    step-stop_self, step-fail, outcome-init_ok, outcome-init_err, outcome-next, outcome-stop_self,
+    outcome-fail, allowed_life-none, allowed_life-live, tick_end_at-is, tick_end_of-none,
+    tick_end_of-some, tick_end-is, step-tick_begin, step-ctx_send, step-ctx_emit, step-tick_end
   )

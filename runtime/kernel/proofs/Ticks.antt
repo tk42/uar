@@ -1,0 +1,694 @@
+-- refine/ の tick の入力(Core Semantics §5.1〜§5.3、`uar_refine.Tick`)の定義の式。
+--
+-- `Equations.antt` と同じく、定義の式を1つずつ補題にし、`Lib.antt` でタクティクの規則に
+-- 加える。Mailbox の先頭を読む式は、Rattle の `get(0)` が述べる `get_elem?` の形にした。
+from RattleGenerated.Prelude use ThisTarget
+mod Ticks ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from native.List use drop, get_elem?, get_or, length, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], tail, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use
+    StepResult, fail, fits, fits_step, init_err, init_ok, is_init_result, is_step_result, next,
+    outcome, ended_fail, ended_init_err, ended_init_ok, ended_next, ended_stop, stop_self,
+    emit_accepted, emit_full
+from uar.Uar.Types use
+    Phase, Reason, Stage, StopReason, active, created, failed, initializing, is_running_stage,
+    is_none, is_stopped, normal, ready, running, stopped, stopping
+from uar_refine.Kernel use
+    CAcc, CDest, CLife, CSlot, CState, Config, c_dead, c_deliver, c_empty, c_end_generation,
+    c_enqueue, c_halt, c_live, c_none, c_of_down, c_of_init, c_of_msg, c_pending, c_remove,
+    c_step_began, c_step_ended
+from uar_refine.Watch use Shape
+from uar_refine.Escalate use c_terminate
+from uar_refine.Tick use
+    CInternal, CNext, CStep, CStepInput, c_allowed, c_allowed_life, c_begin_life, c_begin_pick,
+    c_begin_ready, c_begin_slot, c_better, c_ctx_emit, c_ctx_emit_in, c_ctx_send, c_ctx_send_in,
+    c_done, c_down, c_emit_result, c_end_active, c_end_phase, c_end_stopping, c_first,
+    c_has_pending, c_in_step_of, c_invalid, c_is_running, c_least_slot, c_message,
+    c_next_event, c_no_step, c_nothing, c_put_life, c_send_result, c_settle, c_settle_life,
+    c_sidle, c_start_init, c_start_step, c_step, c_take_msg, c_take_slot, c_tick_begin,
+    c_tick_begin_in, c_tick_end, c_tick_end_at, c_tick_end_in, c_tick_end_of
+
+-- ── 実行キューの先頭 ────────────────────────────────────────────────────────
+
+pub first-is : (q : List ℕ) → c_first q ≡ get_elem? q 0
+unfolding c_first
+first-is [] = refl
+first-is (w ∷ q) = refl
+
+-- ── 部品 ────────────────────────────────────────────────────────────────────
+
+pub sidle-is :
+    {Msg Out St Code : Type 0} (o : CInternal Msg Out St Code) (c : CState Msg Out St Code)
+    → c_sidle o c ≡ record { state = c; out = o; obs = [] }
+unfolding c_sidle
+sidle-is o c = refl
+
+pub put_life-is :
+    {Msg Out St Code : Type 0} (w : ℕ) (l : CLife Msg St Code) (c : CState Msg Out St Code)
+    → c_put_life w l c
+      ≡ record c { workers = set c.workers w (record { gen = (get_or c.workers w c_dead).gen; life = l }) }
+unfolding c_put_life
+put_life-is w l c = refl
+
+-- ── 5.1 TickBegin ───────────────────────────────────────────────────────────
+
+pub better-empty : {Code : Type 0} (x : ℕ) (o : Option (ℕ × ℕ)) → c_better {Code = Code} x c_empty o ≡ o
+unfolding c_better
+better-empty x o = refl
+
+pub better-none : {Code : Type 0} (x s g : ℕ) (r : Reason Code) → c_better x (c_pending s g r) none ≡ some (x, s)
+unfolding c_better
+better-none x s g r = refl
+
+pub better-some :
+    {Code : Type 0} (x s g : ℕ) (r : Reason Code) (t : ℕ × ℕ)
+    → c_better x (c_pending s g r) (some t) ≡ cond (ltb s t.1) (some (x, s)) (some t)
+unfolding c_better
+better-some x s g r t = refl
+
+pub least_slot-nil : {Code : Type 0} (sl : List (CSlot Code)) → c_least_slot [] sl ≡ none
+unfolding c_least_slot
+least_slot-nil sl = refl
+
+pub least_slot-cons :
+    {Code : Type 0} (x : ℕ) (xs : List ℕ) (sl : List (CSlot Code))
+    → c_least_slot (x ∷ xs) sl ≡ c_better x (get_or sl x c_empty) (c_least_slot xs sl)
+unfolding c_least_slot
+least_slot-cons x xs sl = refl
+
+pub next_event-empty-none :
+    {Msg : Type 0} (mb : List (ℕ × Msg)) → get_elem? mb 0 ≡ none → c_next_event mb none ≡ c_nothing
+unfolding c_next_event
+next_event-empty-none [] h = refl
+next_event-empty-none (e ∷ mb) h = absurd grind
+
+pub next_event-empty-some :
+    {Msg : Type 0} (mb : List (ℕ × Msg)) (t : ℕ × ℕ)
+    → get_elem? mb 0 ≡ none → c_next_event mb (some t) ≡ c_take_slot t.0
+unfolding c_next_event
+next_event-empty-some [] t h = refl
+next_event-empty-some (e ∷ mb) t h = absurd grind
+
+pub next_event-head-none :
+    {Msg : Type 0} (mb : List (ℕ × Msg)) (e : ℕ × Msg)
+    → get_elem? mb 0 ≡ some e → c_next_event mb none ≡ c_take_msg e.0 e.1
+unfolding c_next_event
+next_event-head-none [] e h = absurd grind
+next_event-head-none (x ∷ mb) e h = grind
+
+pub next_event-head-some :
+    {Msg : Type 0} (mb : List (ℕ × Msg)) (e : ℕ × Msg) (t : ℕ × ℕ)
+    → get_elem? mb 0 ≡ some e
+    → c_next_event mb (some t) ≡ cond (ltb e.0 t.1) (c_take_msg e.0 e.1) (c_take_slot t.0)
+unfolding c_next_event
+next_event-head-some [] e t h = absurd grind
+next_event-head-some (x ∷ mb) e t h = grind
+
+pub begin_slot-empty :
+    {Msg Out St Code : Type 0} (w : ℕ) (st : St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    (c : CState Msg Out St Code) (x : ℕ)
+    → c_begin_slot w st mb sl c x c_empty ≡ c_sidle c_no_step c
+unfolding c_begin_slot
+begin_slot-empty w st mb sl c x = refl
+
+pub begin_slot-pending :
+    {Msg Out St Code : Type 0} (w : ℕ) (st : St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    (c : CState Msg Out St Code) (x s g : ℕ) (r : Reason Code)
+    → c_begin_slot w st mb sl c x (c_pending s g r)
+      ≡ record {
+          state = record (c_put_life w (c_live running mb (set sl x c_empty)) c) {
+              running = some w;
+              queue = c_remove w c.queue
+            };
+          out = c_start_step w st (c_down x g r);
+          obs = [ c_step_began w (get_or c.workers w c_dead).gen (c_of_down s x g r) ];
+        }
+unfolding c_begin_slot
+begin_slot-pending w st mb sl c x s g r = refl
+
+pub begin_ready-nothing :
+    {Msg Out St Code : Type 0} (w : ℕ) (st : St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    (c : CState Msg Out St Code)
+    → c_begin_ready w st mb sl c c_nothing ≡ c_sidle c_no_step c
+unfolding c_begin_ready
+begin_ready-nothing w st mb sl c = refl
+
+pub begin_ready-msg :
+    {Msg Out St Code : Type 0} (w : ℕ) (st : St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    (c : CState Msg Out St Code) (s : ℕ) (m : Msg)
+    → c_begin_ready w st mb sl c (c_take_msg s m)
+      ≡ record {
+          state = record (c_put_life w (c_live running (tail mb) sl) c) {
+              running = some w;
+              queue = c_remove w c.queue
+            };
+          out = c_start_step w st (c_message m);
+          obs = [ c_step_began w (get_or c.workers w c_dead).gen (c_of_msg s) ];
+        }
+unfolding c_begin_ready
+begin_ready-msg w st mb sl c s m = refl
+
+pub begin_ready-slot :
+    {Msg Out St Code : Type 0} (w : ℕ) (st : St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    (c : CState Msg Out St Code) (x : ℕ)
+    → c_begin_ready w st mb sl c (c_take_slot x) ≡ c_begin_slot w st mb sl c x (get_or sl x c_empty)
+unfolding c_begin_ready
+begin_ready-slot w st mb sl c x = refl
+
+pub begin_life-none :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (c : CState Msg Out St Code)
+    → c_begin_life sh w c c_none ≡ c_sidle c_no_step c
+unfolding c_begin_life
+begin_life-none sh w c = refl
+
+pub begin_life-created :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (c : CState Msg Out St Code)
+    (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → c_begin_life sh w c (c_live created mb sl)
+      ≡ record {
+          state = record (c_put_life w (c_live initializing mb sl) c) {
+              running = some w;
+              queue = c_remove w c.queue
+            };
+          out = c_start_init w (get_or c.workers w c_dead).gen;
+          obs = [ c_step_began w (get_or c.workers w c_dead).gen c_of_init ];
+        }
+unfolding c_begin_life
+begin_life-created sh w c mb sl = refl
+
+pub begin_life-initializing :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (c : CState Msg Out St Code)
+    (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → c_begin_life sh w c (c_live initializing mb sl) ≡ c_sidle c_no_step c
+unfolding c_begin_life
+begin_life-initializing sh w c mb sl = refl
+
+pub begin_life-ready :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (c : CState Msg Out St Code) (st : St)
+    (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → c_begin_life sh w c (c_live (ready st) mb sl)
+      ≡ c_begin_ready w st mb sl c (c_next_event mb (c_least_slot (get_or sh.watches w []) sl))
+unfolding c_begin_life
+begin_life-ready sh w c st mb sl = refl
+
+pub begin_life-running :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (c : CState Msg Out St Code)
+    (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → c_begin_life sh w c (c_live running mb sl) ≡ c_sidle c_no_step c
+unfolding c_begin_life
+begin_life-running sh w c mb sl = refl
+
+pub begin_pick-none :
+    {Msg Out St Code : Type 0} (sh : Shape) (c : CState Msg Out St Code)
+    → c_begin_pick sh c none ≡ c_sidle c_no_step c
+unfolding c_begin_pick
+begin_pick-none sh c = refl
+
+pub begin_pick-some :
+    {Msg Out St Code : Type 0} (sh : Shape) (c : CState Msg Out St Code) (w : ℕ)
+    → c_begin_pick sh c (some w) ≡ c_begin_life sh w c (get_or c.workers w c_dead).life
+unfolding c_begin_pick
+begin_pick-some sh c w = refl
+
+pub tick_begin-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (cp : List ℕ → Option ℕ) (c : CState Msg Out St Code)
+    → c_tick_begin sh cp c
+      ≡ cond (is_none c.running)
+          (cond (is_stopped c.phase) (c_sidle c_no_step c) (c_begin_pick sh c (cp c.queue)))
+          (c_sidle c_invalid c)
+unfolding c_tick_begin
+tick_begin-is sh cp c = refl
+
+-- ── 5.2 CtxSend と CtxEmit ──────────────────────────────────────────────────
+
+pub is_running-none : {Msg St Code : Type 0} → c_is_running {Msg = Msg} {St = St} {Code = Code} c_none ≡ false
+unfolding c_is_running
+is_running-none = refl
+
+pub is_running-live :
+    {Msg St Code : Type 0} (stg : Stage St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → c_is_running (c_live stg mb sl) ≡ is_running_stage stg
+unfolding c_is_running
+is_running-live stg mb sl = refl
+
+pub running_stage-created : {St : Type 0} → is_running_stage {St = St} created ≡ false
+unfolding is_running_stage
+running_stage-created = refl
+
+pub running_stage-initializing : {St : Type 0} → is_running_stage {St = St} initializing ≡ false
+unfolding is_running_stage
+running_stage-initializing = refl
+
+pub running_stage-ready : {St : Type 0} (st : St) → is_running_stage (ready st) ≡ false
+unfolding is_running_stage
+running_stage-ready st = refl
+
+pub running_stage-running : {St : Type 0} → is_running_stage {St = St} running ≡ true
+unfolding is_running_stage
+running_stage-running = refl
+
+pub in_step_of-none :
+    {Msg Out St Code : Type 0} (c : CState Msg Out St Code) → c_in_step_of c none ≡ false
+unfolding c_in_step_of
+in_step_of-none c = refl
+
+pub in_step_of-some :
+    {Msg Out St Code : Type 0} (c : CState Msg Out St Code) (w : ℕ)
+    → c_in_step_of c (some w) ≡ c_is_running (get_or c.workers w c_dead).life
+unfolding c_in_step_of
+in_step_of-some c w = refl
+
+pub ctx_send-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (m : Msg) (c : CState Msg Out St Code)
+    → c_ctx_send cfg d m c
+      ≡ cond (c_in_step_of c c.running)
+          (record { state = (c_deliver cfg d m c).0; out = c_send_result (c_deliver cfg d m c).1; obs = [] })
+          (c_sidle c_invalid c)
+unfolding c_ctx_send
+ctx_send-is cfg d m c = refl
+
+pub ctx_emit-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (o : Out) (c : CState Msg Out St Code)
+    → c_ctx_emit sh o c
+      ≡ cond (c_in_step_of c c.running)
+          (cond (ltb (length c.outbox) sh.k_out)
+            (record {
+              state = record c { outbox = c.outbox ++ [ o ] };
+              out = c_emit_result emit_accepted;
+              obs = [];
+            })
+            (c_sidle (c_emit_result (emit_full o)) c))
+          (c_sidle c_invalid c)
+unfolding c_ctx_emit
+ctx_emit-is sh o c = refl
+
+-- ── 5.3 TickEnd ─────────────────────────────────────────────────────────────
+
+pub has_pending-head :
+    {Msg : Type 0} (mb : List (ℕ × Msg)) (e : ℕ × Msg) (o : Option (ℕ × ℕ))
+    → get_elem? mb 0 ≡ some e → c_has_pending mb o ≡ true
+unfolding c_has_pending
+has_pending-head [] e o h = absurd grind
+has_pending-head (x ∷ mb) e o h = refl
+
+pub has_pending-empty-none :
+    {Msg : Type 0} (mb : List (ℕ × Msg)) → get_elem? mb 0 ≡ none → c_has_pending mb none ≡ false
+unfolding c_has_pending
+has_pending-empty-none [] h = refl
+has_pending-empty-none (x ∷ mb) h = absurd grind
+
+pub has_pending-empty-some :
+    {Msg : Type 0} (mb : List (ℕ × Msg)) (t : ℕ × ℕ)
+    → get_elem? mb 0 ≡ none → c_has_pending mb (some t) ≡ true
+unfolding c_has_pending
+has_pending-empty-some [] t h = refl
+has_pending-empty-some (x ∷ mb) t h = refl
+
+pub settle_life-none :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (st : St) (act : Bool) (c : CState Msg Out St Code)
+    → c_settle_life sh w st act c_none c ≡ c
+unfolding c_settle_life
+settle_life-none sh w st act c = refl
+
+pub settle_life-live :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (st : St) (act : Bool) (stg : Stage St)
+    (mb : List (ℕ × Msg)) (sl : List (CSlot Code)) (c : CState Msg Out St Code)
+    → c_settle_life sh w st act (c_live stg mb sl) c
+      ≡ record (c_put_life w (c_live (ready st) mb sl) c) {
+          queue =
+            cond (act && c_has_pending mb (c_least_slot (get_or sh.watches w []) sl))
+              (c_enqueue w c.queue)
+              c.queue
+        }
+unfolding c_settle_life
+settle_life-live sh w st act stg mb sl c = refl
+
+pub settle-is :
+    {Msg Out St Code : Type 0} (sh : Shape) (w : ℕ) (st : St) (act : Bool) (a : CAcc Msg Out St Code)
+    → c_settle sh w st act a
+      ≡ record { st = c_settle_life sh w st act (get_or a.st.workers w c_dead).life a.st; log = a.log }
+unfolding c_settle
+settle-is sh w st act a = refl
+
+pub end_active-init_ok :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (st : St) (a : CAcc Msg Out St Code)
+    → c_end_active cfg sh w (init_ok st) a
+      ≡ c_settle sh w st true a
+unfolding c_end_active
+end_active-init_ok cfg sh w st a = refl
+
+pub end_active-init_err :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (e : Code) (a : CAcc Msg Out St Code)
+    → c_end_active cfg sh w (init_err e) a
+      ≡ c_terminate cfg sh w (failed e) a
+unfolding c_end_active
+end_active-init_err cfg sh w e a = refl
+
+pub end_active-next :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (st : St) (a : CAcc Msg Out St Code)
+    → c_end_active cfg sh w (next st) a
+      ≡ c_settle sh w st true a
+unfolding c_end_active
+end_active-next cfg sh w st a = refl
+
+pub end_active-stop_self :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (a : CAcc Msg Out St Code)
+    → c_end_active {St = St} cfg sh w stop_self a
+      ≡ c_terminate cfg sh w normal a
+unfolding c_end_active
+end_active-stop_self cfg sh w a = refl
+
+pub end_active-fail :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (e : Code) (a : CAcc Msg Out St Code)
+    → c_end_active cfg sh w (fail e) a
+      ≡ c_terminate cfg sh w (failed e) a
+unfolding c_end_active
+end_active-fail cfg sh w e a = refl
+
+pub end_stopping-init_ok :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (sr : StopReason) (st : St) (a : CAcc Msg Out St Code)
+    → c_end_stopping cfg sh w sr (init_ok st) a
+      ≡ a
+unfolding c_end_stopping
+end_stopping-init_ok cfg sh w sr st a = refl
+
+pub end_stopping-init_err :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (sr : StopReason) (e : Code) (a : CAcc Msg Out St Code)
+    → c_end_stopping cfg sh w sr (init_err e) a
+      ≡ a
+unfolding c_end_stopping
+end_stopping-init_err cfg sh w sr e a = refl
+
+pub end_stopping-next :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (sr : StopReason) (st : St) (a : CAcc Msg Out St Code)
+    → c_end_stopping cfg sh w sr (next st) a
+      ≡ c_halt sr (c_settle sh w st false a)
+unfolding c_end_stopping
+end_stopping-next cfg sh w sr st a = refl
+
+pub end_stopping-stop_self :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (sr : StopReason) (a : CAcc Msg Out St Code)
+    → c_end_stopping {St = St} cfg sh w sr stop_self a
+      ≡ c_halt sr (c_end_generation w normal a)
+unfolding c_end_stopping
+end_stopping-stop_self cfg sh w sr a = refl
+
+pub end_stopping-fail :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (sr : StopReason) (e : Code) (a : CAcc Msg Out St Code)
+    → c_end_stopping cfg sh w sr (fail e) a
+      ≡ c_halt sr (c_end_generation w (failed e) a)
+unfolding c_end_stopping
+end_stopping-fail cfg sh w sr e a = refl
+
+pub end_phase-active :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (r : StepResult St Code) (a : CAcc Msg Out St Code)
+    → c_end_phase cfg sh w r active a
+      ≡ c_end_active cfg sh w r a
+unfolding c_end_phase
+end_phase-active cfg sh w r a = refl
+
+pub end_phase-stopping :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (r : StepResult St Code) (sr : StopReason) (a : CAcc Msg Out St Code)
+    → c_end_phase cfg sh w r (stopping sr) a
+      ≡ c_end_stopping cfg sh w sr r a
+unfolding c_end_phase
+end_phase-stopping cfg sh w r sr a = refl
+
+pub end_phase-stopped :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (r : StepResult St Code) (sr : StopReason) (a : CAcc Msg Out St Code)
+    → c_end_phase cfg sh w r (stopped sr) a
+      ≡ a
+unfolding c_end_phase
+end_phase-stopped cfg sh w r sr a = refl
+
+pub allowed-active :
+    {St Code : Type 0} (stg : Stage St) (r : StepResult St Code)
+    → c_allowed active stg r
+      ≡ fits stg r
+unfolding c_allowed
+allowed-active stg r = refl
+
+pub allowed-stopping :
+    {St Code : Type 0} (stg : Stage St) (r : StepResult St Code) (sr : StopReason)
+    → c_allowed (stopping sr) stg r
+      ≡ fits_step stg r
+unfolding c_allowed
+allowed-stopping stg r sr = refl
+
+pub allowed-stopped :
+    {St Code : Type 0} (stg : Stage St) (r : StepResult St Code) (sr : StopReason)
+    → c_allowed (stopped sr) stg r
+      ≡ false
+unfolding c_allowed
+allowed-stopped stg r sr = refl
+
+pub fits-created :
+    {St Code : Type 0} (r : StepResult St Code)
+    → fits {St = St} created r
+      ≡ false
+unfolding fits
+fits-created r = refl
+
+pub fits-initializing :
+    {St Code : Type 0} (r : StepResult St Code)
+    → fits {St = St} initializing r
+      ≡ is_init_result r
+unfolding fits
+fits-initializing r = refl
+
+pub fits-ready :
+    {St Code : Type 0} (r : StepResult St Code) (st : St)
+    → fits (ready st) r
+      ≡ false
+unfolding fits
+fits-ready r st = refl
+
+pub fits-running :
+    {St Code : Type 0} (r : StepResult St Code)
+    → fits {St = St} running r
+      ≡ is_step_result r
+unfolding fits
+fits-running r = refl
+
+pub fits_step-created :
+    {St Code : Type 0} (r : StepResult St Code)
+    → fits_step {St = St} created r
+      ≡ false
+unfolding fits_step
+fits_step-created r = refl
+
+pub fits_step-initializing :
+    {St Code : Type 0} (r : StepResult St Code)
+    → fits_step {St = St} initializing r
+      ≡ false
+unfolding fits_step
+fits_step-initializing r = refl
+
+pub fits_step-ready :
+    {St Code : Type 0} (r : StepResult St Code) (st : St)
+    → fits_step (ready st) r
+      ≡ false
+unfolding fits_step
+fits_step-ready r st = refl
+
+pub fits_step-running :
+    {St Code : Type 0} (r : StepResult St Code)
+    → fits_step {St = St} running r
+      ≡ is_step_result r
+unfolding fits_step
+fits_step-running r = refl
+
+pub init-init_ok :
+    {St Code : Type 0} (st : St)
+    → is_init_result {Code = Code} (init_ok st)
+      ≡ true
+unfolding is_init_result
+init-init_ok st = refl
+
+pub init-init_err :
+    {St Code : Type 0} (e : Code)
+    → is_init_result {St = St} (init_err e)
+      ≡ true
+unfolding is_init_result
+init-init_err e = refl
+
+pub init-next :
+    {St Code : Type 0} (st : St)
+    → is_init_result {Code = Code} (next st)
+      ≡ false
+unfolding is_init_result
+init-next st = refl
+
+pub init-stop_self :
+    {St Code : Type 0}
+    → is_init_result {St = St} {Code = Code} stop_self
+      ≡ false
+unfolding is_init_result
+init-stop_self  = refl
+
+pub init-fail :
+    {St Code : Type 0} (e : Code)
+    → is_init_result {St = St} (fail e)
+      ≡ false
+unfolding is_init_result
+init-fail e = refl
+
+pub step-init_ok :
+    {St Code : Type 0} (st : St)
+    → is_step_result {Code = Code} (init_ok st)
+      ≡ false
+unfolding is_step_result
+step-init_ok st = refl
+
+pub step-init_err :
+    {St Code : Type 0} (e : Code)
+    → is_step_result {St = St} (init_err e)
+      ≡ false
+unfolding is_step_result
+step-init_err e = refl
+
+pub step-next :
+    {St Code : Type 0} (st : St)
+    → is_step_result {Code = Code} (next st)
+      ≡ true
+unfolding is_step_result
+step-next st = refl
+
+pub step-stop_self :
+    {St Code : Type 0}
+    → is_step_result {St = St} {Code = Code} stop_self
+      ≡ true
+unfolding is_step_result
+step-stop_self  = refl
+
+pub step-fail :
+    {St Code : Type 0} (e : Code)
+    → is_step_result {St = St} (fail e)
+      ≡ true
+unfolding is_step_result
+step-fail e = refl
+
+pub outcome-init_ok :
+    {St Code : Type 0} (st : St)
+    → outcome {Code = Code} (init_ok st)
+      ≡ ended_init_ok
+unfolding outcome
+outcome-init_ok st = refl
+
+pub outcome-init_err :
+    {St Code : Type 0} (e : Code)
+    → outcome {St = St} (init_err e)
+      ≡ ended_init_err e
+unfolding outcome
+outcome-init_err e = refl
+
+pub outcome-next :
+    {St Code : Type 0} (st : St)
+    → outcome {Code = Code} (next st)
+      ≡ ended_next
+unfolding outcome
+outcome-next st = refl
+
+pub outcome-stop_self :
+    {St Code : Type 0}
+    → outcome {St = St} {Code = Code} stop_self
+      ≡ ended_stop
+unfolding outcome
+outcome-stop_self  = refl
+
+pub outcome-fail :
+    {St Code : Type 0} (e : Code)
+    → outcome {St = St} (fail e)
+      ≡ ended_fail e
+unfolding outcome
+outcome-fail e = refl
+
+pub allowed_life-none :
+    {Msg St Code : Type 0} (ph : Phase) (r : StepResult St Code)
+    → c_allowed_life {Msg = Msg} ph c_none r
+      ≡ false
+unfolding c_allowed_life
+allowed_life-none ph r = refl
+
+pub allowed_life-live :
+    {Msg St Code : Type 0} (ph : Phase) (r : StepResult St Code) (stg : Stage St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → c_allowed_life ph (c_live stg mb sl) r
+      ≡ c_allowed ph stg r
+unfolding c_allowed_life
+allowed_life-live ph r stg mb sl = refl
+
+pub tick_end_at-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (w : ℕ) (r : StepResult St Code) (c : CState Msg Out St Code)
+    → c_tick_end_at cfg sh w r c
+      ≡ cond (c_allowed_life c.phase (get_or c.workers w c_dead).life r)
+          (record {
+            state = (c_end_phase cfg sh w r c.phase
+              (record {
+                st = record c { running = none };
+                log = [ c_step_ended w (get_or c.workers w c_dead).gen (outcome r) ]
+              })).st;
+            out = c_done;
+            obs = (c_end_phase cfg sh w r c.phase
+              (record {
+                st = record c { running = none };
+                log = [ c_step_ended w (get_or c.workers w c_dead).gen (outcome r) ]
+              })).log
+          })
+          (c_sidle c_invalid c)
+unfolding c_tick_end_at
+tick_end_at-is cfg sh w r c = refl
+
+pub tick_end_of-none :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (r : StepResult St Code) (c : CState Msg Out St Code)
+    → c_tick_end_of cfg sh r c none
+      ≡ c_sidle c_invalid c
+unfolding c_tick_end_of
+tick_end_of-none cfg sh r c = refl
+
+pub tick_end_of-some :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (r : StepResult St Code) (c : CState Msg Out St Code) (w : ℕ)
+    → c_tick_end_of cfg sh r c (some w)
+      ≡ c_tick_end_at cfg sh w r c
+unfolding c_tick_end_of
+tick_end_of-some cfg sh r c w = refl
+
+pub tick_end-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (r : StepResult St Code) (c : CState Msg Out St Code)
+    → c_tick_end cfg sh r c
+      ≡ c_tick_end_of cfg sh r c c.running
+unfolding c_tick_end
+tick_end-is cfg sh r c = refl
+
+pub step-tick_begin :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (c : CState Msg Out St Code)
+    → c_step cfg sh cp c_tick_begin_in c
+      ≡ c_tick_begin sh cp c
+unfolding c_step
+step-tick_begin cfg sh cp c = refl
+
+pub step-ctx_send :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (d : CDest) (m : Msg) (c : CState Msg Out St Code)
+    → c_step cfg sh cp (c_ctx_send_in d m) c
+      ≡ c_ctx_send cfg d m c
+unfolding c_step
+step-ctx_send cfg sh cp d m c = refl
+
+pub step-ctx_emit :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (o : Out) (c : CState Msg Out St Code)
+    → c_step cfg sh cp (c_ctx_emit_in o) c
+      ≡ c_ctx_emit sh o c
+unfolding c_step
+step-ctx_emit cfg sh cp o c = refl
+
+pub step-tick_end :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (r : StepResult St Code) (c : CState Msg Out St Code)
+    → c_step cfg sh cp (c_tick_end_in r) c
+      ≡ c_tick_end cfg sh r c
+unfolding c_step
+step-tick_end cfg sh cp r c = refl
