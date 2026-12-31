@@ -869,7 +869,7 @@ mod _ (S : Spec) where
             (λ u i. i)
             (λ y u i. kept-slot S sl x (pending s g r) (pending s g' r') y u pn (λ z p. p) i))
         h;
-    started = λ x σ lg ns ne h.
+    started = λ x σ lg ns ne dd h.
       point x
         (record {
           gen = suc (σ.worker x).gen;
@@ -877,7 +877,7 @@ mod _ (S : Spec) where
           last_reason = (σ.worker x).last_reason
         })
         σ _ (lg ++ [ restarted x (suc (σ.worker x).gen) ]) refl (ltb-self σ.seq)
-        ((numbered-moves S pick).started x σ lg ns ne h.numbered)
+        ((numbered-moves S pick).started x σ lg ns ne dd h.numbered)
         (λ y t i z. i)
         (λ s i. ⊎_elim (λ j. absurd j) (λ k. absurd k.1) i)
         (said σ lg (restarted x (suc (σ.worker x).gen)) (λ u s k. k) h);
@@ -891,18 +891,18 @@ mod _ (S : Spec) where
     judged = λ s c r σ lg h. said σ lg (decided s c (decision S s c r σ)) (λ u t k. k) h;
     noted = λ s c r σ lg e h.
       same σ _ lg refl refl ((numbered-moves S pick).noted s c r σ lg e h.numbered) h;
-    init_begun = λ w mb sl σ lg e ns pk pl h.
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
       relive w created mb sl (live initializing mb sl) σ _
         (lg ++ [ step_began w (σ.worker w).gen of_init ])
         pl refl (ltb-self σ.seq)
-        ((numbered-moves S pick).init_begun w mb sl σ lg e ns pk pl h.numbered)
+        ((numbered-moves S pick).init_begun w mb sl σ lg e ns pk pl bd h.numbered)
         (λ wt. wt)
         (λ t. shrink-has S created initializing mb mb sl sl σ.seq t (λ u i. i) (λ y u i. i))
         (said σ lg (step_began w (σ.worker w).gen of_init) (λ u t k. k.1) h);
-    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h.
       took w (record (σ.worker w) { life = live running (tail mb) sl }) σ _ lg
         (step_began w (σ.worker w).gen (of_msg s)) s refl refl
-        ((numbered-moves S pick).msg_begun w st mb sl s m σ lg e ns pk pl pe h.numbered)
+        ((numbered-moves S pick).msg_begun w st mb sl s m σ lg e ns pk pl pe bd h.numbered)
         (subst (λ (k : LifeOf S). Watching S w k) pl (h.watched w))
         (λ u t k. k)
         (subst (λ (k : LifeOf S). Has S k s) (sym pl)
@@ -914,10 +914,11 @@ mod _ (S : Spec) where
               (subst (λ (k : LifeOf S). Watching S w k) pl (h.watched w))
               t i))
         h;
-    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn bd h.
       took w (record (σ.worker w) { life = live running mb (upd S.dec_worker sl x empty) }) σ _
         lg (step_began w (σ.worker w).gen (of_down s x g r)) s refl refl
-        ((numbered-moves S pick).down_begun w st mb sl x s g r σ lg e ns pk pl pe pn h.numbered)
+        ((numbered-moves S pick).down_begun w st mb sl x s g r σ lg e ns pk pl pe pn bd
+          h.numbered)
         (watch-clear w (ready st) running mb mb sl x
           (subst (λ (k : LifeOf S). Watching S w k) pl (h.watched w)))
         (λ u t k. k)
@@ -1115,7 +1116,7 @@ mod _ (S : Spec) where
     slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
       past-relive v stg mb sl (with_slot S (σ.worker v).life x (pending s g r)) σ _ lg pl refl
         h;
-    started = λ x σ lg ns ne h.
+    started = λ x σ lg ns ne dd h.
       let h' =
         past-said σ lg (restarted x (suc (σ.worker x).gen)) (λ u g k. k) (λ u g k. k) h
       in
@@ -1138,19 +1139,19 @@ mod _ (S : Spec) where
     judged = λ s c r σ lg h.
       past-said σ lg (decided s c (decision S s c r σ)) (λ u g k. k) (λ u g k. k) h;
     noted = λ s c r σ lg e h. past-same σ _ lg refl h;
-    init_begun = λ w mb sl σ lg e ns pk pl h.
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
       past-relive w created mb sl (live initializing mb sl) σ _
         (lg ++ [ step_began w (σ.worker w).gen of_init ])
         pl refl
         (past-step σ lg w of_init
           (subst (λ (k : LifeOf S). is_live k ≡ true) (sym pl) refl) h);
-    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h.
       past-relive w (ready st) mb sl (live running (tail mb) sl) σ _
         (lg ++ [ step_began w (σ.worker w).gen (of_msg s) ])
         pl refl
         (past-step σ lg w (of_msg s)
           (subst (λ (k : LifeOf S). is_live k ≡ true) (sym pl) refl) h);
-    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn bd h.
       past-relive w (ready st) mb sl (live running mb (upd S.dec_worker sl x empty)) σ _
         (lg ++ [ step_began w (σ.worker w).gen (of_down s x g r) ])
         pl refl

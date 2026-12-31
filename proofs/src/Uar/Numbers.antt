@@ -465,7 +465,7 @@ mod _ (S : Spec) where
             (λ u i. i)
             (λ y u i. kept-slot sl x (pending s g r) (pending s g' r') y u pn (λ z p. p) i))
         h;
-    started = λ x σ lg ns ne h.
+    started = λ x σ lg ns ne dd h.
       point x
         (record {
           gen = suc (σ.worker x).gen;
@@ -480,12 +480,12 @@ mod _ (S : Spec) where
     lowered = λ s σ lg ns h. same σ _ refl refl h;
     judged = λ s c r σ lg h. h;
     noted = λ s c r σ lg e h. same σ _ refl refl h;
-    init_begun = λ w mb sl σ lg e ns pk pl h.
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
       relive w created mb sl (live initializing mb sl) σ _ pl refl (ltb-self σ.seq)
         (λ nt. nt)
         (λ t. shrink-has created initializing mb mb sl sl σ.seq t (λ u i. i) (λ y u i. i))
         h;
-    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe bd h.
       relive w (ready st) mb sl (live running (tail mb) sl) σ _ pl refl (ltb-self σ.seq)
         (λ nt.
           neat-shrink σ.seq mb (tail mb) sl sl (under-tail σ.seq mb nt.under)
@@ -497,7 +497,7 @@ mod _ (S : Spec) where
           shrink-has (ready st) running mb (tail mb) sl sl σ.seq t (λ u i. inmail-tail u mb i)
             (λ y u i. i))
         h;
-    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn bd h.
       relive w (ready st) mb sl (live running mb (upd S.dec_worker sl x empty)) σ _ pl refl
         (ltb-self σ.seq)
         (λ nt.
