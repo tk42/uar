@@ -1,0 +1,114 @@
+-- A tick as the host sees it (docs/semantics.md, section 3.3), in the kernel
+-- over native numbers.
+--
+-- The model's tick (proofs/src/Uar/Host.antt, `op_tick`) written over what a
+-- Rattle contract sees. A tick stands for a row of inputs: TickBegin, then
+-- what the actor does with what TickBegin hands it, then TickEnd. The actors
+-- name a worker by its place. That this agrees with the model is proved in
+-- HostTick.antt.
+--
+-- A name here is the model's name with `c_` before it.
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option
+from uar.Uar.Host use
+    InitAnswer, StepAnswer, answer_err, answer_fail, answer_next, answer_ok, answer_stop
+from uar.Uar.Io use
+    HostOut, StepResult, fail, init_err, init_ok, next, stop_self, tick_idle, tick_progress,
+    tick_stopped
+from uar.Uar.Types use Phase, active, stopped, stopping
+from uar_refine.Kernel use CAcc, CDest, CState, Config
+from uar_refine.Ops use CResult, c_fresh
+from uar_refine.Tick use
+    CEvent, CInternal, CStepInput, c_ctx_emit_in, c_ctx_send_in, c_done, c_emit_result,
+    c_invalid, c_no_step, c_send_result, c_start_init, c_start_step, c_step, c_tick_begin,
+    c_tick_begin_in, c_tick_end_in
+from uar_refine.Watch use Shape
+
+-- One call of an actor to its context.
+pub data CCall (Msg Out : Type 0) : Type 0 where
+  c_call_send : CDest → Msg → CCall Msg Out
+  c_call_emit : Out → CCall Msg Out
+
+-- What the actors do with what TickBegin hands them: init gives its end; a
+-- step gives its calls, in order, and its end.
+pub record CActors (Msg Out St Code : Type 0) : Type 0 where
+  pub on_init : ℕ → ℕ → InitAnswer St Code
+  pub on_step : ℕ → St → CEvent Msg Code → List (CCall Msg Out) × StepAnswer St Code
+
+unfoldable pub c_init_result : {St Code : Type 0} → InitAnswer St Code → StepResult St Code
+c_init_result (answer_ok st) = init_ok st
+c_init_result (answer_err c) = init_err c
+
+unfoldable pub c_step_result : {St Code : Type 0} → StepAnswer St Code → StepResult St Code
+c_step_result (answer_next st) = next st
+c_step_result answer_stop = stop_self
+c_step_result (answer_fail c) = fail c
+
+mod _ {Msg Out St Code : Type 0} where
+  unfoldable pub c_call_input : CCall Msg Out → CStepInput Msg Out St Code
+  c_call_input (c_call_send d m) = c_ctx_send_in d m
+  c_call_input (c_call_emit o) = c_ctx_emit_in o
+
+  -- the calls of a step, and then its end
+  unfoldable pub c_body : List (CCall Msg Out) → StepResult St Code → List (CStepInput Msg Out St Code)
+  c_body [] r = [ c_tick_end_in r ]
+  c_body (x ∷ xs) r = c_call_input x ∷ c_body xs r
+
+  -- the inputs that follow TickBegin, by what it answered
+  unfoldable pub c_reply :
+      CActors Msg Out St Code → CInternal Msg Out St Code → List (CStepInput Msg Out St Code)
+  c_reply act (c_start_init w g) = [ c_tick_end_in (c_init_result (act.on_init w g)) ]
+  c_reply act (c_start_step w st e) =
+      c_body (act.on_step w st e).0 (c_step_result (act.on_step w st e).1)
+  c_reply act c_no_step = []
+  c_reply act (c_send_result r) = []
+  c_reply act (c_emit_result r) = []
+  c_reply act c_done = []
+  c_reply act c_invalid = []
+
+  -- init or a step was begun
+  unfoldable pub c_begins : CInternal Msg Out St Code → Bool
+  c_begins (c_start_init w g) = true
+  c_begins (c_start_step w st e) = true
+  c_begins c_no_step = false
+  c_begins (c_send_result r) = false
+  c_begins (c_emit_result r) = false
+  c_begins c_done = false
+  c_begins c_invalid = false
+
+-- Stopped if the runtime has stopped at the end; if not, Progress if init or
+-- a step was run, and Idle if none was.
+unfoldable pub c_tick_out : {Msg Out : Type 0} → Bool → Phase → HostOut Msg Out
+c_tick_out ran active = cond ran tick_progress tick_idle
+c_tick_out ran (stopping r) = cond ran tick_progress tick_idle
+c_tick_out ran (stopped r) = tick_stopped r
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) where
+  -- one input, with its observations added to the log
+  unfoldable pub c_apply : CStepInput Msg Out St Code → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_apply i a = record {
+    st = (c_step cfg sh cp i a.st).state;
+    log = a.log ++ (c_step cfg sh cp i a.st).obs
+  }
+
+  unfoldable pub c_run : List (CStepInput Msg Out St Code) → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_run [] a = a
+  c_run (i ∷ ins) a = c_run ins (c_apply i a)
+
+  -- the inputs of a tick that starts in the state `c`
+  unfoldable pub c_tick_inputs :
+      CActors Msg Out St Code → CState Msg Out St Code → List (CStepInput Msg Out St Code)
+  c_tick_inputs act c = c_tick_begin_in ∷ c_reply act (c_tick_begin sh cp c).out
+
+  -- tick: the state after its inputs, the answer to the host, and what was
+  -- observed
+  unfoldable pub c_tick : CActors Msg Out St Code → CState Msg Out St Code → CResult Msg Out St Code
+  c_tick act c = record {
+    state = (c_run (c_tick_inputs act c) (c_fresh c)).st;
+    out =
+      c_tick_out (c_begins (c_tick_begin sh cp c).out)
+        (c_run (c_tick_inputs act c) (c_fresh c)).st.phase;
+    obs = (c_run (c_tick_inputs act c) (c_fresh c)).log
+  }

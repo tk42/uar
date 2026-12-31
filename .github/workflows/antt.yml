@@ -191,6 +191,10 @@ jobs:
             uar_refine.TickCtx.ctx-emit-sim \
             uar_refine.TickEnd.tick-end-sim \
             uar_refine.TickEnd.step-sim \
+            uar_refine.HostTick.run-sim \
+            uar_refine.HostTick.tick-sim \
+            uar_refine.Play.play-sim \
+            uar_refine.Play.answers-sim \
             uar_refine.Sample.first-sim \
             uar_refine.Sample.sample-agrees \
             uar_refine.Sample.sample-inject-agrees \
@@ -198,7 +202,10 @@ jobs:
             uar_refine.Sample.sample-subtree-agrees \
             uar_refine.Sample.sample-terminate-agrees \
             uar_refine.Sample.sample-begin-agrees \
-            uar_refine.Sample.sample-end-agrees
+            uar_refine.Sample.sample-end-agrees \
+            uar_refine.Sample.sample-tick-agrees \
+            uar_refine.Sample.sample-play-agrees \
+            uar_refine.Sample.sample-answers-agree
           do
             rattle/antt/target/release/antt-core --allow-native-ext nat --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
