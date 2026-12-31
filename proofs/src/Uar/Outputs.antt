@@ -542,11 +542,13 @@ mod _ (S : Spec) where
 
   host-drawn : (i : HostInput S) (σ : State S) → Drawn σ (host S i σ)
   unfolding host
-  host-drawn (advance_in dt) σ = drawn-quiet σ _ (do_advance-outs dt σ) (do_advance-quiet dt σ)
+  host-drawn (advance_in dt) σ =
+      drawn-quiet σ (do_advance S dt σ) (do_advance-outs dt σ) (do_advance-quiet dt σ)
   host-drawn (inject_in r w m e) σ =
-      drawn-quiet σ _ (do_inject-outs r w m σ) (do_inject-quiet r w m σ)
+      drawn-quiet σ (do_inject S r w m σ) (do_inject-outs r w m σ) (do_inject-quiet r w m σ)
   host-drawn drain_in σ = do_drain-drawn σ
-  host-drawn shutdown_in σ = drawn-quiet σ _ (do_shutdown-outs σ) (do_shutdown-quiet σ)
+  host-drawn shutdown_in σ =
+      drawn-quiet σ (do_shutdown S σ) (do_shutdown-outs σ) (do_shutdown-quiet σ)
 
   -- CtxEmit does not touch `drained`.
   ctx_emit-drained : (o : S.Out) (σ : State S) → (ctx_emit S o σ).state.drained ≡ σ.drained
