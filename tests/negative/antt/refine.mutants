@@ -71,7 +71,7 @@ decision-reads-other-history|src/Policy.antt|s/(get_or st\.sups s c_sdead)\.hist
 restart-not-recorded|src/Policy.antt|/^                ++ \[ a\.st\.now \]$/d|restart-sim
 
 # decide, escalate and terminate
-lower-keeps-history|src/Escalate.antt|s/cond (c_covers sh s i) (record { up = false; history = \[\] }) u ∷/cond (c_covers sh s i) (record u { up = false }) u ∷/|lower-at
+kernel-lower-keeps-history|src/Escalate.antt|s/cond (c_covers sh s i) (record { up = false; history = \[\] }) u ∷/cond (c_covers sh s i) (record u { up = false }) u ∷/|lower-at
 kill-keeps-supervisors|src/Escalate.antt|s/c_say_sup_exited s b = record { st = c_lower sh s b\.st;/c_say_sup_exited s b = record { st = b.st;/|kill-with-sim
 kill-tells-no-watcher|src/Escalate.antt|s/c_unless_stopped sh (c_say_sup_exited s) (c_notify_all k (c_end_list k shutdown a))/c_unless_stopped sh (c_say_sup_exited s) (c_end_list k shutdown a)/|kill-with-sim
 kill-the-dead-too|src/Escalate.antt|s/cond (c_below sh s x && c_is_live (get_or c\.workers x c_dead)\.life)/cond (c_below sh s x)/|live-below-sim
