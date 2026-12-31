@@ -120,24 +120,24 @@ list-sound (x ∷ l) (y ∷ k) h =
 
 -- ── Places as a type ────────────────────────────────────────────────────────
 
-dec-by : {n : ℕ} (x y : Fin n) (b : Bool) → eqb x.val y.val ≡ b → Dec (x ≡ y)
+unfoldable pub dec-by : {n : ℕ} (x y : Fin n) (b : Bool) → eqb x.val y.val ≡ b → Dec (x ≡ y)
 dec-by x y true e = yes (val_path ((eqb-eq-true_iff x.val y.val).0 e))
 dec-by {n = n} x y false e = no (λ p. (eqb-eq-false_iff x.val y.val).0 e (ap (λ (z : Fin n). z.val) p))
 
 unfoldable pub dec_fin : (n : ℕ) (x y : Fin n) → Dec (x ≡ y)
 dec_fin n x y = dec-by x y (eqb x.val y.val) refl
 
-nat-by : (x y : ℕ) (b : Bool) → eqb x y ≡ b → Dec (x ≡ y)
+unfoldable pub nat-by : (x y : ℕ) (b : Bool) → eqb x y ≡ b → Dec (x ≡ y)
 nat-by x y true e = yes ((eqb-eq-true_iff x y).0 e)
 nat-by x y false e = no ((eqb-eq-false_iff x y).0 e)
 
 unfoldable pub dec_nat : (x y : ℕ) → Dec (x ≡ y)
 dec_nat x y = nat-by x y (eqb x y) refl
 
-lt-suc : (a n : ℕ) → a < n → a < suc n
+pub lt-suc : (a n : ℕ) → a < n → a < suc n
 lt-suc a n h = omega
 
-lt-self : (k : ℕ) → k < suc k
+pub lt-self : (k : ℕ) → k < suc k
 lt-self k = omega
 
 unfoldable pub weaken : {n : ℕ} → Fin n → Fin (suc n)
@@ -153,7 +153,7 @@ fins zero = []
 fins (suc k) = weakens (fins k) ++ [ mk k (lt-self k) ]
 
 -- `i` as a place below `n`, or `d` if it is not below
-fin-by : (n i : ℕ) (d : Fin n) (b : Bool) → ltb i n ≡ b → Fin n
+unfoldable pub fin-by : (n i : ℕ) (d : Fin n) (b : Bool) → ltb i n ≡ b → Fin n
 fin-by n i d true e = mk i ((ltb-eq-true_iff i n).0 e)
 fin-by n i d false e = d
 
@@ -161,7 +161,7 @@ unfoldable pub fin_or : (n i : ℕ) → Fin n → Fin n
 fin_or n i d = fin-by n i d (ltb i n) refl
 
 -- the numbers of `l` that are below `n`, as places
-fins-by : (n x : ℕ) (r : List (Fin n)) (b : Bool) → ltb x n ≡ b → List (Fin n)
+unfoldable pub fins-by : (n x : ℕ) (r : List (Fin n)) (b : Bool) → ltb x n ≡ b → List (Fin n)
 fins-by n x r true e = mk x ((ltb-eq-true_iff x n).0 e) ∷ r
 fins-by n x r false e = r
 
@@ -210,7 +210,7 @@ fins-order n =
 fins-by-true : (n x : ℕ) (r : List (Fin n)) (b : Bool) (e : ltb x n ≡ b)
     → b ≡ true
     → places val (fins-by n x r b e) ≡ x ∷ places val r
-unfolding places
+unfolding places fins-by
 fins-by-true n x r true e t = refl
 fins-by-true n x r false e t = absurd (true≢false (sym t))
 
@@ -222,6 +222,7 @@ to-fins-places n (x ∷ l) h =
     ∙ ap (λ (t : List ℕ). x ∷ t) (to-fins-places n l (and-r (ltb x n) (all_below n l) h))
 
 fin-by-val : (n i : ℕ) (d : Fin n) (b : Bool) (e : ltb i n ≡ b) → b ≡ true → (fin-by n i d b e).val ≡ i
+unfolding fin-by
 fin-by-val n i d true e t = refl
 fin-by-val n i d false e t = absurd (true≢false (sym t))
 
