@@ -101,7 +101,11 @@ jobs:
             uar.Spike.reachable-inv \
             uar.Spike.bw1 \
             uar.Spike.bw1-runs \
-            uar.Spike.demo-log
+            uar.Spike.demo-log \
+            uar.Uar.Queue.count-enqueue-new \
+            uar.Uar.Queue.count-remove-other \
+            uar.Uar.Example.scenario-log-is \
+            uar.Uar.Example.coalesce-down
           do
             rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")

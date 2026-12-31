@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mutation tests for proofs/src/Spike.antt.
+# Mutation tests for the models under proofs/src.
 #
 # Each mutant breaks the model or weakens a hypothesis so that a proof in the
 # file no longer holds. AnTT must refuse every mutant (exit status 1), and
@@ -15,19 +15,27 @@ set -u
 antt=$(realpath "$1")
 proofs=$(realpath "$2")
 work="$(dirname "$proofs")/.proofs-mutant"
-file=src/Spike.antt
 failed=0
 
 trap 'rm -rf "$work"' EXIT
 
-# name | sed expression
+# name | file | sed expression
 mutants=(
-  "wrong-evaluation|s/ran wa 3, idle \]/ran wa 3, ran wb 2 ]/"
-  "always-requeue|s/queue = enq (has_any (rest_of (f w))) w rest;/queue = enq true w rest;/"
-  "never-requeue|s/queue = enq (has_any (rest_of (f w))) w rest;/queue = enq false w rest;/"
-  "never-wake|s/queue = enq (is_nil (s.mail w)) w s.queue;/queue = enq false w s.queue;/"
-  "keep-message|s/mail = put f w (rest_of (f w)) }/mail = f }/"
-  "one-tick-short|s/→ ticks ins ≡ length pre\$/→ suc (ticks ins) ≡ length pre/"
+  # the Phase 0 spike
+  "wrong-evaluation|src/Spike.antt|s/ran wa 3, idle \]/ran wa 3, ran wb 2 ]/"
+  "always-requeue|src/Spike.antt|s/queue = enq (has_any (rest_of (f w))) w rest;/queue = enq true w rest;/"
+  "never-requeue|src/Spike.antt|s/queue = enq (has_any (rest_of (f w))) w rest;/queue = enq false w rest;/"
+  "never-wake|src/Spike.antt|s/queue = enq (is_nil (s.mail w)) w s.queue;/queue = enq false w s.queue;/"
+  "keep-message|src/Spike.antt|s/mail = put f w (rest_of (f w)) }/mail = f }/"
+  "one-tick-short|src/Spike.antt|s/→ ticks ins ≡ length pre\$/→ suc (ticks ins) ≡ length pre/"
+  # the model: each changes what the scenario of Uar/Example.antt observes
+  "down-before-message|src/Uar/Step.antt|s/(take_msg e.0 e.1) (take_slot t.0)/(take_slot t.0) (take_msg e.0 e.1)/"
+  "no-restart-budget|src/Uar/Types.antt|s/r) restart escalate) stop/r) restart restart) stop/"
+  "forget-attempt|src/Uar/Step.antt|s/(σ.sup s).history ++ \[ σ.now \]/(σ.sup s).history/"
+  "new-number-on-overwrite|src/Uar/Step.antt|s/a = on_state (put_slot v x (pending s g r)) a/a = on_state (put_slot v x (pending a.st.seq g r)) a/"
+  "stale-down-generation|src/Uar/Step.antt|s/out = start_step w st (down x g r);/out = start_step w st (down x (suc g) r);/"
+  # the queue lemmas
+  "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
 
 check() {
@@ -51,8 +59,7 @@ if [ "$status" -ne 0 ]; then
 fi
 
 for entry in "${mutants[@]}"; do
-  name=${entry%%|*}
-  expr=${entry#*|}
+  IFS='|' read -r name file expr <<< "$entry"
   fresh
   sed -i.orig -e "$expr" "$work/$file"
   if cmp -s "$work/$file" "$work/$file.orig"; then
@@ -62,7 +69,7 @@ for entry in "${mutants[@]}"; do
   fi
   rm "$work/$file.orig"
   status=$(check)
-  first=$(grep -m1 -E '^src/Spike.antt:[0-9]+' "$work/check.log" | cut -c1-160)
+  first=$(grep -m1 -E '^src/[^ ]+\.antt:[0-9]+:[0-9]+: [A-Z]' "$work/check.log" | cut -c1-150)
   echo "mutant $name: exit status $status  ${first}"
   if [ "$status" -ne 1 ]; then
     cat "$work/check.log"

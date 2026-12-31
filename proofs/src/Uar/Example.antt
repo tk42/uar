@@ -1,19 +1,22 @@
 -- A small tree on which the model is evaluated: one supervisor, two workers.
 -- The worker `wa` accepts `ping` and watches `wb`; `wb` accepts `job`.
-from std.Bool use Bool, false, true
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Nat use ℕ
+from std.Option use Option, some
 from std.Path use refl, subst, sym, ◌≡◌
 from uar.Uar.Io use
-    Input, Obs, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided, drain_in, ended_fail,
-    ended_init_ok, ended_next, exited, fail, init_ok, inject_in, next, of_down, of_host, of_init,
-    of_msg, of_step, restarted, runtime_stopped, shutdown_in, step_began, step_ended, sup_exited,
-    tick_begin_in, tick_end_in, to_addr
+    Input, Obs, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided, down, drain_in,
+    ended_fail, ended_init_err, ended_init_ok, ended_next, exited, fail, init_err, init_ok,
+    inject_in, next, of_down, of_host, of_init, of_msg, of_step, restarted, runtime_stopped,
+    shutdown_in, start_step, step_began, step_ended, sup_exited, tick_begin_in, tick_end_in,
+    to_addr
 from uar.Uar.Model use model
-from uar.Uar.Step use Acc, fresh, run
+from uar.Uar.Queue use count
+from uar.Uar.Step use Acc, fresh, run, step
 from uar.Uar.Types use
-    Phase, Spec, escalate, failed, front, init, permanent, restart, root_restart_limit, shutdown,
-    stopped
+    Phase, Spec, escalate, failed, front, init, permanent, pos, restart, root_restart_limit,
+    shutdown, stopped
 
 pub data W : Type 0 where
   wa wb : W
@@ -177,3 +180,61 @@ scenario-drained-is = refl
 scenario-outbox-is : scenario-end.st.outbox ≡ []
 unfolding model scenario scenario-end
 scenario-outbox-is = refl
+
+-- ── A second run: two exits of one target, one Down ─────────────────────────
+-- The scheduler is a parameter of the transition function. This one takes `wb`
+-- whenever it is due, so `wb` fails twice before `wa` runs at all.
+
+pub prefer_wb : List W → Option W
+prefer_wb q = cond (pos (count dec_w wb q)) (some wb) (front q)
+
+pub coalesce : List (Input spec)
+coalesce = [
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 1)),
+  of_host (advance_in 5),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_err 2)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0))
+]
+
+pub coalesce-end : Acc spec
+coalesce-end = run spec prefer_wb coalesce (fresh spec (init spec))
+
+-- The second failure is outside the window of the first, so both are answered
+-- by a restart.
+coalesce-log-is : coalesce-end.log ≡ [
+    step_began wb 0 of_init,
+    step_ended wb 0 (ended_init_err 1),
+    exited wb 0 (failed 1),
+    decided tt (a_worker wb) restart,
+    restarted wb 1,
+    step_began wb 1 of_init,
+    step_ended wb 1 (ended_init_err 2),
+    exited wb 1 (failed 2),
+    decided tt (a_worker wb) restart,
+    restarted wb 2,
+    step_began wb 2 of_init,
+    step_ended wb 2 ended_init_ok,
+    step_began wa 0 of_init,
+    step_ended wa 0 ended_init_ok
+  ]
+unfolding model prefer_wb coalesce coalesce-end
+coalesce-log-is = refl
+
+-- `wa` gets one Down for the two exits. It carries the generation and the
+-- reason of the last exit (S-6) ...
+coalesce-down :
+    (step spec prefer_wb tick_begin_in coalesce-end.st).out ≡ start_step wa 0 (down wb 1 (failed 2))
+unfolding model prefer_wb coalesce coalesce-end
+coalesce-down = refl
+
+-- ... and the sequence number of the first (section 4.4).
+coalesce-down-obs :
+    (step spec prefer_wb tick_begin_in coalesce-end.st).obs
+    ≡ [ step_began wa 0 (of_down 0 wb 1 (failed 2)) ]
+unfolding model prefer_wb coalesce coalesce-end
+coalesce-down-obs = refl
