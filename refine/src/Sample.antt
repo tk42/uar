@@ -18,8 +18,8 @@ from uar_refine.Watch use
 use uar.Uar.Example as E
 from uar.Uar.Io use
     accepted, adv_stopped, drained_out, fits, init_ok, inject_in, injected, is_init_result,
-    shut_down, to_addr
-from uar.Uar.Step use deliver, host, notify, start_subtree, terminate, tick_begin, tick_end
+    ended_init_ok, shut_down, tick_progress, to_addr
+from uar.Uar.Step use deliver, fresh, host, notify, start_subtree, terminate, tick_begin, tick_end
 from uar.Uar.Types use
     Reason, active, choose, classify, empty, failed, permanent, restart, root_restart_limit,
     temporary, wants, ready, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
@@ -29,7 +29,7 @@ from uar_refine.Kernel use
     c_addr, c_dead, c_empty, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
     c_end_down, c_end_generation, c_end_if_live, c_exited, c_gen_ok, c_halt, c_is_live, c_live,
     c_a_worker, c_decided, c_end_list, c_enqueue, c_has, c_pending, c_remove, c_restarted, c_runtime_stopped, c_sdead, c_stop, c_sup_restarted, c_wake,
-    countdown
+    c_of_init, c_step_began, countdown
 from uar_refine.Decide use terminate-sim
 from uar_refine.Escalate use
     c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower, c_lower_from,
@@ -43,9 +43,13 @@ from uar_refine.Started use subtree-sim
 from uar_refine.Tick use
     c_allowed, c_allowed_life, c_begin_life, c_begin_pick, c_better, c_end_active, c_end_phase,
     c_first, c_has_pending, c_least_slot, c_put_life, c_settle, c_settle_life, c_start_init,
-    c_tick_begin, c_tick_end, c_tick_end_at, c_tick_end_of
+    c_sidle, c_step, c_tick_begin, c_tick_end, c_tick_end_at, c_tick_end_of
 from uar_refine.TickBegin use TSim, first-pick, first_of, tick-begin-sim
 from uar_refine.TickEnd use tick-end-sim
+from uar_refine.Actors use
+    CActors, c_apply, c_begins, c_init_result, c_reply, c_run, c_tick, c_tick_inputs, c_tick_out
+from uar_refine.HostTick use ActSim, calls_down, tick-sim
+from uar.Uar.Host use Actors, answer, answer_next, answer_ok, op_tick, perform
 from uar_refine.Numbers use unary
 from uar_refine.Ops use
     c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_inject, c_injected,
@@ -457,3 +461,50 @@ unfolding
     c_tick_end c_tick_end_of c_tick_end_at c_allowed_life c_allowed fits is_init_result
     c_end_phase c_end_active c_settle c_settle_life c_has_pending c_least_slot c_better
 sample-end-queue = refl
+
+-- ── A tick, as the host sees it ─────────────────────────────────────────────
+
+-- Actors that init well in the state 0, and whose steps call nothing and go
+-- on in the state they had.
+abbrev pub quiet : Actors E.spec
+quiet = record { on_init = λ w g. answer_ok M.zero; on_step = λ w st e. ([], answer_next st) }
+
+abbrev pub c_quiet : CActors E.spec.Msg E.spec.Out E.spec.St E.spec.Code
+c_quiet = record { on_init = λ w g. answer_ok M.zero; on_step = λ w st e. ([], answer_next st) }
+
+pub quiet-same : ActSim E.spec frame c_quiet quiet
+unfolding calls_down
+quiet-same = record { init = λ w g. refl; calls = λ w st e. refl; ends = λ w st e. refl }
+
+-- The host ticks the first state: the kernel and the model stay together,
+-- answer the same, and observe the same.
+pub sample-tick-agrees :
+    RSim E.spec frame (c_tick frame.cfg frame.shape c_first c_quiet first)
+      (record {
+        state = (perform E.spec (first_of E.spec frame) (op_tick quiet) (fresh E.spec (init E.spec))).st;
+        out = answer E.spec (first_of E.spec frame) (op_tick quiet) (init E.spec);
+        obs = (perform E.spec (first_of E.spec frame) (op_tick quiet) (fresh E.spec (init E.spec))).log
+      })
+sample-tick-agrees =
+    tick-sim E.spec frame c_first (first_of E.spec frame) (first-pick E.spec frame) c_quiet quiet
+      quiet-same first (init E.spec) first-sim
+
+-- What the kernel computes: `wa` runs its init, which ends well; the host is
+-- told that the tick made progress.
+sample-tick-out : (c_tick frame.cfg frame.shape c_first c_quiet first).out ≡ tick_progress
+unfolding
+    c_tick c_run c_apply c_tick_inputs c_reply c_init_result c_step c_tick_begin c_begin_pick
+    c_begin_life c_first is_none is_stopped c_remove c_put_life c_tick_end c_tick_end_of
+    c_tick_end_at c_allowed_life c_allowed fits is_init_result c_end_phase c_end_active c_settle
+    c_settle_life c_has_pending c_least_slot c_better c_fresh c_begins c_tick_out c_sidle
+sample-tick-out = refl
+
+sample-tick-log :
+    (c_tick frame.cfg frame.shape c_first c_quiet first).obs
+    ≡ [ c_step_began zero zero c_of_init, c_step_ended zero zero ended_init_ok ]
+unfolding
+    c_tick c_run c_apply c_tick_inputs c_reply c_init_result c_step c_tick_begin c_begin_pick
+    c_begin_life c_first is_none is_stopped c_remove c_put_life c_tick_end c_tick_end_of
+    c_tick_end_at c_allowed_life c_allowed fits is_init_result c_end_phase c_end_active c_settle
+    c_settle_life c_has_pending c_least_slot c_better c_fresh c_begins c_tick_out c_sidle
+sample-tick-log = refl
