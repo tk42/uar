@@ -6,7 +6,7 @@ from Prim.Native.Nat use zero, ℕ, ◌<◌
 from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
 from native.Bridge use from_ℕ
 from native.List use get_or, length, length-set
-from std.List use List, [], ◌++◌
+from std.List use List, [], ◌++◌, ◌∷◌
 use std.List as L
 use std.Nat as M
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
