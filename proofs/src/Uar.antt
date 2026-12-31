@@ -3,6 +3,7 @@
 pub mod Example
 pub mod Io
 pub mod Model
+pub mod Outputs
 pub mod Queue
 pub mod Step
 pub mod Types
