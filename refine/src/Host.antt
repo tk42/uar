@@ -1,0 +1,226 @@
+-- The host operations (docs/semantics.md, section 3.3): the kernel over
+-- native numbers does what the model does. From states that stand for each
+-- other (Sim.antt), advance, inject, drain and shutdown give states that
+-- stand for each other, the same answer, and the same observations.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use ltb
+from std.List use List, []
+use std.Nat as M
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use
+    HostOut, SendResult, advance_in, drain_in, drained_out, host_invalid, injected, inject_in,
+    shutdown_in, to_addr
+from uar.Uar.Step use
+    Acc, Result, adv_out, adv_result, deliver, do_advance, do_drain, do_inject, do_shutdown,
+    fresh, halt, halt_if_stopping, host, idle, shut_out, shut_result
+from uar.Uar.Types use
+    Phase, Spec, State, active, counter_exhausted, host_shutdown, is_none, is_stopped,
+    ltb as model_ltb, stopped, stopping
+from uar_refine.Deliver use Agree, deliver-sim
+from uar_refine.Halt use halt-sim
+from uar_refine.Kernel use c_deliver, c_halt
+from uar_refine.Numbers use ltb-agrees, unary, unary-add, unary-sub
+from uar_refine.Ops use
+    CResult, c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_idle,
+    c_inject, c_injected, c_shut_out, c_shut_result, c_shutdown
+from uar_refine.Sim use ASim, Frame, KA, KS, Sim, cond-sim, dest_down, logs, opt_ix
+
+-- An answer of the host, at the types of a specification.
+abbrev pub h_injected : (Msg Out : Type 0) → SendResult Msg → HostOut Msg Out
+h_injected Msg Out r = injected r
+
+abbrev pub h_drained : (Msg : Type 0) {Out : Type 0} → List Out → HostOut Msg Out
+h_drained Msg l = drained_out l
+
+mod _ (S : Spec) (F : Frame S) where
+  abbrev pub KR : Type 0
+  KR = CResult S.Msg S.Out S.St S.Code
+
+  abbrev pub MR : Type 0
+  MR = Result S (HostOut S.Msg S.Out)
+
+  -- The states stand for each other, the answers are the same, and so are
+  -- the observations.
+  abbrev pub RSim : KR → MR → Type 0
+  RSim cr r = Sim S F cr.state r.state × ((r.out ≡ cr.out) × (cr.obs ≡ logs S F r.obs))
+
+  -- ── Pieces ────────────────────────────────────────────────────────────────
+
+  none-sim : (o : Option S.Worker) → is_none o ≡ is_none (opt_ix S F o)
+  unfolding is_none opt_ix
+  none-sim none = refl
+  none-sim (some w) = refl
+
+  -- between steps on one side when on the other
+  pub between : (c : KS S) (σ : State S) → Sim S F c σ → is_none σ.running ≡ is_none c.running
+  between c σ h = none-sim σ.running ∙ ap (λ (o : Option ℕ). is_none o) h.running
+
+  pub fresh-sim : (c : KS S) (σ : State S) → Sim S F c σ → ASim S F (c_fresh c) (fresh S σ)
+  unfolding c_fresh fresh logs
+  fresh-sim c σ h = (h, refl)
+
+  pub idle-sim : (o : HostOut S.Msg S.Out) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → RSim (c_idle o c) (idle S o σ)
+  unfolding c_idle idle logs
+  idle-sim o c σ h = (h, (refl, refl))
+
+  adv-out-same : (ph : Phase) → adv_out S ph ≡ c_adv_out ph
+  unfolding adv_out c_adv_out
+  adv-out-same active = refl
+  adv-out-same (stopping r) = refl
+  adv-out-same (stopped r) = refl
+
+  shut-out-same : (ph : Phase) → shut_out S ph ≡ c_shut_out ph
+  unfolding shut_out c_shut_out
+  shut-out-same active = refl
+  shut-out-same (stopping r) = refl
+  shut-out-same (stopped r) = refl
+
+  adv-sim : (ca : KA S) (a : Acc S) → ASim S F ca a → RSim (c_adv_result ca) (adv_result S a)
+  unfolding c_adv_result adv_result
+  adv-sim ca a h =
+      (h.0,
+        (subst (λ (ph : Phase). adv_out S a.st.phase ≡ c_adv_out ph) h.0.phase
+          (adv-out-same a.st.phase),
+          h.1))
+
+  shut-sim : (ca : KA S) (a : Acc S) → ASim S F ca a → RSim (c_shut_result ca) (shut_result S a)
+  unfolding c_shut_result shut_result
+  shut-sim ca a h =
+      (h.0,
+        (subst (λ (ph : Phase). shut_out S a.st.phase ≡ c_shut_out ph) h.0.phase
+          (shut-out-same a.st.phase),
+          h.1))
+
+  ifs-sim : (ph : Phase) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_halt_if_stopping ph ca) (halt_if_stopping S ph a)
+  unfolding c_halt_if_stopping halt_if_stopping
+  ifs-sim active ca a h = h
+  ifs-sim (stopping sr) ca a h = halt-sim S F sr ca a h
+  ifs-sim (stopped sr) ca a h = h
+
+  -- what inject does after deliver
+  pub after-sim : (cp : KS S × SendResult S.Msg) (q : State S × SendResult S.Msg)
+      → Agree S F cp q
+      → RSim (c_injected cp)
+          (record {
+            state = (halt_if_stopping S q.0.phase (fresh S q.0)).st;
+            out = injected q.1;
+            obs = (halt_if_stopping S q.0.phase (fresh S q.0)).log
+          })
+  unfolding c_injected
+  after-sim cp q h =
+      let hs : ASim S F (c_halt_if_stopping cp.0.phase (c_fresh cp.0))
+                 (halt_if_stopping S q.0.phase (fresh S q.0)) =
+          subst
+            (λ (ph : Phase). ASim S F (c_halt_if_stopping ph (c_fresh cp.0))
+                (halt_if_stopping S q.0.phase (fresh S q.0)))
+            h.0.phase
+            (ifs-sim q.0.phase (c_fresh cp.0) (fresh S q.0) (fresh-sim cp.0 q.0 h.0)) in
+      (hs.0, (ap (h_injected S.Msg S.Out) h.1, hs.1))
+
+  -- the clock moved on both sides
+  later-sim : (c : KS S) (σ : State S) (h : Sim S F c σ) (dt : ℕ)
+      → Sim S F (record c { now = c.now + dt }) (record σ { now = M.◌+◌ σ.now (unary dt) })
+  later-sim c σ h dt = record {
+    phase = h.phase;
+    now = ap (λ (x : M.ℕ). M.◌+◌ x (unary dt)) h.now ∙ sym (unary-add c.now dt);
+    seq = h.seq;
+    worker = h.worker;
+    inside = h.inside;
+    size = h.size;
+    sup = h.sup;
+    sup_inside = h.sup_inside;
+    queue = h.queue;
+    running = h.running;
+    outbox = h.outbox
+  }
+
+  -- the outbox handed over on both sides
+  emptied-sim : (c : KS S) (σ : State S) (h : Sim S F c σ)
+      → Sim S F (record c { outbox = [] })
+          (record σ { drained = σ.drained ++ σ.outbox; outbox = [] })
+  emptied-sim c σ h = record {
+    phase = h.phase;
+    now = h.now;
+    seq = h.seq;
+    worker = h.worker;
+    inside = h.inside;
+    size = h.size;
+    sup = h.sup;
+    sup_inside = h.sup_inside;
+    queue = h.queue;
+    running = h.running;
+    outbox = refl
+  }
+
+  -- ── The operations ────────────────────────────────────────────────────────
+
+  pub advance-sim : (dt : ℕ) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → RSim (c_advance F.cfg dt c) (host S (advance_in (unary dt)) σ)
+  unfolding host do_advance c_advance
+  advance-sim dt c σ h =
+      cond-sim (λ (p : KR). λ (q : MR). RSim p q)
+        (is_none c.running) (is_none σ.running) (between c σ h)
+        (cond-sim (λ (p : KR). λ (q : MR). RSim p q)
+          (is_stopped c.phase) (is_stopped σ.phase)
+          (ap (λ (ph : Phase). is_stopped ph) h.phase)
+          (adv-sim (c_fresh c) (fresh S σ) (fresh-sim c σ h))
+          (cond-sim (λ (p : KR). λ (q : MR). RSim p q)
+            (ltb (F.cfg.time_max - c.now) dt)
+            (model_ltb (M.◌-◌ S.time_max σ.now) (unary dt))
+            (ap (λ (x : M.ℕ). model_ltb x (unary dt))
+                (ap (λ (x : M.ℕ). M.◌-◌ x σ.now) F.same_time_max
+                  ∙ ap (λ (x : M.ℕ). M.◌-◌ (unary F.cfg.time_max) x) h.now
+                  ∙ sym (unary-sub F.cfg.time_max c.now))
+              ∙ sym (ltb-agrees (F.cfg.time_max - c.now) dt))
+            (adv-sim (c_halt counter_exhausted (c_fresh c))
+              (halt S counter_exhausted (fresh S σ))
+              (halt-sim S F counter_exhausted (c_fresh c) (fresh S σ) (fresh-sim c σ h)))
+            (adv-sim (c_fresh (record c { now = c.now + dt }))
+              (fresh S (record σ { now = M.◌+◌ σ.now (unary dt) }))
+              (fresh-sim (record c { now = c.now + dt }) (record σ { now = M.◌+◌ σ.now (unary dt) })
+                (later-sim c σ h dt)))))
+        (idle-sim host_invalid c σ h)
+
+  pub inject-sim : (r : S.Rid) (w : S.Worker) (m : S.Msg) (hm : S.accepts w m ≡ true)
+      (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → RSim (c_inject F.cfg (F.rx r) (F.ix w) m c) (host S (inject_in r w m hm) σ)
+  unfolding host do_inject c_inject dest_down
+  inject-sim r w m hm c σ h =
+      cond-sim (λ (p : KR). λ (q : MR). RSim p q)
+        (is_none c.running) (is_none σ.running) (between c σ h)
+        (after-sim (c_deliver F.cfg (dest_down S F (to_addr r w)) m c)
+          (deliver S (to_addr r w) m σ)
+          (deliver-sim S F (to_addr r w) m c σ h))
+        (idle-sim host_invalid c σ h)
+
+  pub drain-sim : (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → RSim (c_drain c) (host S drain_in σ)
+  unfolding host do_drain c_drain logs
+  drain-sim c σ h =
+      cond-sim (λ (p : KR). λ (q : MR). RSim p q)
+        (is_none c.running) (is_none σ.running) (between c σ h)
+        (emptied-sim c σ h, (ap (λ (l : List S.Out). h_drained S.Msg l) h.outbox, refl))
+        (idle-sim host_invalid c σ h)
+
+  pub shutdown-sim : (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → RSim (c_shutdown c) (host S shutdown_in σ)
+  unfolding host do_shutdown c_shutdown
+  shutdown-sim c σ h =
+      cond-sim (λ (p : KR). λ (q : MR). RSim p q)
+        (is_none c.running) (is_none σ.running) (between c σ h)
+        (cond-sim (λ (p : KR). λ (q : MR). RSim p q)
+          (is_stopped c.phase) (is_stopped σ.phase)
+          (ap (λ (ph : Phase). is_stopped ph) h.phase)
+          (shut-sim (c_fresh c) (fresh S σ) (fresh-sim c σ h))
+          (shut-sim (c_halt host_shutdown (c_fresh c)) (halt S host_shutdown (fresh S σ))
+            (halt-sim S F host_shutdown (c_fresh c) (fresh S σ) (fresh-sim c σ h))))
+        (idle-sim host_invalid c σ h)

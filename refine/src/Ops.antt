@@ -1,0 +1,96 @@
+-- The host operations of the kernel over native numbers.
+--
+-- advance, inject, drain and shutdown of the model (proofs/src/Uar/Step.antt,
+-- after docs/semantics.md section 3.3), written over what a Rattle contract
+-- sees. They use only deliver and halt (Kernel.antt). That they agree with
+-- the model is proved in Host.antt. tick is not here yet.
+--
+-- A name here is the model's name with `c_` before it.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, []
+from uar.Uar.Io use
+    HostOut, SendResult, adv_ok, adv_stopped, drained_out, host_invalid, injected, shut_down
+from uar.Uar.Types use
+    Phase, active, counter_exhausted, host_shutdown, is_none, is_stopped, stopped, stopping
+from uar_refine.Kernel use CAcc, CObs, CState, Config, c_addr, c_deliver, c_halt
+
+-- What a host operation gives: the state after it, its answer, and what was
+-- observed.
+pub record CResult (Msg Out St Code : Type 0) : Type 0 where
+  pub state : CState Msg Out St Code
+  pub out : HostOut Msg Out
+  pub obs : List (CObs Code)
+
+unfoldable pub c_adv_out : {Msg Out : Type 0} → Phase → HostOut Msg Out
+c_adv_out active = adv_ok
+c_adv_out (stopping r) = adv_ok
+c_adv_out (stopped r) = adv_stopped r
+
+unfoldable pub c_shut_out : {Msg Out : Type 0} → Phase → HostOut Msg Out
+c_shut_out active = host_invalid
+c_shut_out (stopping r) = host_invalid
+c_shut_out (stopped r) = shut_down r
+
+mod _ {Msg Out St Code : Type 0} where
+  unfoldable pub c_fresh : CState Msg Out St Code → CAcc Msg Out St Code
+  c_fresh c = record { st = c; log = [] }
+
+  unfoldable pub c_idle : HostOut Msg Out → CState Msg Out St Code → CResult Msg Out St Code
+  c_idle o c = record { state = c; out = o; obs = [] }
+
+  unfoldable pub c_adv_result : CAcc Msg Out St Code → CResult Msg Out St Code
+  c_adv_result a = record { state = a.st; out = c_adv_out a.st.phase; obs = a.log }
+
+  unfoldable pub c_shut_result : CAcc Msg Out St Code → CResult Msg Out St Code
+  c_shut_result a = record { state = a.st; out = c_shut_out a.st.phase; obs = a.log }
+
+  unfoldable pub c_halt_if_stopping : Phase → CAcc Msg Out St Code → CAcc Msg Out St Code
+  c_halt_if_stopping active a = a
+  c_halt_if_stopping (stopping sr) a = c_halt sr a
+  c_halt_if_stopping (stopped sr) a = a
+
+  -- what inject does after deliver: halt if deliver left the runtime stopping
+  unfoldable pub c_injected :
+      CState Msg Out St Code × SendResult Msg → CResult Msg Out St Code
+  c_injected p = record {
+    state = (c_halt_if_stopping p.0.phase (c_fresh p.0)).st;
+    out = injected p.1;
+    obs = (c_halt_if_stopping p.0.phase (c_fresh p.0)).log
+  }
+
+  -- drain: hand the outbox over and empty it
+  unfoldable pub c_drain : CState Msg Out St Code → CResult Msg Out St Code
+  c_drain c =
+      cond (is_none c.running)
+        (record { state = record c { outbox = [] }; out = drained_out c.outbox; obs = [] })
+        (c_idle host_invalid c)
+
+  -- shutdown: halt, unless the runtime is stopped already
+  unfoldable pub c_shutdown : CState Msg Out St Code → CResult Msg Out St Code
+  c_shutdown c =
+      cond (is_none c.running)
+        (cond (is_stopped c.phase)
+          (c_shut_result (c_fresh c))
+          (c_shut_result (c_halt host_shutdown (c_fresh c))))
+        (c_idle host_invalid c)
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) where
+  -- advance: move the clock by `dt`, or halt if it would pass its bound
+  unfoldable pub c_advance : ℕ → CState Msg Out St Code → CResult Msg Out St Code
+  c_advance dt c =
+      cond (is_none c.running)
+        (cond (is_stopped c.phase)
+          (c_adv_result (c_fresh c))
+          (cond (ltb (cfg.time_max - c.now) dt)
+            (c_adv_result (c_halt counter_exhausted (c_fresh c)))
+            (c_adv_result (c_fresh (record c { now = c.now + dt })))))
+        (c_idle host_invalid c)
+
+  -- inject: deliver to the address `w` of the runtime `r`
+  unfoldable pub c_inject : ℕ → ℕ → Msg → CState Msg Out St Code → CResult Msg Out St Code
+  c_inject r w m c =
+      cond (is_none c.running)
+        (c_injected (c_deliver cfg (c_addr r w) m c))
+        (c_idle host_invalid c)
