@@ -6,6 +6,10 @@
 # must accept the unchanged copy (exit status 0). A mutant that is accepted
 # means the proofs do not depend on what they claim to be about.
 #
+# A mutant may name a declaration. Then that declaration must be among the
+# refused ones, so the mutant shows that this particular proof notices the
+# change, not only that something in the project does.
+#
 # usage: mutants.sh ANTT PROOFS_DIR
 #   ANTT        path of the antt binary
 #   PROOFS_DIR  the proofs directory; the copy is made beside it, because the
@@ -19,7 +23,7 @@ failed=0
 
 trap 'rm -rf "$work"' EXIT
 
-# name | file | sed expression
+# name | file | sed expression | declaration that must be refused (optional)
 mutants=(
   # the Phase 0 spike
   "wrong-evaluation|src/Spike.antt|s/ran wa 3, idle \]/ran wa 3, ran wb 2 ]/"
@@ -34,6 +38,10 @@ mutants=(
   "forget-attempt|src/Uar/Step.antt|s/(σ.sup s).history ++ \[ σ.now \]/(σ.sup s).history/"
   "new-number-on-overwrite|src/Uar/Step.antt|s/a = on_state (put_slot v x (pending s g r)) a/a = on_state (put_slot v x (pending a.st.seq g r)) a/"
   "stale-down-generation|src/Uar/Step.antt|s/out = start_step w st (down x g r);/out = start_step w st (down x (suc g) r);/"
+  # I-12: each breaks drained ++ outbox = emitted
+  "emit-without-record|src/Uar/Step.antt|s/outbox = σ.outbox ++ \[ o \]; emitted = σ.emitted ++ \[ o \] }/outbox = σ.outbox ++ [ o ] }/|ctx_emit-balanced"
+  "drain-keeps-outbox|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.drained ++ σ.outbox }/|do_drain-balanced"
+  "halt-clears-outbox|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = []; outbox = [];/|halt-outs"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
@@ -59,7 +67,7 @@ if [ "$status" -ne 0 ]; then
 fi
 
 for entry in "${mutants[@]}"; do
-  IFS='|' read -r name file expr <<< "$entry"
+  IFS='|' read -r name file expr expect <<< "$entry"
   fresh
   sed -i.orig -e "$expr" "$work/$file"
   if cmp -s "$work/$file" "$work/$file.orig"; then
@@ -69,11 +77,20 @@ for entry in "${mutants[@]}"; do
   fi
   rm "$work/$file.orig"
   status=$(check)
-  first=$(grep -m1 -E '^src/[^ ]+\.antt:[0-9]+:[0-9]+: [A-Z]' "$work/check.log" | cut -c1-150)
-  echo "mutant $name: exit status $status  ${first}"
+  errors=$(grep -E '^src/[^ ]+\.antt:[0-9]+:[0-9]+: [A-Z]' "$work/check.log")
+  if [ -n "$expect" ]; then
+    shown=$(grep -m1 -F "in \`$expect\`" <<< "$errors" | cut -c1-150)
+  else
+    shown=$(head -n 1 <<< "$errors" | cut -c1-150)
+  fi
+  echo "mutant $name: exit status $status  ${shown}"
   if [ "$status" -ne 1 ]; then
     cat "$work/check.log"
     echo "FAIL: mutant $name was not refused"
+    failed=1
+  elif [ -n "$expect" ] && [ -z "$shown" ]; then
+    cut -c1-200 <<< "$errors"
+    echo "FAIL: mutant $name was refused, but not in $expect"
     failed=1
   fi
 done
