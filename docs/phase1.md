@@ -2,11 +2,11 @@
 
 Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、その上で不変条件と性質を証明する段階である。本書は、何をモデルにしたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。証明したのは、実行キューの補題、不変条件 I-5、I-6、I-7、I-12、そして I-6 から出る TickBegin の性質である。残りの不変条件(I-1〜I-4、I-8〜I-11)、S-1〜S-11、BW-1〜BW-3 は未証明である。
+**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。証明したのは、実行キューの補題、不変条件 I-4、I-5、I-6、I-7、I-12、I-3 のうち容量の部分、そして I-6 から出る TickBegin の性質である。残りの不変条件(I-1、I-2、I-3 の順序の部分、I-8〜I-11)、S-1〜S-11、BW-1〜BW-3 は未証明である。
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52879196241](https://github.com/tk42/uar/actions/runs/52879196241) で、`proofs/` の 517 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52880160905](https://github.com/tk42/uar/actions/runs/52880160905) で、`proofs/` の 593 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -21,6 +21,8 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 | `Uar/Running.antt` | I-5 と I-7 の証明 | §7 |
 | `Uar/Due.antt` | I-6 の証明 | §7 |
 | `Uar/Progress.antt` | TickBegin が step を始めることの証明 | §5.1 |
+| `Uar/Local.antt` | ワーカーごとの不変条件のための汎用の定理 | — |
+| `Uar/Mailbox.antt` | I-4 と、I-3 の容量の部分の証明 | §7 |
 | `Uar/Example.antt` | 小さなツリーと、その上での実行 | — |
 
 ### 1.1 証明したもの
@@ -60,6 +62,14 @@ Core Semantics §7 の文言に合わせた形は、ここから導いて別の�
 
 モデルは、スケジューラが選んだワーカーが Live でない、すでに実行中である、Ready だが保留イベントが無い、という場合に NoStep を返す(§2 の表の8)。この定理は、スケジューラがキューから選ぶかぎり、それらの場合に到達しないことを示す。証明には「`nextEvent` が選んだ slot は Pending である」が要り、これも示した。
 
+**ワーカーごとの不変条件(`Uar/Local.antt` の `reachable-each`)。** ワーカーとその世代(世代なし、または stage・mailbox・slot の組)だけについての性質は、モデルが世代に加える8通りの変更のそれぞれで保たれるなら、到達可能なすべての状態のすべてのワーカーで成り立つ。8通りは、世代の終了、開始、Down の通知、メッセージの受理、init の開始、メッセージの取り出し、Down の取り出し、step の終了である(`Local`)。遷移を一通りたどる証明をこの定理で一度だけ行い、個々の不変条件は8つの場合を示せば済むようにした。
+
+**I-4 と、I-3 の容量の部分(`Uar/Mailbox.antt` の `reachable-good`)。** 上の定理の実例である。到達可能なすべての状態で、mailbox のメッセージはすべてそのワーカーの受理述語を満たし、mailbox の長さは `cap` 以下である。
+
+- I-4 は入力の型に依存する。送信の入力(`ctx_send_in`、`inject_in`)は、宛先がメッセージを受理することの証明を引数に持つ。型付きファサードが保証する事柄を、モデルでは入力の前提として表している(P-04 のモデル段階)。
+- 容量は「長さ < cap + 1」の形で述べた。単項の自然数で順序の補題を増やさないためである。
+- I-3 の残り(通し番号が先頭から狭義に増加する)は、通し番号の順序を扱うので、数の表現を決めた後にする。
+
 **実行キューの補題(`Uar/Queue.antt`)。** 判定可能な等号を持つ任意のワーカー型について証明した。Phase 0 の項目7で未確認として残した「ワーカーを固定しない証明の書きやすさ」は、この範囲では問題がなかった。
 
 - `enqueue` は、キューに無かったワーカーをちょうど1回入れ、すでにあるワーカーの回数を変えず、他のワーカーの回数も変えない。
@@ -85,13 +95,14 @@ Core Semantics §7 の文言に合わせた形は、ここから導いて別の�
 
 ### 1.3 成功が空虚でないことの確認
 
-- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-balanced`(I-12)、`Queue` の補題2つ、`scenario-log-is`、`coalesce-down` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
-- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は19通りで、すべて拒否された。
+- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-balanced`(I-12)、`Queue` の補題2つ、`scenario-log-is`、`coalesce-down` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
+- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は21通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
   - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-outs`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
   - I-5 と I-7 の証明が見つけるもの: halt がキューを空にしない(`halt-calm`)、Inject がカウンタ枯渇の後に halt しない(`do_inject-inv`)、TickBegin が `running` を設定しない(`begin_life-inv`)、TickEnd が stage を Ready に戻さない(`settle_life-quiet`)。
   - I-6 の証明が見つけるもの: 世代の終了でキューから除かない(`end_generation-queued`)、TickBegin でキューから除かない(`begin_life-queued`)、メッセージの受理で起こさない(`deliver_live-queued`)、Down の通知で起こさない(`notify_slot-queued`)、保留イベントが無いのにキューへ戻す(`settle_life-queued`)。
   - TickBegin の性質の証明が見つけるもの: mailbox が空のとき、Pending の Down を取り出さない(`begin_next-begins`)。
+  - I-3 と I-4 の証明が見つけるもの: 満杯の検査をしない(`deliver_live-each`)、取り出したメッセージを mailbox に残す(`begin_ready-each`)。
   - 補題が見つけるもの: キューに二重に入れる。
 
 ## 2. モデル化で決めたこと
@@ -114,7 +125,7 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 ## 3. まだ無いもの
 
-- **証明。** I-1〜I-4、I-8〜I-11、S-1〜S-11、BW-1〜BW-3。
+- **証明。** I-1、I-2、I-3 の順序の部分、I-8〜I-11、S-1〜S-11、BW-1〜BW-3。
 - **ツリーの整形式性の残り。** いまあるのは「どのワーカーも `workers` にちょうど1回現れる」だけである。`ancestors` が親をたどった列である、watches が自分自身を含まず重複しない、`cap ≥ 1`、`W ≥ 1` は、それを使う証明を書くときに `WellFormed` に加える。`Runtime::new` の検査(§2.2)に対応する。
 - **ホスト操作 `tick`。** いまあるのは入力1つごとの遷移である。TickBegin から TickEnd までをまとめた操作と、その結果(Progress、Idle、Stopped)は未定義である。整形式な入力列の定義(§3.3)もまだ無い。
 - **監視ツリーが2段以上の例。** 例は Supervisor が1つなので、親への再帰的なエスカレーションと部分木の再起動は、評価でも確かめていない。
@@ -129,5 +140,5 @@ Rattle の契約からモデルを参照する(設計書 §14.1 の項目8)と�
 
 1. I-9 を証明する。`ancestors` についての整形式性が要る。
 2. ホスト操作 `tick` と整形式な入力列を定義する。BW-1〜BW-3 の言明に要る。
-3. 数の表現を決めた後、I-1〜I-4、I-8、I-10、I-11 を証明する。
+3. 数の表現を決めた後、I-1、I-2、I-3 の順序の部分、I-8、I-10、I-11 を証明する。
 4. S-1〜S-11、BW-1〜BW-3 に進む。
