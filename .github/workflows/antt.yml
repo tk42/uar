@@ -88,12 +88,37 @@ jobs:
           ../../rattle/antt/target/release/antt check src 2>&1 | tee "$RUNNER_TEMP/antt-check.log"
 
       # The fast kernel is trusted; the slow kernel is the one upstream
-      # verified. Re-check one definition's closure with it.
+      # verified. Re-check the closure of each main result with it.
       - name: Re-check with the slow kernel
         env:
           ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
         run: |
-          rattle/antt/target/release/antt-core --show uar.Smoke.smoke "$ANTT_CACHE_DIR" | tail -n 20
+          set -o pipefail
+          echo "## Slow kernel" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          for name in \
+            uar.Smoke.smoke \
+            uar.Spike.reachable-inv \
+            uar.Spike.bw1 \
+            uar.Spike.bw1-runs \
+            uar.Spike.demo-log
+          do
+            rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
+            verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
+            basis=$(tail -n 2 "$RUNNER_TEMP/recheck.log" | head -n 1)
+            echo "$name: $verdict  $basis"
+            echo "- \`$name\`: $verdict ($basis)" >> "$GITHUB_STEP_SUMMARY"
+            test "$verdict" = passed
+          done
+
+      # Phase 0 item 9: the model runs. Print the events that it computes
+      # for the input `demo`.
+      - name: Evaluate the model on a concrete input
+        working-directory: uar/proofs
+        env:
+          ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
+        run: |
+          ../../rattle/antt/target/release/antt nf src/Spike.antt demo-events
 
       # Exit status 1 means "refused". 0 would mean a false statement was
       # accepted; 2 or 3 would mean the test itself is broken.
@@ -104,6 +129,12 @@ jobs:
           ../../../../rattle/antt/target/release/antt check src || status=$?
           echo "antt check exit status: $status"
           test "$status" -eq 1
+
+      # Each mutant breaks the model or weakens a hypothesis; all must be
+      # refused, and the unchanged copy accepted.
+      - name: Mutation tests (broken models must be refused)
+        run: |
+          uar/tests/negative/antt/mutants.sh rattle/antt/target/release/antt uar/proofs
 
       - name: Summarize check
         if: always()
