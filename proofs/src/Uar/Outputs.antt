@@ -10,7 +10,7 @@
 -- it adds. Uar/Drained.antt says the same of rows of host operations.
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, length, reverse, ◌++◌, ◌∷◌
-from std.Nat use suc, ℕ, ◌+◌, ◌-◌
+from std.Nat use suc, ℕ, ◌-◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Cases use choose_holds, clash, cond_holds, ite_holds, leb-plus, ltb-self
