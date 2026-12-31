@@ -2,7 +2,7 @@
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], length, ◌∷◌
 from std.Nat use suc, zero, ℕ, ◌-◌
-from std.Option use Option, none
+from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- ── Section 1.5: exit reasons and the policy function ───────────────────────
@@ -151,3 +151,48 @@ init S = record {
   emitted = [];
   drained = [];
 }
+
+-- ── Small tests used by the transitions ─────────────────────────────────────
+
+unfoldable pub eqb : ℕ → ℕ → Bool
+eqb zero zero = true
+eqb zero (suc m) = false
+eqb (suc n) zero = false
+eqb (suc n) (suc m) = eqb n m
+
+unfoldable pub pos : ℕ → Bool
+pos zero = false
+pos (suc n) = true
+
+unfoldable pub is_stopped : Phase → Bool
+is_stopped active = false
+is_stopped (stopping r) = false
+is_stopped (stopped r) = true
+
+unfoldable pub is_live : {Worker Msg St Code : Type 0} → Life Worker Msg St Code → Bool
+is_live no_gen = false
+is_live (live stg mb sl) = true
+
+unfoldable pub is_running_stage : {St : Type 0} → Stage St → Bool
+is_running_stage created = false
+is_running_stage initializing = false
+is_running_stage (ready st) = false
+is_running_stage running = true
+
+unfoldable pub is_running : {Worker Msg St Code : Type 0} → Life Worker Msg St Code → Bool
+is_running no_gen = false
+is_running (live stg mb sl) = is_running_stage stg
+
+unfoldable pub is_none {ℓ} : {A : Type ℓ} → Option A → Bool
+is_none none = true
+is_none (some a) = false
+
+unfoldable pub front {ℓ} : {A : Type ℓ} → List A → Option A
+front [] = none
+front (x ∷ xs) = some x
+
+-- The first, second or third value, by the decision.
+unfoldable pub choose {ℓ} : {A : Type ℓ} → Decision → A → A → A → A
+choose stop x y z = x
+choose restart x y z = y
+choose escalate x y z = z
