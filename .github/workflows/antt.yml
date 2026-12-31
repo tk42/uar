@@ -132,6 +132,10 @@ jobs:
             uar.Uar.Renewed.exited-renewed \
             uar.Uar.Pending.set-by-exit \
             uar.Uar.Pending.emptied-by \
+            uar.Uar.Window.timed-run \
+            uar.Uar.Window.window-budget \
+            uar.Uar.Window.period-ends \
+            uar.Uar.Window.stopped-final \
             uar.Uar.Example.scenario-answers-is \
             uar.Uar.Nested.nested-log-is
           do

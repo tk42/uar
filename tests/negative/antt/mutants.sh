@@ -145,6 +145,17 @@ mutants=(
   "escalate-notifies-normal|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Down.antt,src/Uar/Due.antt,src/Uar/Local.antt,src/Uar/Outputs.antt,src/Uar/Running.antt,src/Uar/Subtree.antt|s/(a.st.worker x).gen shutdown/(a.st.worker x).gen normal/g|notify_all-at"
   "slot-holds-next-generation|src/Uar/Pending.antt|s/Among (exited x g r) (apply S pick inp (fresh S σ)).log/Among (exited x (suc g) r) (apply S pick inp (fresh S σ)).log/|pending-exited"
   "emptied-only-by-handing|src/Uar/Pending.antt|s/⊎ Left S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen)/⊎ Handed S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen x s)/|pending-fate"
+  # S-8: the first two change the model (an attempt is not recorded; the
+  # window of the policy is one shorter than W); the others change what the
+  # theorems claim (the tally is kept across periods; one fewer than R in a
+  # window; a period ends only when the runtime stops; no Decided after an
+  # Exited)
+  "attempt-not-recorded|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Budget.antt,src/Uar/Subtree.antt,src/Uar/Window.antt|s/history = recent σ.now (S.window \\([st]\\)) (σ.sup \\([st]\\)).history ++ \\[ σ.now \\]/history = recent σ.now (S.window \\1) (σ.sup \\2).history/|marked-mine"
+  "policy-window-shorter|src/Uar/Types.antt|s/recent now win (t ∷ h) = cond (ltb (now - t) win)/recent now win (t ∷ h) = cond (ltb (suc (now - t)) win)/|within-recent"
+  "tally-across-periods|src/Uar/Window.antt|s/tick s n (sup_exited t) l = cond (covers S t s) \\[\\] l/tick s n (sup_exited t) l = l/|held-moves"
+  "window-holds-fewer|src/Uar/Window.antt|s/(tally S s tr \\[\\]))) (suc (S.max_restarts s)) ≡ true/(tally S s tr []))) (S.max_restarts s) ≡ true/|window-budget"
+  "period-ends-only-at-stop|src/Uar/Window.antt|s/ends s (sup_exited t) = covers S t s/ends s (sup_exited t) = false/|lowered-up"
+  "no-decision-after-exit|src/Uar/Window.antt|s/is_halt (exited w g r) = false/is_halt (exited w g r) = true/|closing-moves"
   # BW-3: each changes the bound, or what "has begun init" means
   "bw3-one-tick-short|src/Uar/Delivery.antt|s/+ k) (ticks S ops)\$/+ k) (suc (ticks S ops))/|delivers"
   "bw3-init-not-counted|src/Uar/Delivery.antt|s/(j + flag (is_new S (a.st.worker w).life)) + k)/(j + zero) + k)/|delivers"
