@@ -308,7 +308,7 @@ mod _ (S : Spec) where
     raised = λ s σ lg h. same σ _ lg refl h;
     sup_started = λ s σ lg ns h.
       said σ lg (sup_restarted s) (λ y h' q' k. k) (λ y g' r' d. d) h;
-    lowered = λ s σ lg ns h.
+    lowered = λ s σ lg ns dd h.
       same σ _ (lg ++ [ sup_exited s ]) refl
         (said σ lg (sup_exited s) (λ y h' q' k. k) (λ y g' r' d. d) h);
     judged = λ s c r σ lg cs h.

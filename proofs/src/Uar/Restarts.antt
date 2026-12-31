@@ -194,7 +194,7 @@ mod _ (S : Spec) where
       recent = (recent-moves S pick).sup_started s σ lg ns h.recent;
       fair = said lg (sup_restarted s) (λ x d. d) h.fair
     };
-    lowered = λ s σ lg ns h. record {
+    lowered = λ s σ lg ns dd h. record {
       recent = (recent-moves S pick).lowered s σ lg ns h.recent;
       fair = said lg (sup_exited s) (λ x d. d) h.fair
     };
