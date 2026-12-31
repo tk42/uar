@@ -27,13 +27,13 @@ first d (x ∷ l) = x
 
 cons-head : {W : Type 0} (x y : W) (l k : List W) → x ∷ l ≡ y ∷ k → x ≡ y
 unfolding first
-cons-head x y l k e = ap (λ (q : List W). first x q) e
+cons-head {W = W} x y l k e = ap (λ (q : List W). first x q) e
 
 cons-tail : {W : Type 0} (x y : W) (l k : List W) → x ∷ l ≡ y ∷ k → l ≡ k
-cons-tail x y l k e = ap (λ (q : List W). tail q) e
+cons-tail {W = W} x y l k e = ap (λ (q : List W). tail q) e
 
 nil-cons {ℓ} : {A : Type ℓ} {W : Type 0} (y : W) (k : List W) → [] ≡ y ∷ k → A
-nil-cons y k e = absurd (suc-ne-zero (length k) (sym (ap (λ (q : List W). length q) e)))
+nil-cons {W = W} y k e = absurd (suc-ne-zero (length k) (sym (ap (λ (q : List W). length q) e)))
 
 pos-bump {ℓ} : {P : Type ℓ} (d : Dec P) (n : ℕ) → pos n ≡ true → pos (bump d n) ≡ true
 unfolding bump pos
