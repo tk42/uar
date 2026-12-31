@@ -1,0 +1,10 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# Phase 0 の項目5。幽霊型引数付きの Addr<M> と注入 trait。
+rattle_library(
+    name = "uar_addr",
+    deps = [
+        "//library/std",
+        "//uar/fifo:uar_fifo",
+    ],
+)

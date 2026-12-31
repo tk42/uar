@@ -1,0 +1,6 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# Phase 0 の項目6。checked カウンタ。
+rattle_library(
+    name = "uar_counter",
+)

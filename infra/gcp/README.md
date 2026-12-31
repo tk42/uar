@@ -44,7 +44,7 @@ gcloud compute instances get-serial-port-output rattle-build \
 
 結果は `uar: status: ok` か `uar: status: failed: <段階>` の行で、VM では `/var/lib/uar/status` に残る。
 
-VM が止まると、シリアルコンソールの出力は読めなくなる。止まった後で結果を読むには、起動スクリプトを [rattle-vm-report.sh](rattle-vm-report.sh) に替えて起動する。このスクリプトは `/var/lib/uar/status` とログの末尾をシリアルコンソールに出し、10分後に電源を切る。ディスクの内容は変えない。
+VM が止まると、シリアルコンソールの出力は読めなくなる。止まった後で結果を読むには、起動スクリプトを [rattle-vm-report.sh](rattle-vm-report.sh) に替えて起動する(いまの起動スクリプトは下記の `rattle-vm-session.sh` なので、読み終えたら戻す)。このスクリプトは `/var/lib/uar/status` とログの末尾をシリアルコンソールに出し、10分後に電源を切る。ディスクの内容は変えない。
 
 ```sh
 gcloud compute instances add-metadata rattle-build \
@@ -58,18 +58,40 @@ gcloud compute instances stop rattle-build --project rattle-uar --zone us-centra
 
 ## ビルドの後
 
-2026-12-31 のブートストラップは成功した(`docs/phase0.md` の項目2)。その後、マシンタイプを `e2-standard-2`(2 vCPU、8 GiB)に下げた。起動スクリプトは `rattle-vm-report.sh` のままである。
+2026-12-31 のブートストラップは成功した(`docs/phase0.md` の項目2)。その後、マシンタイプを `e2-standard-2`(2 vCPU、8 GiB)に下げ、起動スクリプトを [rattle-vm-session.sh](rattle-vm-session.sh) に替えた。
 
 ```sh
 gcloud compute instances set-machine-type rattle-build \
   --project rattle-uar --zone us-central1-a --machine-type e2-standard-2
+gcloud compute instances add-metadata rattle-build \
+  --project rattle-uar --zone us-central1-a \
+  --metadata-from-file startup-script=infra/gcp/rattle-vm-session.sh
 ```
 
 マシンタイプの変更は、VM が止まっている間だけできる。
+
+## 作業のしかた
+
+VM を起動し、SSH でコマンドを送る。ツールチェーンは利用者 `builder` のものなので、`builder` として実行する。
+
+```sh
+gcloud compute instances start rattle-build --project rattle-uar --zone us-central1-a
+gcloud compute ssh rattle-build --project rattle-uar --zone us-central1-a \
+  --command "sudo -u builder -H bash -lc 'cd ~/src/rattle/rattle && bazel version'"
+gcloud compute instances stop rattle-build --project rattle-uar --zone us-central1-a
+```
+
+- **4時間の上限。** `rattle-vm-session.sh` は、起動のたびに `shutdown -h +240` を予約する。止め忘れても、起動から4時間で電源が切れる。作業の途中で切れたら、もう一度起動する。上限は起動のたびに数え直される。
+- **SSH の鍵。** `gcloud compute ssh` は、手元の `~/.ssh/google_compute_engine` の公開鍵をプロジェクトのメタデータに登録する。VM には外部 IP があり、SSH はその経路で届く。
+- **場所。** 上流のチェックアウトは `/home/builder/src/rattle`、Bazel のワークスペースは `/home/builder/src/rattle/rattle`、Bazel は `/usr/local/bin/bazel`、ブートストラップしたコンパイラは `rattle/build/rattle` にある。
+- **スパイクのビルド。** Phase 0 のスパイクは [spike/rattle](../../spike/rattle/README.md) の `vm.sh` で写してビルドする。
+- **メモリ。** 8 GiB で、スパイクのクレートと、Bazel による AnTT 本体のビルド(項目8 で初回だけ走る)が通った。後者では `rustc` が一時 5 GiB を使った。
 
 ## 停止と起動
 
 ```sh
 gcloud compute instances stop  rattle-build --project rattle-uar --zone us-central1-a
 gcloud compute instances start rattle-build --project rattle-uar --zone us-central1-a
+gcloud compute instances describe rattle-build --project rattle-uar --zone us-central1-a \
+  --format 'value(status,machineType.basename())'
 ```

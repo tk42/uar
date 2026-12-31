@@ -1,0 +1,7 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# Phase 0 の項目3。不変条件付きの有界 FIFO。
+rattle_library(
+    name = "uar_fifo",
+    deps = ["//library/std"],
+)

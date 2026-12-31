@@ -1,0 +1,10 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# Phase 0 の項目4。#[total] な trait メソッドを &mut Ctx 付きでジェネリックに呼ぶ Kernel。
+rattle_library(
+    name = "uar_kernel",
+    deps = [
+        "//library/std",
+        "//uar/fifo:uar_fifo",
+    ],
+)

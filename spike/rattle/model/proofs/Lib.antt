@@ -1,0 +1,50 @@
+-- Phase 0 の項目8 の証明。
+--
+-- モデルの `front` と `ltb` は `unfoldable` なので、既定のタクティクには中身が見えない。
+-- 実装とモデル関数をつなぐ補題を、帰納法と場合分けで書く。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.uar_model.crate.needs use below-returns-goal, first-returns-goal
+from Rattle.uar_model.specs use to_unary
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Types use front, ltb as model_ltb
+
+-- 空の列の `front` は `none`。
+front-empty : (items : List ℕ) → length items ≡ 0 → none ≡ front items
+unfolding front
+front-empty [] _ = refl
+front-empty (x ∷ rest) empty = absurd grind
+
+-- 空でない列の `front` は、添字 0 の要素。
+front-first : (items : List ℕ) (x : ℕ) → get_elem? items 0 ≡ some x → some x ≡ front items
+unfolding front
+front-first [] x found = absurd grind
+front-first (y ∷ rest) x found = sym found
+
+pub first-returns {𝓁} : first-returns-goal {𝓁}
+first-returns known = elim known.if-len-eq0.branch [
+  | inl way ↦ way.value-is
+      ∙ front-empty known.args.items.now (sym known.len.ensures.value ∙ way.if-len-eq0.is)
+  | inr way ↦ way.value-is
+      ∙ front-first known.args.items.now way.element-items.value way.element-items.is
+]
+
+-- ネイティブの自然数の `ltb` は、単項の自然数へ写すとモデルの `ltb` と一致する。
+ltb-agrees : (a b : ℕ) → ltb a b ≡ model_ltb (to_unary a) (to_unary b)
+unfolding model_ltb
+ltb-agrees a zero = grind_qf
+ltb-agrees zero (suc b) = grind_qf
+ltb-agrees (suc a) (suc b) =
+    let step : ltb (suc a) (suc b) ≡ ltb a b = grind_qf in
+    step ∙ ltb-agrees a b
+
+pub below-returns {𝓁} : below-returns-goal {𝓁}
+below-returns known = ltb-agrees known.args.a known.args.b

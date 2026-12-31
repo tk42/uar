@@ -1,0 +1,124 @@
+//! Phase 0 の項目5: 幽霊型引数付きの `Addr<M>` と注入 trait。
+//!
+//! Kernel のメッセージ型は `Wire` の1つだけである。型なしの送信 `send_raw` は「宛先の子が
+//! このメッセージを受け付ける」を事前条件に持つ(P-04 の段階2 の形)。型付きの送信 `send` は
+//! 事前条件を持たず、`Addr<M>` の型と注入 trait の法則からそれを導く(段階3 の形)。
+
+#![total]
+
+use core::marker::PhantomData;
+use uar_fifo::Fifo;
+
+/// 子 0 が受け付けるメッセージ。
+#[derive(Drop)]
+pub struct Hello {
+    pub n: u32,
+}
+
+/// 子 1 が受け付けるメッセージ。
+#[derive(Drop)]
+pub struct Tick {
+    pub at: u64,
+}
+
+/// Kernel の単一メッセージ型。
+#[derive(Drop)]
+pub enum Wire {
+    ToGreeter(Hello),
+    ToClock(Tick),
+}
+
+/// `Self` から `Wire` への注入。
+pub trait Message {
+    /// この型のメッセージを受け付ける子。
+    const CHILD: u32;
+
+    ghost into: { Self → types.Wire };
+
+    /// 法則: その子は、この型のどのメッセージも受け付ける。
+    ghost accepted: { (m : Self) → specs.accepts CHILD (into m) ≡ true };
+
+    fn inject(self) -> Wire
+        ensures { result ≡ into self };
+}
+
+impl Message for Hello {
+    const CHILD: u32 = 0;
+
+    ghost into = { λ it. types.ToGreeter it };
+
+    fn inject(self) -> Wire {
+        Wire::ToGreeter(self)
+    }
+}
+
+impl Message for Tick {
+    const CHILD: u32 = 1;
+
+    ghost into = { λ it. types.ToClock it };
+
+    fn inject(self) -> Wire {
+        Wire::ToClock(self)
+    }
+}
+
+/// `M` を受け付ける子のアドレス。`M` は値には現れない。
+#[derive_where(Drop)]
+#[keyed_by(Message)]
+pub struct Addr<M: Message> {
+    child: u32,
+    of: PhantomData<M>,
+    ghost typed: { child ≡ M-Message.CHILD },
+}
+
+/// アドレスはここからしか作れない。
+pub fn addr<M: Message>() -> Addr<M> {
+    Addr { child: M::CHILD, of: PhantomData }
+}
+
+/// 不変条件 `fits` は I-4 にあたる: 列のどのメッセージも、宛先の子が受け付ける。
+pub struct Router {
+    queue: Fifo<(u32, Wire)>,
+    ghost fits: { specs.AllAccepted queue.0 },
+}
+
+impl Router {
+    pub fn new(cap: usize) -> Router {
+        Router { queue: Fifo::new(cap) }
+    }
+
+    /// 型なしの送信。満杯なら何も変えず、メッセージを返す。
+    pub fn send_raw(&mut self, child: u32, wire: Wire) -> Result<(), (u32, Wire)>
+        requires { specs.accepts child wire ≡ true }
+        ensures { (result, self.new.queue) ≡ specs.push self.old.queue (child, wire) }
+    {
+        self.queue.push((child, wire))
+    }
+
+    /// 型付きの送信。事前条件はない。満杯なら何も変えず、メッセージを元の型のまま返す。
+    pub fn send<M: Message>(&mut self, to: &Addr<M>, message: M) -> Result<(), M>
+        ensures full { length self.old.queue.0 ≡ self.old.queue.1 → (result ≡ Err message) × (self.new ≡ self.old) }
+        ensures sent {
+            length self.old.queue.0 < self.old.queue.1
+                → (result ≡ Ok tt) × (self.new.queue.0 ≡ self.old.queue.0 ++ [ (to.now.child, M-Message.into message) ])
+        }
+    {
+        if self.queue.is_full() {
+            Err(message)
+        } else {
+            match self.send_raw(to.child, message.inject()) {
+                Ok(()) => Ok(()),
+                Err(_back) => unreachable!(),
+            }
+        }
+    }
+}
+
+/// 2種類の子へ、それぞれの型のメッセージを送る。
+pub fn demo(router: &mut Router) -> bool {
+    let greeter = addr::<Hello>();
+    let clock = addr::<Tick>();
+    let first = router.send(&greeter, Hello { n: 1 });
+    let second = router.send(&clock, Tick { at: 2 });
+    first.is_ok() && second.is_ok()
+}

@@ -1,0 +1,8 @@
+load("//bazel:antt.bzl", "antt_library")
+
+# Phase 1 の AnTT モデル (このリポジトリの proofs/src) を、Rattle の論理に加えられる
+# ライブラリにする。src/ は vm.sh sync が proofs/src から写す。
+antt_library(
+    name = "model_lib",
+    jobs = 2,
+)

@@ -1,0 +1,84 @@
+//! Phase 0 の項目4 の変形: `Ctx<'a>` が Kernel の一部への `&mut` と、step ごとの値を持つ。
+//!
+//! `kernel/` では `Ctx` を Kernel が所有する構造体にした。ここでは設計書 §8 の書き方に
+//! 近づけて、`Ctx` を step のたびに作る。
+//!
+//! 契約では、`&mut` のフィールド `outbox` は組 `{ old, new }` として見える。`old` はその時点の
+//! 値、`new` は借用が終わるときの値である。
+
+#![total]
+
+use uar_fifo::Fifo;
+
+pub struct Ctx<'a> {
+    outbox: &'a mut Fifo<u64>,
+    me: u32,
+}
+
+impl<'a> Ctx<'a> {
+    /// 送信はその場で適用され、満杯ならメッセージが戻る。
+    pub fn send(&mut self, message: u64) -> Result<(), u64>
+        ensures value { (result, self.new.outbox.old) ≡ specs.push self.old.outbox.old message }
+        ensures same { self.new.outbox.new ≡ self.old.outbox.new }
+    {
+        self.outbox.push(message)
+    }
+
+    pub fn me(&self) -> u32 {
+        self.me
+    }
+}
+
+pub trait Actor {
+    /// アプリケーションが書く step。`kept` は Outbox の容量を変えないこと、`same` は `ctx` が
+    /// 指す Outbox を差し替えないことを言う。
+    fn step(&mut self, event: u64, ctx: &mut Ctx<'_>)
+        ensures kept { ctx.new.outbox.old.1 ≡ ctx.old.outbox.old.1 }
+        ensures same { ctx.new.outbox.new ≡ ctx.old.outbox.new };
+}
+
+#[derive(Drop)]
+pub struct Kernel<A> {
+    actor: A,
+    outbox: Fifo<u64>,
+    cap: usize,
+    ghost agrees: { outbox.1 ≡ cap },
+}
+
+impl<A: Actor> Kernel<A> {
+    pub fn new(actor: A, cap: usize) -> Kernel<A> {
+        Kernel { actor, outbox: Fifo::new(cap), cap }
+    }
+
+    pub fn run(&mut self, event: u64) {
+        let mut ctx = Ctx { outbox: &mut self.outbox, me: 0 };
+        self.actor.step(event, &mut ctx);
+        let Ctx { outbox: _, me: _ } = ctx;
+    }
+
+    pub fn room(&self) -> usize {
+        self.cap - self.outbox.len()
+    }
+}
+
+#[derive(Drop)]
+pub struct Echo {
+    seen: u64,
+}
+
+impl Actor for Echo {
+    fn step(&mut self, event: u64, ctx: &mut Ctx<'_>) {
+        self.seen = event;
+        match ctx.send(event) {
+            Ok(()) => {}
+            Err(_) => {}
+        }
+    }
+}
+
+pub fn drive() -> usize {
+    let mut kernel = Kernel::new(Echo { seen: 0 }, 4);
+    kernel.run(7);
+    kernel.run(8);
+    kernel.room()
+}

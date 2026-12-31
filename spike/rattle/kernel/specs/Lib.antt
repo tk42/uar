@@ -1,0 +1,2 @@
+-- Phase 0 の項目4 の仕様。Outbox のモデル関数は項目3 のものを使う。
+pub from Rattle.uar_fifo.specs use pop, push

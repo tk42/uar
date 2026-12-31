@@ -1,0 +1,15 @@
+-- Phase 0 の項目6 の仕様。
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- 番号は 2^64 - 1 まで。その値には達するが、その値は配らない。
+abbrev pub limit : ℕ
+limit = 2 ^ 64
+
+-- `take` の前後のカウンタと結果の関係。
+abbrev pub Taken : ℕ → ℕ → Option ℕ → Type 0
+Taken old new result = elim result [
+  | some it ↦ (it ≡ old) × (new ≡ old + 1) × (old + 1 < limit)
+  | none ↦ (new ≡ old) × (old + 1 ≡ limit)
+]

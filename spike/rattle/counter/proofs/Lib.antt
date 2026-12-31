@@ -1,0 +1,2 @@
+-- Phase 0 の項目6 の証明。どのゴールも既定のタクティクが解く。
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

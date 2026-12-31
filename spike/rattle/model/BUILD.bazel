@@ -1,0 +1,15 @@
+load("//bazel:proofs.bzl", "rattle_logic")
+load("//bazel:rules.bzl", "rattle_library")
+
+# Phase 0 の項目8。Rattle の契約から、Phase 1 の AnTT モデルの関数を参照する。
+
+# Rattle の論理に、モデルのライブラリを `uar` という名前で加える。
+rattle_logic(
+    name = "logic",
+    libraries = {"//uar/model_lib": "uar"},
+)
+
+rattle_library(
+    name = "uar_model",
+    logic = ":logic",
+)

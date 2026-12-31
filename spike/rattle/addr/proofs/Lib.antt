@@ -1,0 +1,55 @@
+-- Phase 0 の項目5 の証明。
+--
+-- `Router` の不変条件 `fits` (I-4) が `send_raw` で保たれることだけ、手で証明する。
+-- 残りのゴールは既定のタクティクが解く。型付きの `send` が `send_raw` の事前条件を
+-- 満たすこともその1つで、`Addr<M>` の不変条件と法則 `accepted` から出る。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.uar_addr.crate.needs use impl-Router-send_raw-invariant_of-self-goal
+from Rattle.uar_addr.specs use AllAccepted, accepts
+from Rattle.uar_addr.types use Wire
+from Rattle.uar_fifo.specs use push
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- `push` の結果の型: 送信の結果と、新しい列と容量。
+abbrev Outcome : Type 0
+Outcome = Result Unit (ℕ × Wire) × (List (ℕ × Wire) × ℕ)
+
+-- 受け付けられるメッセージを末尾に加えても、I-4 は保たれる。
+all-snoc : (items : List (ℕ × Wire)) (entry : ℕ × Wire)
+    → AllAccepted items
+    → accepts entry.0 entry.1 ≡ true
+    → AllAccepted (items ++ [ entry ])
+all-snoc [] entry all ok = (ok, tt)
+all-snoc (first ∷ rest) entry all ok = (all.0, all-snoc rest entry all.1 ok)
+
+-- 満杯かどうかの場合分け。満杯なら列は変わらない。
+all-cond : (room : Bool) (items : List (ℕ × Wire)) (cap : ℕ) (entry : ℕ × Wire)
+    → AllAccepted items
+    → accepts entry.0 entry.1 ≡ true
+    → AllAccepted (cond {A = Outcome} room (Ok tt, (items ++ [ entry ], cap)) (Err entry, (items, cap))).1.0
+all-cond true items cap entry all ok = all-snoc items entry all ok
+all-cond false items cap entry all ok = all
+
+-- モデル関数 `push` は I-4 を保つ。
+all-push : (queue : List (ℕ × Wire) × ℕ) (entry : ℕ × Wire)
+    → AllAccepted queue.0
+    → accepts entry.0 entry.1 ≡ true
+    → AllAccepted (push queue entry).1.0
+all-push queue entry all ok = all-cond (ltb (length queue.0) queue.1) queue.0 queue.1 entry all ok
+
+pub impl-Router-send_raw-invariant_of-self {𝓁} : impl-Router-send_raw-invariant_of-self-goal {𝓁}
+impl-Router-send_raw-invariant_of-self known =
+    record {
+      fits = subst (λ (pair : Outcome). AllAccepted pair.1.0) (sym known.push.ensures.value)
+          (all-push known.args.self.old.queue (known.args.child, known.args.wire)
+            known.ranges.self-invariant.fits known.requires);
+    }
