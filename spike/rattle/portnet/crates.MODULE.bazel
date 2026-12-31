@@ -1,0 +1,16 @@
+# Phase 0 の項目10 の追試: 依存を持つ Rust のクレートを、上流のワークスペースに取り込む。
+#
+# `vm.sh sync` が、上流の MODULE.bazel の末尾に
+#   include("//uar/portnet:crates.MODULE.bazel")
+# の行を足す。rules_rust の crate_universe が `Cargo.toml` と `Cargo.lock` を読み、依存の
+# 閉包を crates.io から取得して、クレートごとのビルドの規則を生成する。版は `Cargo.lock` が
+# 固定する。
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "uar_crates",
+    cargo_lockfile = "//uar/portnet:Cargo.lock",
+    manifests = ["//uar/portnet:Cargo.toml"],
+    supported_platform_triples = ["x86_64-unknown-linux-gnu"],
+)
+use_repo(crate, "uar_crates")

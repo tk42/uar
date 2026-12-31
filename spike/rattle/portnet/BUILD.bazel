@@ -1,0 +1,43 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("//bazel:rules.bzl", "rattle_binary")
+
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+])
+
+# 外部の Rust。TLS の上の WebSocket のクライアントで、自分のスレッドを持つ。`@uar_crates` は
+# crate_universe が `Cargo.toml` と `Cargo.lock` から作るリポジトリである(`crates.MODULE.bazel`)。
+rust_library(
+    name = "net",
+    srcs = ["net.rs"],
+    edition = "2024",
+    deps = [
+        "@uar_crates//:futures-util",
+        "@uar_crates//:rustls",
+        "@uar_crates//:tokio",
+        "@uar_crates//:tokio-tungstenite",
+    ],
+)
+
+# 形(b)。`main` と核は Rattle、ネットワークは外部の Rust。
+rattle_binary(
+    name = "uar_portnet",
+    axioms = ["uar_portnet"],
+    rust_deps = [":net"],
+    deps = [
+        "//library/std",
+        "//uar/port:uar_port",
+    ],
+)
+
+# 相手になるサーバ。`uar_portnet` を子プロセスとして起動し、確認と測定をする。
+rust_binary(
+    name = "drive",
+    srcs = ["drive.rs"],
+    edition = "2024",
+    deps = [
+        "@uar_crates//:rustls",
+        "@uar_crates//:tungstenite",
+    ],
+)

@@ -360,7 +360,7 @@ Phase 1 での扱いは、次のようにする。モデルの定義と定理の
 
 この項目は、項目1〜9 の後に足した。確かめたのは、Rattle で書いて証明した核と、証明の対象にならない入出力のコードを1つの実行ファイルにできるか、その実行ファイルを別のプロセス(例: Python)が駆動できるか、である。
 
-`spike/rattle/port`、`portd`、`porthost`、`portffi`、`portext` で確認した。VM、上流のコミット、ビルドの手順は項目3〜6、8 と同じである。
+`spike/rattle/port`、`portd`、`porthost`、`portffi`、`portext` で確認した。VM、上流のコミット、ビルドの手順は項目3〜6、8 と同じである。依存を持つクレートの取り込みは、後から `portnet` で確かめた(下記「追試」)。
 
 ### 核と枠
 
@@ -537,6 +537,113 @@ pub fn answer(core: &mut Core, request: [u8; 9]) -> [u8; 13]
 - `std::num::MaybeNan<f64>` どうしの除算と、`f64` の比較は、証明なしでビルドできた。
 - 上流の文書によれば、このゴールが付くのは演算子と `f64::sqrt` だけである。NaN でないことの証明の例は上流の `tests/programs/quadratic/roots` にある。その証明を自分で書くことは試していない。
 
+### 追試: 依存を持つクレートと、TLS の上の WebSocket
+
+上の確認で取り込んだクレートは、依存もビルドスクリプトも持たないもの1つだった。殻が実際に使うのは、依存の多いクレートである。そこで、TLS の上の WebSocket のクライアントを形(b)の実行ファイルに入れられるかを確かめた(`spike/rattle/portnet`、2026-12-31)。入れられた。
+
+**取り込みの方法。** rules_rust の crate_universe を使った。上流のワークスペースは rules_rust 0.74.0 に依存しており、crate_universe はその中にある。上流自身は crate_universe を使っていない。AnTT が使う15個のクレートの規則を、`bazel/antt_src.bzl` に手で書いている。
+
+    crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+    crate.from_cargo(
+        name = "uar_crates",
+        cargo_lockfile = "//uar/portnet:Cargo.lock",
+        manifests = ["//uar/portnet:Cargo.toml"],
+        supported_platform_triples = ["x86_64-unknown-linux-gnu"],
+    )
+    use_repo(crate, "uar_crates")
+
+- この宣言は `portnet/crates.MODULE.bazel` に置き、項目10 と同じ `include` の1行で上流の `MODULE.bazel` から読ませる。上流のファイルへの変更はこの1行である。Bazel は `MODULE.bazel.lock` も書き換えた(989行の追加)。測定の後、どちらも `git checkout` で元に戻した。
+- `portnet/Cargo.toml` に直接使うクレートを5つ書いた(`tokio`、`tokio-tungstenite`、`tungstenite`、`rustls`、`futures-util`)。`Cargo.lock` は、VM 上で Bazel のツールチェーンの cargo に `cargo generate-lockfile` を実行させて作った。72個のパッケージの版を固定している。
+- crate_universe は、このうち `x86_64-unknown-linux-gnu` で使う53個を crates.io から取得し、クレートごとのビルドの規則を生成した。規則を手で書いたものは無い。注釈や上書きも要らなかった。
+- 実行ファイルにリンクされるライブラリは44個である。ほかは、ビルドスクリプトと手続きマクロが使う。
+
+  | 種類 | クレート |
+  | --- | --- |
+  | 主なもの | `tokio` 1.55.1、`tokio-tungstenite` 0.26.2、`tungstenite` 0.26.2、`rustls` 0.23.49、`tokio-rustls` 0.26.6、`rustls-webpki` 0.103.17、`ring` 0.17.14、`futures-util` 0.3.34、`mio` 1.2.6、`socket2` 0.6.7、`libc` 0.2.192 |
+  | ビルドスクリプトを持つもの(10個) | `generic-array`、`getrandom`、`httparse`、`libc`、`proc-macro2`、`quote`、`ring`、`rustls`、`thiserror`、`zerocopy` |
+  | 手続きマクロ(1個) | `thiserror-impl` 2.0.28 |
+
+- `ring` のビルドスクリプトは C とアセンブリをコンパイルする。VM の gcc で通り、29個のオブジェクトを持つ `libring_core_0_17_14_.a` ができた。VM に cmake、nasm、clang は無い。
+- crate_universe は、クレートのほかに次のものも取得した。生成に使うビルド済みのバイナリ `cargo-bazel`(rules_rust のリリースの配布物。取得先とチェックサムは rules_rust の `crate_universe/private/urls.bzl` にある)。`Cargo.toml` を読むための安定版の Rust(cargo 1.98.0)。rules_rust 自身が使うクレート(59個のリポジトリ)。
+
+      $ bazel build @uar_crates//:rustls @uar_crates//:tokio-tungstenite @uar_crates//:tokio @uar_crates//:futures-util @uar_crates//:tungstenite
+      INFO: Elapsed time: 317.122s, Critical Path: 192.16s
+      INFO: Build completed successfully, 298 total actions
+      $ bazel build //uar/portnet:all
+      INFO: Elapsed time: 89.597s, Critical Path: 63.00s
+      INFO: Build completed successfully, 26 total actions
+
+  どちらも最初の試行で通った。rustc の警告が1つ出た。`rustls::crypto::ring::default_provider` は非推奨である、という内容である(`no support for post-quantum algorithms`)。
+
+**実行ファイル。** `main` と核は Rattle、ネットワークは外部の Rust(`portnet/net.rs`)である。核は `port/` をそのまま使う。
+
+    unsafe extern "Rust" {
+        #[rust_name = "open"]
+        safe fn open() -> bool;
+        #[rust_name = "take"]
+        safe fn take(buffer: &mut [u8]) -> u8;
+        #[rust_name = "give"]
+        safe fn give(reply: &[u8]) -> bool;
+    }
+
+- `open` は、環境変数で渡された接続先に TLS でつなぎ、WebSocket の握手をして、スレッドを1つ起こす。そのスレッドが tokio のランタイム(スレッド1つの形)を持ち、ソケットを読む。
+- `take` は主スレッドで次のメッセージを待つ。読むスレッドがチャネルに入れたものを受け取る。`main` はそれを核に渡し(`answer`。inject、tick、drain)、`give` で応答を返す。`give` は、送る側のタスクへチャネルで渡す。
+- 核と `main` は主スレッドだけで動く。Rust のスレッドは Rattle のコードを呼ばない。
+- 実行ファイルは 8,479,440 バイトで、動的リンクである(libc と libgcc_s)。
+- 公理は外部関数ごとに1つで、3つである。契約は書いていない。
+
+      note: this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+      axiom uar_portnet::open, of the symbol `rattle_shim_uar_5fportnet_3a_3aopen_4f90ca16467f44a1`
+      axiom uar_portnet::take, of the symbol `rattle_shim_uar_5fportnet_3a_3atake_e1a97ce43d0ccd36`
+      axiom uar_portnet::give, of the symbol `rattle_shim_uar_5fportnet_3a_3agive_c41cd24d50bd4f93`
+      Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+      No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.
+
+**動作の確認。** 相手のサーバ(`portnet/drive.rs`)も同じクレートで書いた。127.0.0.1 の空いているポートで待ち、実行ファイルを子プロセスとして起動する。証明書は VM 上で `portnet/certs.sh` が作る(認証局と、それが署名したサーバの証明書。有効期間は2日)。外部への接続はしていない。
+
+    $ bazel-bin/uar/portnet/drive bazel-bin/uar/portnet/uar_portnet /tmp/uar-portnet-certs 100000
+    ...
+    ok   unknown operation: (255, 0)
+    note the connection is secured with TLSv1_3 TLS13_AES_256_GCM_SHA384
+    ok   threads of the child: ["uar-portnet", "uar_portnet"]
+    ok   exit status when the connection closes: Some(0)
+    ok   exit status for a message of another length: Some(2)
+    ok   handshake under another authority fails: true
+    ok   exit status when the server is not trusted: Some(5)
+
+- 確認は20個で、すべて通った。核の応答の14個は `drive.py` と同じ内容である。
+- 子プロセスのスレッドは2つだった(`/proc` から読んだ)。主スレッドと、`open` が起こしたスレッドである。
+- サーバの証明書に署名していない認証局だけを信頼させると、TLS の握手は失敗し、実行ファイルは終了コード 5 で終わった。証明書の検証は働いている。
+
+**遅延。** 条件は項目10 と同じ VM(`e2-standard-2`、2 vCPU、カーネル `7.0.0-1022-gcp`)で、サーバと実行ファイルを同じ VM で動かした。動くスレッドは3つ(サーバ、子プロセスの主スレッド、子プロセスのネットワークのスレッド)で、vCPU は2つである。各 100,000 往復で、その前に 1,000 往復を捨てている。1往復は、サーバが9バイトの要求を WebSocket のバイナリのメッセージで送ってから、13バイトの応答を読み終えるまでである。TLS 1.3、`TCP_NODELAY` を両側に付けた。単位はマイクロ秒。3回の実行の値を並べる。
+
+| 測ったもの | 中央値 | p99 | p99.9 | 最大 |
+| --- | --- | --- | --- | --- |
+| 1つのメッセージで inject、tick、drain | 85.3 / 84.6 / 84.5 | 213.9 / 158.1 / 127.8 | 435.9 / 303.0 / 260.1 | 1681.0 / 1466.9 / 693.0 |
+| 3つのメッセージで inject、tick、drain の順 | 257.4 / 255.4 / 257.2 | 463.6 / 394.2 / 415.8 | 849.2 / 570.5 / 647.2 | 3168.0 / 2760.8 / 4174.0 |
+
+- これは境界だけの測定である。核は FIFO 2つで、相手は同じ VM の上にある。ネットワークの遅延も、アプリケーションの処理も入っていない。
+- 1往復は、子プロセスの中のスレッドの受け渡しを2回含む(読むスレッドから `main`、`main` から送るタスク)。項目10 のソケットの往復(TLS も WebSocket も無く、中央値が約36マイクロ秒)の2倍強である。
+- 中央値は実行の間で安定していた。裾は安定していない。この3回より前の4回の実行を含めると、1つのメッセージの往復の p99 は 123〜214 マイクロ秒、最大は 0.7〜4.0 ミリ秒だった。3つのメッセージの往復では最大 12.0 ミリ秒が1回出た。1ミリ秒を保証できるとは言えない。
+
+**否定的な確認。** `mutants.sh` に2通りを足し、すべて拒否された。全体では46通りになった(`refused 46, accepted 0`、所要5分53秒)。
+
+- **核を誤らせた写しの上でのビルド。** `port/` の `tick` を誤らせた写しと、それに依存を向け直した `portnet/` の写しを作り、`portnet/` の側をビルドする。`impl-Core-tick` のゴールで拒否された。書き換えていない写しは同じ手順でビルドできた(`Build completed successfully, 34 total actions`)。依存の多い外部のクレートを足しても、核の証明はこの実行ファイルのビルドの中で検査される。
+- **信頼する宣言。** `axioms` を外すと拒否された(`uar_portnet calls foreign code, so it needs either foreign axioms or proved = False`)。
+
+**別の暗号の実装。** rustls の既定の実装は `aws-lc-rs` で、`ring` を使う関数は非推奨になっている。VM 上の使い捨ての写しで、`rustls` の機能を `aws_lc_rs` に替えて同じ実行ファイルを作った(リポジトリには入れていない)。`aws-lc-rs` 1.20.0 と `aws-lc-sys` 0.48.0 が取り込まれ、ビルドスクリプトは cmake なしで `libaws_lc_0_48_0_crypto.a`(15,206,836 バイト)を作った。実行ファイルは 12,463,888 バイトで、20個の確認をすべて通った。2回の実行で、1つのメッセージの往復は中央値 88.9 / 89.4、p99 136.5 / 131.9、最大 1548.2 / 1744.7 マイクロ秒だった。
+
+**確かめていないこと。**
+
+- 外部のサーバへの接続。接続したのは 127.0.0.1 だけである。公開の認証局の証明書を信頼の元にする形(`webpki-roots` や OS の証明書)は使っていない。
+- 再接続、ping と pong、大きなメッセージ、分割されたメッセージ、流入の制御。チャネルは上限なしで書いた。閉じる手順も簡略で、実行ファイルは閉じる側の応答を送り終える前に終わる。
+- Rust のスレッドから Rattle のコードを呼ぶ形。複数のスレッドを持つ tokio のランタイム。
+- 外部の Rust がパニックした場合の振る舞い。外部関数に契約を書いた場合の公理。
+- `tokio-tungstenite` の新しい版。0.26.2 に固定した(取り込みの時点で 0.30.0 がある)。
+- cmake、bindgen、システムのライブラリを要るクレート(例: `openssl-sys`)。
+- ネットワークなしで再現できる形(クレートをリポジトリに置く `crates_vendor`)。取得したビルド済みの `cargo-bazel` を使わず、ソースから作る形。
+- 何もキャッシュされていないマシンでのビルド時間。上の時間は、Rattle のツールチェーンがすでにビルドされている VM での値である。
+
 ### 確かめていないこと
 
 - 枠の読み書きの正しさの証明。上流の例 `tests/programs/cat` のような入出力の契約(`io` の節)は書いていない。殻の正しさは `drive.py` の18個の確認だけに拠っている。
@@ -544,9 +651,9 @@ pub fn answer(core: &mut Core, request: [u8; 9]) -> [u8; 13]
 - C で書いた殻。`extern "C"` の取り込みと `cc_deps`、C の `main` は、上流の文書と例(`tests/ffi/`)を読んだだけで、ビルドしていない。
 - 形(b)で外部関数に契約を書いた場合の公理の見え方と、形(b)での操作の上限。
 - 形(a)の `rattle_library` に付けた `cc_deps = []` が必要かどうか。上流の例に合わせただけである。
-- 依存を持つクレート、ビルドスクリプトや手続きマクロを使うクレート。`Cargo.lock` から依存をまとめて取り込む方法(rules_rust の crate_universe)は試していない。
+- 依存を持つクレートの取り込みは、追試で確かめた(上記)。そこで確かめていないことは、追試の末尾に書いた。
 - Rattle の標準ライブラリのソケット(`std::net::TcpStream`)。ソケットは形(a)の Rust の側でだけ開いた。
-- 別のプロセスや別のマシンとのソケットの往復、負荷が掛かった状態での遅延、複数のスレッドから核を呼ぶ形。
+- 別のマシンとのソケットの往復、負荷が掛かった状態での遅延、複数のスレッドから核を呼ぶ形。別のプロセスとの往復は、追試で 127.0.0.1 について測った。
 - 核は項目3 の FIFO 2つである。項目4 の Kernel を境界の内側に置くことは、まだしていない。
 
 ## 次に行う項目
@@ -559,7 +666,7 @@ Rattle を使う項目で確かめていない点は、各節の末尾に書い�
 - 複数のワーカーを持つ Kernel、init、Drop の停止性(項目4)。
 - 子ごとの宣言から作るアドレス、`Pid<M>`、`Wire` から `M` への射影(項目5)。
 - Kernel の操作を Phase 1 のモデルの遷移関数に対して述べる証明と、その前提になる数の表現の選択(項目8)。
-- 枠の読み書きの正しさの証明、C で書いた殻、依存を持つ外部のクレートの取り込み、Kernel を境界の内側に置くこと(項目10)。
+- 枠の読み書きの正しさの証明、C で書いた殻、Kernel を境界の内側に置くこと、外部のサーバへの接続と再接続、Rust のスレッドから Rattle のコードを呼ぶ形(項目10)。
 
 VM `rattle-build` は、マシンタイプ `e2-standard-2` のまま停止してある。使い方は `infra/gcp/README.md` にある。
 

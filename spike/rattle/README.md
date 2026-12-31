@@ -17,6 +17,7 @@
 | `porthost/` | 10 | 形(a)。核を C の呼出し規約で外に出すライブラリと、それを呼ぶ Rust の `main` |
 | `portffi/` | 10 | 形(b)。Rattle の `main` が、Rust で書いた枠の読み書きを呼ぶ |
 | `portext/` | 10 | 形(a)と形(b)に crates.io のクレートを1つ足したもの。形(a)は 127.0.0.1 のソケットでの測定も持つ |
+| `portnet/` | 10 | 形(b)に、依存を持つクレートを足したもの。外部の Rust が TLS の上の WebSocket のクライアントになる。相手のサーバ `drive.rs` と、試験用の証明書を作る `certs.sh` |
 | `negative/` | すべて | 誤った内容に書き換えたクレートが拒否されることの確認 |
 
 クレートの構成は上流の決まりに従う。`src/` がコードと契約、`specs/` が契約から参照する AnTT の定義、`proofs/` が AnTT の証明である。
@@ -58,6 +59,15 @@ spike/rattle/vm.sh sh 'bazel-bin/uar/portext/uar_portext_rust tcp 100000'
 
 - `drive.py` は、実行ファイルを子プロセスとして起動し、応答と終了コードを確かめてから、往復の時間を測る。ほかの形の実行ファイルにもそのまま使える。
 - `//uar/porthost:uar_porthost_rust` と `//uar/portext:uar_portext_rust` は、Rust の `main` に Rattle のライブラリを結合した実行ファイルである。これだけをビルドしても証明は検査されない。ライブラリのターゲット(`//uar/porthost:uar_porthost`)を一緒にビルドする。
-- `portext/` は上流のワークスペースに無いクレートを使う。`vm.sh sync` が、`uar/*/NAME.MODULE.bazel` を上流の `MODULE.bazel` の末尾から `include` する行を足す。そのファイルが無くなれば、次の `sync` で行を外す。
+- `portnet/` は、依存を持つクレートを rules_rust の crate_universe で取り込む。版は `portnet/Cargo.lock` が固定する。最初のビルドは、取得を含めて約7分かかる。
+
+  ```sh
+  spike/rattle/vm.sh build //uar/portnet:all
+  spike/rattle/vm.sh sh 'bash uar/portnet/certs.sh /tmp/uar-portnet-certs'
+  spike/rattle/vm.sh sh 'bazel-bin/uar/portnet/drive bazel-bin/uar/portnet/uar_portnet /tmp/uar-portnet-certs 100000'
+  ```
+
+  `drive` は 127.0.0.1 で待ち、`uar_portnet` を子プロセスとして起動して、応答、終了コード、往復の時間を確かめる。`Cargo.toml` を変えたら、VM 上で `cargo generate-lockfile` を実行して `Cargo.lock` を作り直し、リポジトリに写す。
+- `portext/` と `portnet/` は上流のワークスペースに無いクレートを使う。`vm.sh sync` が、`uar/*/NAME.MODULE.bazel` を上流の `MODULE.bazel` の末尾から `include` する行を足す。そのファイルが無くなれば、次の `sync` で行を外す。Bazel は上流の `MODULE.bazel.lock` も書き換える。上流のファイルを元に戻すには、VM で `git checkout MODULE.bazel MODULE.bazel.lock` を実行する。
 
 `vm.sh` は `gcloud compute ssh` を使い、VM の利用者 `builder` としてコマンドを実行する。
