@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)について、その層とモデルの一致を証明した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.3)。
+**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)について、その層とモデルの一致を証明した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick の入力の4つと、tick を除くホスト操作の4つを書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.4)。
 
 ## 1. 決めたこと
 
@@ -297,15 +297,63 @@ escalate の契約が `c_climb` を使うのは、`refine/` が escalate(s) を�
 
 **ビルドの時間**(2 vCPU)。クレートと `proofs/` を変えた後のビルドは 44〜50 秒だった。`refine/` は変えていない。
 
+### 2.4 Rattle の側: tick の入力
+
+`runtime/kernel/src/lib.rt` に、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。Core Semantics §5.1〜§5.3)と、それを振り分ける手続き(`refine/` の `c_step`)を足した。VM でビルドし、契約の証明まで通った。`refine/` と `proofs/` は変えていない。
+
+**型。** 事象(`Event`、`CEvent`)、CtxEmit の答え(`EmitResult`)、アクターの振る舞いの結果(`StepResult`)、入力の答え(`Internal`、`CInternal`)、入力の結果(`Step`、`CStep`。状態、答え、観測イベントの列)、入力(`Input`、`CStepInput`)、Ready のワーカーが次に取る事象(`Next`、`CNext`)を足した。`EmitResult` と `StepResult` はモデルの型(`uar.Uar.Io`)に見える。`Obs` には、ステップの始まりと終わりの2つを足し、8つになった。始めた事象の種類(`Kind`、`CKind`)と終わり方(`Ended`、モデルの `Outcome`)も足した。
+
+**契約。** どれも「Rattle の結果が `refine/` の手続きの値と等しい」という形である。入力は `Kernel` を受け取って `Step` を返す。次に動かすワーカーは実行キューの先頭で、`refine/` の `c_first` を渡す。
+
+    impl Kernel {
+        pub fn tick_begin(self, sh: &Shape) -> Step
+            ensures { result ≡ specs.c_tick_begin sh.now specs.c_first self }
+        pub fn ctx_send(self, cfg: &Config, d: Dest, m: u64) -> Step
+            requires seq { self.seq ≤ cfg.now.seq_max }
+            ensures { result ≡ specs.c_ctx_send cfg.now d m self }
+        pub fn ctx_emit(self, sh: &Shape, o: u64) -> Step
+            ensures { result ≡ specs.c_ctx_emit sh.now o self }
+        pub fn tick_end(self, cfg: &Config, sh: &Shape, r: StepResult) -> Step
+            requires seq { self.seq ≤ cfg.now.seq_max }
+            requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.workers) ≡ true }
+            ensures { result ≡ specs.c_tick_end cfg.now sh.now r self }
+        pub fn step(self, cfg: &Config, sh: &Shape, i: Input) -> Step
+            requires seq { … }  requires bounded { … }
+            ensures { result ≡ specs.c_step cfg.now sh.now specs.c_first i self }
+    }
+
+内部の関数(`sidle`、`better`、`least_from`、`least_slot`、`next_event`、`in_step`、`begin_life`、`allowed`、`outcome`、`has_pending`、`settle`、`end_active`、`end_stopping`、`end_phase` など)も、それぞれ `refine/` の対応する手続きに対する契約を持つ。
+
+**`requires`。** 新しい種類はない。CtxSend は deliver を呼ぶので、deliver と同じ通し番号の `requires` を持つ。TickEnd は、Active のときに terminate を呼ぶので、terminate と同じ2つ(通し番号と世代の上限)を持つ。振り分ける手続き(`step`)は、その両方を持つ。どれもモデルの不変条件 I-1 から出る(§2.3)。TickBegin と CtxEmit は `requires` を持たない。
+
+**証明。** 手で答えたゴールはない。§2.1〜§2.3 と同じく、`refine/` の手続きの定義の式を補題にしてタクティクの規則に加えた。補題は `runtime/kernel/proofs/Ticks.antt`(90個、約690行。注釈と空行を除くと約590行)に書いた。
+
+- 定義の式。TickBegin(`c_better`、`c_least_slot`、`c_next_event`、`c_begin_slot`、`c_begin_ready`、`c_begin_life`、`c_begin_pick`、`c_tick_begin`、`c_first`)、CtxSend と CtxEmit(`c_is_running`、`c_in_step_of`、`c_ctx_send`、`c_ctx_emit`、モデルの `is_running_stage`)、TickEnd(`c_has_pending`、`c_settle_life`、`c_settle`、`c_end_active`、`c_end_stopping`、`c_end_phase`、`c_allowed`、`c_allowed_life`、`c_tick_end_at`、`c_tick_end_of`、`c_tick_end`、モデルの `fits`、`fits_step`、`is_init_result`、`is_step_result`、`outcome`)、`c_step`。どれも場合ごとに1つで、`unfolding` と `refl` の1行か、場合を分けて `grind` で閉じる2行である。
+- **列の先頭。** Mailbox と実行キューの先頭を読む式は、Rattle の `get(0)` が述べる `get_elem?` の形にした(`first-is`、`next_event-*`、`has_pending-*`)。Mailbox の先頭を除くのには `Vec::remove(0)` を使った。その結果(`take 0 l ++ drop 1 l`)が `tail l` であることの補題と、空の列の `tail` は空であることの補題も最初は書いたが、規則から外しても受理された(否定的な確認で分かった)。既定のタクティクが上流の定義から示すので、2つとも外した。
+- **再帰の大きさ**(`proofs/Invariants.antt`、1つ)。watch する位置の列から最小の slot を探す部分(`least_from`)は、§2.3 の `drop i` の形の再帰で、大きさは残りの長さである。ループは新しく入っていない。
+- 最初のビルドで残ったゴールは1つだった。TickEnd で状態を続ける部分(`settle`)で、生存していないワーカーにも `get_mut` で書き戻していた。`refine/` の `c_settle_life` は、その場合に状態をそのまま返す。生存していないワーカーには触れずに戻るように実装を直すと、通った。
+
+`proofs/` は全体で補題が228個になった。実装(`src/lib.rt`)は約1840行になった。
+
+**否定的な確認。** tick の入力を1か所ずつ誤らせた21通りを足し、すべて拒否された。最初の実行では、`remove-head` を規則から外す1通りが受理された。その補題と `tail-empty` を外し(上の **列の先頭**)、この1通りを `first-is` を外すものに直して、拒否されることを確かめた。全体では87通りになり、すべて拒否された(`refused 87, accepted 0`。全体の実行に1時間20分38秒)。
+
+- TickBegin(6通り): 停止後も始める、実行キューの2番目を選ぶ、created のワーカーを running にする、Mailbox の先頭と slot の番号が等しいときに Mailbox を取る、取った slot を空にしない、観測イベントにメッセージを番号として書く。
+- CtxSend と CtxEmit(6通り): ステップの外の送信を受け付ける、送信の答えを `done` にする、CtxSend の `requires` を外す、ステップの外の出力を受け付ける、出力の上限を1つ多く見る、出力を Outbox に入れない。
+- TickEnd(6通り): 実行中のワーカーを消さない、initializing のワーカーにステップの結果を許す、Active で next を返したワーカーを実行キューに戻さない、stop_self を `shutdown` で終える、観測イベントで stop_self を next と書く、TickEnd の世代の上限の `requires` を外す。
+- 振り分け(1通り): TickBegin を何もしない入力にする。
+- 契約から見た値と規則(2通り): ステップの始まりの観測イベントの位置と世代を入れ替えて見る、`first-is` を規則から外す。
+
+**ビルドの時間**(2 vCPU)。クレートと `proofs/` を変えた後のビルドは 48〜59 秒だった。`refine/` は変えていない。
+
 ## 3. まだ確かめていないこと
 
-- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick を除くホスト操作である(§2.1〜§2.3)。tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd)は `refine/` にあるが、Rattle の側にはまだ無い。`Obs` は tick が出す観測イベントをまだ持たない。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
+- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick の入力の4つと、tick を除くホスト操作である(§2.1〜§2.4)。ホストから見た tick(`op_tick`)は、Rattle の側にはまだ無い。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
 - **ほかの手続き。** Core Semantics §4 の手続きと、tick の入力の4つ(§5.1〜§5.3)と、tick を除くホスト操作は証明した。ホストから見た tick(モデルの `proofs/src/Uar/Host.antt` の `op_tick`。アクターの振る舞いから入力の列を作り、TickBegin から TickEnd までを行い、`tick_progress`、`tick_idle`、`tick_stopped` を答える)は、Kernel の側の定義がまだ無い。
 - **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
 - **モデルの性質を実装へ移すこと。** Phase 1 の定理(I-1〜I-12 など)はモデルの状態について述べてある。`Sim` を通して Kernel の状態についての言明にすることは、まだしていない。
 
 ## 4. 次の作業
 
-1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick を除くホスト操作を書いた(§2.1〜§2.3)。次は tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd)と、それを振り分ける `c_step` を、同じ方法で Rattle の側に書く。
+1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick の入力の4つと、tick を除くホスト操作を書いた(§2.1〜§2.4)。次は、ホストから見た tick(`op_tick`)を、同じ方法で Rattle の側に書く。
 2. Kernel の残りの手続きを書き、それぞれの一致を証明する。Core Semantics §4 の手続き、tick の入力の4つ、tick を除くホスト操作は済んだ。次はホストから見た tick(`op_tick`)である。
 3. 設定から `Spec` と `Frame` を作る。
