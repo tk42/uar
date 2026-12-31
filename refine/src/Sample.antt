@@ -17,7 +17,7 @@ from uar_refine.Watch use
     upto
 use uar.Uar.Example as E
 from uar.Uar.Io use accepted, adv_stopped, drained_out, inject_in, injected, shut_down, to_addr
-from uar.Uar.Step use deliver, host, notify
+from uar.Uar.Step use deliver, host, notify, start_subtree
 from uar.Uar.Types use
     active, empty, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
 from uar_refine.Deliver use Agree, deliver-sim
@@ -25,8 +25,13 @@ from uar_refine.Host use RSim, inject-sim
 from uar_refine.Kernel use
     c_addr, c_dead, c_empty, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
     c_end_down, c_end_generation, c_end_if_live, c_exited, c_gen_ok, c_halt, c_is_live, c_live,
-    c_has, c_pending, c_runtime_stopped, c_sdead, c_stop, c_wake, countdown
+    c_has, c_pending, c_restarted, c_runtime_stopped, c_sdead, c_stop, c_sup_restarted, c_wake,
+    countdown
 from uar_refine.Notify use notify-sim
+from uar_refine.Restart use
+    c_empties, c_raise, c_raise_from, c_say_sup_restarted, c_start_below, c_start_subtree,
+    c_start_worker, c_unless_stopped
+from uar_refine.Started use subtree-sim
 from uar_refine.Numbers use unary
 from uar_refine.Ops use
     c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_inject, c_injected,
@@ -282,3 +287,41 @@ unfolding
     c_notify c_notify_each c_notify_one c_notify_life c_notify_slot c_put_slot c_with_slot upto
     is_stopped c_has
 sample-notify-again-seq = refl
+
+-- ── startWorker and startSubtree ────────────────────────────────────────────
+
+-- The subtree of the one supervisor is started in the first state: the
+-- kernel and the model stay together and observe the same.
+pub sample-subtree-agrees :
+    ASim E.spec frame
+      (c_start_subtree frame.shape zero (record { st = first; log = [] }))
+      (start_subtree E.spec tt (record { st = init E.spec; log = [] }))
+unfolding logs
+sample-subtree-agrees =
+    subtree-sim E.spec frame tt (record { st = first; log = [] })
+      (record { st = init E.spec; log = [] }) (first-sim, refl)
+
+-- What the kernel computes: both workers get the generation 1, the first
+-- place first, and then the supervisor says that it restarted;
+sample-subtree-log :
+    (c_start_subtree frame.shape zero (record { st = first; log = [] })).log
+    ≡ [ c_restarted zero 1, c_restarted 1 1, c_sup_restarted zero ]
+unfolding
+    c_start_subtree c_unless_stopped c_say_sup_restarted c_start_below c_start_worker c_raise
+    c_raise_from upto is_stopped c_has
+sample-subtree-log = refl
+
+-- a new generation is created, with no message and an empty slot for each
+-- worker;
+sample-start-life :
+    (get_or (c_start_worker frame.shape zero (record { st = first; log = [] })).st.workers zero c_dead)
+    ≡ record { gen = 1; life = c_live created [] [ c_empty, c_empty ] }
+unfolding c_start_worker c_empties is_stopped
+sample-start-life = refl
+
+-- at the bound of the generations, the runtime stops instead.
+sample-start-bound :
+    (c_start_worker (record frame.shape { gen_max = zero }) zero (record { st = first; log = [] })).st.phase
+    ≡ stopped counter_exhausted
+unfolding c_start_worker is_stopped c_halt c_stop
+sample-start-bound = refl

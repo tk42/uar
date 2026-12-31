@@ -51,3 +51,14 @@ notify-reads-watchers-slot|src/Watch.antt|s/c_notify_slot v x g r stg (get_or sl
 notify-writes-next-slot|src/Watch.antt|s/^  c_with_slot (c_live stg mb sl) x n = c_live stg mb (set sl x n)$/  c_with_slot (c_live stg mb sl) x n = c_live stg mb (set sl (suc x) n)/|life-set
 notify-ignores-watches|src/Watch.antt|s/(cond (c_has x (get_or sh\.watches v \[\]))/(cond (c_has x (get_or sh.watches x []))/|one-sim
 notify-last-place-first|src/Watch.antt|s/^upto (suc k) = upto k ++ \[ k \]$/upto (suc k) = k ∷ upto k/|up-down
+
+# startWorker and startSubtree
+start-keeps-generation|src/Restart.antt|s/^                gen = suc (get_or a\.st\.workers x c_dead)\.gen;$/                gen = (get_or a.st.workers x c_dead).gen;/|start-sim
+start-past-the-bound|src/Restart.antt|s/(cond (eqb (get_or a\.st\.workers x c_dead)\.gen sh\.gen_max)/(cond (eqb (get_or a.st.workers x c_dead).gen (suc sh.gen_max))/|start-sim
+start-not-queued|src/Restart.antt|s/^              queue = c_enqueue x a\.st\.queue$/              queue = a.st.queue/|start-sim
+start-says-old-generation|src/Restart.antt|s/log = a\.log ++ \[ c_restarted x (suc (get_or a\.st\.workers x c_dead)\.gen) \]/log = a.log ++ [ c_restarted x (get_or a.st.workers x c_dead).gen ]/|start-sim
+start-without-slots|src/Restart.antt|s/life = c_live created \[\] (c_empties (length a\.st\.workers))/life = c_live created [] []/|start-sim
+subtree-only-its-root|src/Restart.antt|s/^c_covers sh s t = c_has s (t ∷ get_or sh\.ancestors t \[\])$/c_covers sh s t = c_has s [ t ]/|covers-same
+subtree-raises-wrong-place|src/Restart.antt|s/ ∷ c_raise_from sh s (suc i) l$/ ∷ c_raise_from sh s i l/|raise-at
+subtree-says-nothing|src/Restart.antt|s/^  c_say_sup_restarted s a = record { st = a\.st; log = a\.log ++ \[ c_sup_restarted s \] }$/  c_say_sup_restarted s a = record { st = a.st; log = a.log }/|subtree-sim
+subtree-starts-all|src/Restart.antt|s/(cond (c_below sh s x) (c_start_worker sh x a) a)/(c_start_worker sh x a)/|below-sim
