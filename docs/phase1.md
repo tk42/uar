@@ -6,7 +6,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52873540528](https://github.com/tk42/uar/actions/runs/52873540528) で、`proofs/` の 248 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52873733940](https://github.com/tk42/uar/actions/runs/52873733940) で、`proofs/` の 248 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
