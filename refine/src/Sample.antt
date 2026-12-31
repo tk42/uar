@@ -7,7 +7,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from native.List use get_or, length
 from native.Nat use suc-ne-zero
-from std.Bool use true
+from std.Bool use Bool, true
 from std.List use List, [], reverse, ◌∷◌
 from std.Option use none
 from std.Path use refl, sym, ◌≡◌
@@ -50,6 +50,9 @@ from uar_refine.Actors use
     CActors, c_apply, c_begins, c_init_result, c_reply, c_run, c_tick, c_tick_inputs, c_tick_out
 from uar_refine.HostTick use ActSim, calls_down, tick-sim
 from uar_refine.Reached use KBounds, reached-bounds
+from uar_refine.Declared use
+    Decl, all_below, all_upto, c_copies, c_init, chain_at, d_valid, declared-bounds, frame_of, list_eqb,
+    lt-self, spec_of
 from uar_refine.Operate use c_after, c_answers, c_operate, c_perform, c_play
 from uar_refine.Play use Twin, answers-sim, host_down, kernel_op, kernel_ops, model_ops, play-sim, twin_host, twin_tick
 from uar.Uar.Host use Actors, answer, answer_next, answer_ok, answers, op_tick, perform, play
@@ -560,3 +563,38 @@ pub sample-reached : (ts : List (Twin E.spec frame))
 sample-reached ts =
     reached-bounds E.spec frame E.spec-wf c_first (first_of E.spec frame) (first-pick E.spec frame)
       first first-sim ts
+
+-- ── The sample tree, declared by numbers ────────────────────────────────────
+
+-- worker 0 accepts what `wa` accepts, worker 1 what `wb` accepts
+abbrev pub n_accepts : ℕ → E.M → Bool
+n_accepts zero m = E.accepts E.wa m
+n_accepts (suc i) m = E.accepts E.wb m
+
+abbrev pub decl : Decl E.M ℕ ℕ ℕ
+decl = record {
+  cfg = frame.cfg;
+  shape = frame.shape;
+  count = 2;
+  nsups = 1;
+  root = zero;
+  root_lt = lt-self zero;
+  accepts = n_accepts
+}
+
+-- the declaration passes the check
+pub decl-valid : d_valid decl ≡ true
+unfolding all_upto all_below list_eqb chain_at
+decl-valid = refl
+
+-- its first state is the one written by hand above
+pub decl-first : c_init decl ≡ first
+unfolding c_copies c_empties upto
+decl-first = refl
+
+-- so every state that the kernel reaches from it is within the bounds
+pub sample-declared : (ts : List (Twin (spec_of decl) (frame_of decl decl-valid)))
+    → KBounds decl.cfg decl.shape
+        (c_play decl.cfg decl.shape c_first (kernel_ops (spec_of decl) (frame_of decl decl-valid) ts)
+          (c_fresh (c_init decl))).st
+sample-declared ts = declared-bounds decl decl-valid ts

@@ -17,15 +17,15 @@ from native.List use get_or, length
 from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌
 from std.List use List, [], reverse, reverse-cons, reverse-reverse, ◌++◌, ◌∷◌
 use std.Nat as M
-from std.Option use Option, none, some
+from std.Option use Option, none
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Host use play
 from uar.Uar.Queue use bump, count
-from uar.Uar.Step use Acc, Pick, fresh
+from uar.Uar.Step use Pick, fresh
 from uar.Uar.Tree use WellFormed
-from uar.Uar.Types use Mode, Spec, State, active, created, empty, init, live, temporary
+from uar.Uar.Types use Spec, active, created, init, temporary
 from std.Logic use inl, inr, ◌⊎◌
-from uar_refine.Kernel use CSlot, CState, CSup, CWorker, Config, c_dead, c_empty, c_live, c_sdead, countdown
+from uar_refine.Kernel use CSlot, CState, CSup, CWorker, Config, c_dead, c_live, c_sdead, countdown
 from uar_refine.Notify use up-down
 from uar_refine.Numbers use unary
 from uar_refine.Operate use c_play
