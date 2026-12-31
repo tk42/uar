@@ -1,0 +1,32 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("//bazel:rules.bzl", "rattle_exports", "rattle_join", "rattle_library")
+
+rattle_library(
+    name = "uar_porthost",
+    cc_deps = [],
+    deps = [
+        "//library/std",
+        "//uar/port:uar_port",
+    ],
+)
+
+rattle_exports(
+    name = "exports",
+    crate = ":uar_porthost",
+    visibility = ["//uar:__subpackages__"],
+)
+
+rust_binary(
+    name = "image",
+    srcs = ["host.rs"],
+    edition = "2024",
+    link_deps = [":exports"],
+    tags = ["manual"],
+)
+
+# 実行するのはこれ。image そのものは動かない。
+rattle_join(
+    name = "uar_porthost_rust",
+    crate = ":uar_porthost",
+    image = ":image",
+)

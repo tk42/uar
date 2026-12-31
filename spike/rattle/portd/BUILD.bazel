@@ -1,0 +1,10 @@
+load("//bazel:rules.bzl", "rattle_binary")
+
+# Phase 0 の項目10。核を標準入出力につなぐ殻。枠は4バイトの長さ(ビッグエンディアン)と中身。
+rattle_binary(
+    name = "uar_portd",
+    deps = [
+        "//library/std",
+        "//uar/port:uar_port",
+    ],
+)

@@ -1,0 +1,16 @@
+-- 殻の関数が行ってよい操作の上限。`main` の上限は `src/main.rt` の `main` に書く。
+--
+-- `fill` のシステムコールは read だけ、`emit` は write だけである。それ以外の関数は
+-- システムコールを行わない。どれもメモリの確保はしてよい。
+mod Allows {𝓁} where
+from Prim.Native.String use String
+from RattleDescriptions.Mode {𝓁} use Allowance, allocations
+from RattleGenerated.Prelude.Allowed {𝓁} use calls_named
+from std.List use List, [], ◌∷◌
+
+abbrev pub allowances : List (String × Allowance)
+allowances = [
+  ("", allocations),
+  ("fill", calls_named [ "read" ]),
+  ("emit", calls_named [ "write" ]),
+]

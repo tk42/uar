@@ -1,0 +1,17 @@
+# Phase 0 の項目10: 上流のワークスペースに無い Rust のクレートを1つ取り込む。
+#
+# `vm.sh sync` が、上流の MODULE.bazel の末尾に
+#   include("//uar/portext:external.MODULE.bazel")
+# の行を足す。クレートは crates.io の配布物をそのまま取得し、チェックサムで固定する。ビルドの
+# 規則は `byteorder.BUILD.bazel` に手で書いてある。
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "uar_byteorder",
+    build_file = "//uar/portext:byteorder.BUILD.bazel",
+    sha256 = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b",
+    strip_prefix = "byteorder-1.5.0",
+    type = "tar.gz",
+    urls = ["https://static.crates.io/crates/byteorder/byteorder-1.5.0.crate"],
+)

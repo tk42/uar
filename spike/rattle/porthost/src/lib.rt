@@ -1,0 +1,22 @@
+//! Phase 0 の項目10 の変形(a): 核を、Rust で書いた `main` から呼ぶライブラリ。
+//!
+//! 入出力の殻は `../host.rs`(Rust)にある。このクレートは核(`../port`)を C の呼出し規約で
+//! 外に出すだけである。結合した実行ファイルに verdict は付かない。
+
+use std::alloc::Heap;
+use uar_port::Core;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// 核を1つ作る。解放はしない。
+#[unsafe(no_mangle)]
+pub extern "C" fn uar_port_open(cap: usize) -> &'static mut Core {
+    Box::leak(Box::new(Core::new(cap)))
+}
+
+/// 要求1つを核に渡し、応答の枠を書く。
+#[unsafe(no_mangle)]
+pub extern "C" fn uar_port_answer(core: &mut Core, request: &[u8; 9], reply: &mut [u8; 13]) {
+    *reply = uar_port::answer(core, *request);
+}

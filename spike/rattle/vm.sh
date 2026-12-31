@@ -29,6 +29,9 @@ case ${1:-} in
     # ルートの `mod Uar` は非公開で、ほかのライブラリから参照できない。写しの側で公開にする。
     COPYFILE_DISABLE=1 tar czf - -C "$root/proofs" src | base64 |
       remote 'base64 -d | tar xzf - -C uar/model_lib && sed -i "s/^mod Uar\$/pub mod Uar/" uar/model_lib/src/Lib.antt && grep -n "mod Uar" uar/model_lib/src/Lib.antt && find uar -type f | wc -l'
+    # uar/*/NAME.MODULE.bazel があれば、上流の MODULE.bazel の末尾から include する。無ければ
+    # その行を外す。上流のワークスペースに無い依存を足すのに使う (Phase 0 の項目10)。
+    remote 'sed -i "/^include(\"\/\/uar\//d" MODULE.bazel; for file in uar/*/*.MODULE.bazel; do [ -e "$file" ] && echo "include(\"//${file%/*}:${file##*/}\")" >> MODULE.bazel; done; grep -n "^include(\"//uar/" MODULE.bazel || true'
     ;;
   build)
     shift

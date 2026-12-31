@@ -1,0 +1,11 @@
+-- このクレートの関数が行ってよい操作の上限。キューはシステムコールを行わない。メモリの確保は
+-- してよい。この表があると、表を持つ別のクレートから呼べる(Phase 0 の項目10)。
+mod Allows {𝓁} where
+from Prim.Native.String use String
+from RattleDescriptions.Mode {𝓁} use Allowance, allocations
+from std.List use List, [], ◌∷◌
+
+abbrev pub allowances : List (String × Allowance)
+allowances = [
+  ("", allocations),
+]
