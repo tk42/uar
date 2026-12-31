@@ -2,11 +2,11 @@
 
 Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、その上で不変条件と性質を証明する段階である。本書は、何をモデルにしたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。ホスト操作(`tick` ほか)と整形式な入力列も定義した。証明したのは、実行キューの補題、不変条件 I-1〜I-12 のすべて、遷移とトレースの性質 S-1〜S-4、S-6、S-7、S-9、S-11、I-6 から出る TickBegin の性質、ホスト操作の入力が Invalid にならないこと、そして有界待ち BW-1、BW-2、BW-3 である。BW-2 と BW-3 は上界として証明した(§1.1)。S-5、S-8、S-10 は未証明である。
+**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。ホスト操作(`tick` ほか)と整形式な入力列も定義した。証明したのは、実行キューの補題、不変条件 I-1〜I-12 のすべて、遷移とトレースの性質 S-1〜S-4、S-6、S-7、S-9〜S-11、I-6 から出る TickBegin の性質、ホスト操作の入力が Invalid にならないこと、そして有界待ち BW-1、BW-2、BW-3 である。BW-2 と BW-3 は上界として証明した(§1.1)。S-5 と S-8 は未証明である。
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52911762211](https://github.com/tk42/uar/actions/runs/52911762211) で、`proofs/` の 1392 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52912858687](https://github.com/tk42/uar/actions/runs/52912858687) で、`proofs/` の 1407 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -33,6 +33,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 | `Uar/Began.antt` | S-2、S-3、S-4 の証明 | §8 |
 | `Uar/Exits.antt` | S-6 の証明 | §8 |
 | `Uar/Restarts.antt` | S-7 と S-9 の証明 | §8 |
+| `Uar/Renewed.antt` | S-10 の証明 | §8 |
 | `Uar/Waiting.antt` | BW-1 の証明 | §9 |
 | `Uar/Handing.antt` | BW-2 の証明 | §9 |
 | `Uar/Delivery.antt` | BW-3 の証明 | §9 |
@@ -195,6 +196,14 @@ Pid の runtime 識別子は Runtime の存続期間を通じて同じなので�
 
 証明のために、`Uar/Moves.antt` の `Decided` を書く変更(`judged`)に前提を足した(`Cause`)。ワーカーについて方針を問うときは、状態がそのワーカーの最後の終了理由 r を記録しており、世代は無く、r は Shutdown でない。Supervisor について問うときは、理由は RestartLimit である。モデルがワーカーについて decide を呼ぶのは terminate の中だけで、理由は Normal か Failed である。terminate は終了理由を記録してから notify を行う。notify が世代の無いワーカーの記録を変えないことは、I-9 の証明で示してあった(`Mild`)。状態の記録と観測イベントの列の対応は S-6 のもの(`Recent`)を使う。
 
+**S-10(`Uar/Renewed.antt` の `exited-renewed`)。** 任意の状態 σ、任意のスケジューラ、任意の入力1つについて、その遷移の観測イベントに `SupExited(s)` があり(`Fell`)、subtree(s) のワーカー x が遷移の後で Live なら、x の世代番号は σ でのものより真に大きい。σ が初期状態から到達できることは仮定していない。前提は `WellFormed` だけである。
+
+根拠は次のとおりである。escalate は、部分木の Supervisor を落とす前に、部分木の Live なワーカーをすべて終了させる(I-9 の証明で示したもの。`Uar/Subtree.antt` の `told-dead`)。したがって、同じ遷移の中でその後に Live である部分木のワーカーは、その間に startWorker で始まったものであり、startWorker は世代番号を1つ進める。世代番号を減らす変更は無い。
+
+証明は、1つの遷移の観測イベントだけを相手にして、20種類の変更を追う(`rose-moves`)。追う性質は、各ワーカー x について「世代番号は遷移の前のもの以上である。この遷移で x を部分木に含む Supervisor の SupExited が出ていて、x が Live なら、真に大きい」である。遷移の前の観測列を空として `Uar/Moves.antt` の定理を使うので、「この遷移の中で」は観測列の言葉でそのまま述べられる。
+
+このために、`Uar/Moves.antt` の `SupExited` を書く変更(`lowered`)に前提を足した。その時点で、部分木のワーカーはどれも Live でない。既存の性質の証明は、この前提を使わないので、引数が1つ増えただけである。
+
 **ホスト操作と整形式な入力列(`Uar/Host.antt` の `reachable-taken` と `reachable-rest`)。** ホスト操作は、`tick` と、ホスト入力1つ(advance、inject、drain、shutdown)である。`tick` は、その tick でアクターが何をするかを引数に持つ(`Actors`)。init に対しては結果(InitOk か InitErr)を、step に対しては、渡されたワーカー、状態、イベントに応じた ctx 呼出しの列と結果(Next、Stop、Fail)を返す関数である。tick ごとに別の `Actors` を与えられるので、アクターの振る舞いについては何も仮定していない。
 
 操作が表す入力の列は、状態に依存する(`inputs`)。TickBegin の内部出力が StartInit なら TickEnd が1つ続き、StartStep なら ctx 呼出しと TickEnd が続き、NoStep なら何も続かない。整形式な入力列は、操作の列をこうして展開したもの(`flatten`)として定義した。操作の列の実行(`play`)は、展開した入力列の実行(`run`)に等しい(`play-run`)。したがって、任意の入力列について証明した不変条件は、任意の操作の列の後でも成り立つ(`played`)。
@@ -329,8 +338,8 @@ BW-1 と違い、I-6 は使わない。数えるのは実際に始まった step
 
 ### 1.3 成功が空虚でないことの確認
 
-- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`reachable-taken`(ホスト操作)、`reachable-moves`、`reachable-bounds`(I-1 と I-11)、`reachable-budget`(I-10)、`pid-never-again`(S-1)、`reachable-numbered`(I-2 と I-3 の順序)、`reachable-link`(S-2 と S-3)、`none-after-exit`(S-4)、`down-names-last`(S-6)、`start_worker-fresh`(S-7)、`decided-not-shutdown`(S-9)、`bw1`(BW-1)、`bw2`(BW-2)、`bw3`(BW-3)、`reachable-returned` と `drained-is-collected`(S-11)、`Queue` の補題2つ、`scenario-log-is`、`scenario-answers-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
-- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は65通り、定理を述べる定義と仮定、および証明の中の定義に対する変異は10通りで、すべて拒否された。
+- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`reachable-taken`(ホスト操作)、`reachable-moves`、`reachable-bounds`(I-1 と I-11)、`reachable-budget`(I-10)、`pid-never-again`(S-1)、`reachable-numbered`(I-2 と I-3 の順序)、`reachable-link`(S-2 と S-3)、`none-after-exit`(S-4)、`down-names-last`(S-6)、`start_worker-fresh`(S-7)、`decided-not-shutdown`(S-9)、`exited-renewed`(S-10)、`bw1`(BW-1)、`bw2`(BW-2)、`bw3`(BW-3)、`reachable-returned` と `drained-is-collected`(S-11)、`Queue` の補題2つ、`scenario-log-is`、`scenario-answers-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
+- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は66通り、定理を述べる定義と仮定、および証明の中の定義に対する変異は11通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
   - 2段のツリーでの評価が見つけるもの: 部分木の再起動で、部分木の外のワーカーも始める(`opening-log-is`)、エスカレーションで、部分木の外のワーカーも終了させる(`opening-log-is`)、部分木を宣言順に終了させる(`rootfail-log-is`)、部分木を落とすときに履歴を残す(`opening-mid-history`)。
   - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-outs`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
@@ -349,6 +358,7 @@ BW-1 と違い、I-6 は使わない。数えるのは実際に始まった step
   - S-2 と S-3 の証明が見つけるもの: mailbox の先頭と slot のうち通し番号の大きい方を先に取る(`msg-taken`)、slot のうち通し番号の最も大きいものを選ぶ(`better-rest`)、取り出したのとは別の通し番号を StepBegan に載せる(`link-moves`)。
   - S-4 の証明が見つけるもの: Exited に次の世代の番号を載せる(`past-ended`)。
   - S-6 の証明が見つけるもの: StepBegan の Down に次の世代の番号を載せる(`down-recent`)。
+  - S-10 の証明が見つけるもの: 再起動が世代番号を進めない(`rose-moves`)。定理を述べる定義に対するものが1つある: SupRestarted を SupExited として数える(`rose-moves`)。
   - S-11 の証明が見つけるもの: Drain が空の列を答える(`do_drain-drawn`)、Drain がそれまでの `drained` を捨てる(`do_drain-drawn`)。定理を述べる定義に対するものが1つある: 答えの列を逆順に連結する(`play-drawn`)。
   - S-7 の証明が見つけるもの: 再起動したワーカーを Created 以外の stage にする(`start_worker-fresh`)。
   - S-9 の証明が見つけるもの: StopSelf の世代を Shutdown として terminate に渡す(`end_active-at`)。
@@ -382,7 +392,7 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 ## 3. まだ無いもの
 
-- **証明。** S-5、S-8、S-10。BW-2 の下界(ちょうど j 個のときに j+1 回目より前には渡されないこと)。BW-3 の N は上界であり、これより小さい数では足りない例があることは示していない。不変条件(I-1〜I-12)はすべて済んだ。
+- **証明。** S-5、S-8。BW-2 の下界(ちょうど j 個のときに j+1 回目より前には渡されないこと)。BW-3 の N は上界であり、これより小さい数では足りない例があることは示していない。不変条件(I-1〜I-12)はすべて済んだ。
 - **ツリーの整形式性の残り。** いまあるのは「どのワーカーも `workers` にちょうど1回現れる」と「祖先の列は、空であるか、親と親の祖先の列をつないだものである」の2つである。根が1つである、watches が自分自身を含まず重複しない、`cap ≥ 1`、`W ≥ 1` は、それを使う証明を書くときに `WellFormed` に加える。`Runtime::new` の検査(§2.2)に対応する。
 - **整形式性の逆向き。** Invalid と答えられない入力列が、必ず操作の列の展開であること(§1.1)。
 
@@ -392,8 +402,8 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 Rattle の契約からモデルを参照する(設計書 §14.1 の項目8)ときに、Rattle の整数がどちらの自然数に対応するかで、この選択は決まる可能性が高い。項目8の結果を見てから決める。算術を含まない不変条件(I-8、I-9)は済んだ。残る不変条件は、どれも数の順序か長さの比較を含む。
 
-項目8は Rattle のビルドを待つので、残りの証明をそれまで止めることはしない。順序についての事実を少数の補題(`Uar/Cases.antt`)にまとめ、不変条件の証明はその補題だけを使って書く。表現を変えることになった場合に書き直すのは、その補題である。I-1、I-2、I-3、I-10、I-11、S-1〜S-4、S-6、S-7、S-9、S-11、BW-1、BW-2、BW-3 はこの進め方で書けた。補題は13個で、どれも数行の帰納法である。BW-3 は加算の交換と結合を標準ライブラリから使った。
+項目8は Rattle のビルドを待つので、残りの証明をそれまで止めることはしない。順序についての事実を少数の補題(`Uar/Cases.antt`)にまとめ、不変条件の証明はその補題だけを使って書く。表現を変えることになった場合に書き直すのは、その補題である。I-1、I-2、I-3、I-10、I-11、S-1〜S-4、S-6、S-7、S-9〜S-11、BW-1、BW-2、BW-3 はこの進め方で書けた。補題は13個で、どれも数行の帰納法である。BW-3 は加算の交換と結合を標準ライブラリから使った。
 
 ## 5. 次の作業
 
-1. 残りの S-5、S-8、S-10 に進む。
+1. 残りの S-5、S-8 に進む。

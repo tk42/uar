@@ -36,6 +36,7 @@ on the Rattle implementation.
     src/Uar/Began.antt     proof of S-2, S-3 and S-4
     src/Uar/Exits.antt     proof of S-6
     src/Uar/Restarts.antt  proof of S-7 and S-9
+    src/Uar/Renewed.antt   proof of S-10
     src/Uar/Waiting.antt   proof of BW-1
     src/Uar/Handing.antt   proof of BW-2
     src/Uar/Delivery.antt  proof of BW-3

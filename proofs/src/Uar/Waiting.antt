@@ -333,7 +333,7 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
         σ.worker (gap hi lo σ) σ.queue refl h;
     raised = λ s σ lg h. h;
     sup_started = λ s σ lg ns h. h;
-    lowered = λ s σ lg ns h. h;
+    lowered = λ s σ lg ns dd h. h;
     judged = λ s c r σ lg cs h. h;
     noted = λ s c r σ lg e h. h;
     init_begun = λ x mb sl σ lg e ns pk pl bd h.

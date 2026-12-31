@@ -650,6 +650,12 @@ mod _ (S : Spec) (wf : WellFormed S) where
               hb hl))
         (λ hd. end_each-dead-keep S wf (doomed s a) shutdown a x hd)
 
+  -- No worker of subtree(s) is live when escalate puts the supervisors down.
+  pub told-dead : (s : S.Sup) (a : Acc S) (x : S.Worker)
+      → below S s x ≡ true
+      → is_live ((told s a).st.worker x).life ≡ false
+  told-dead s a x hb = (notify_all-mild (doomed s a) (ended s a)).still x (below-ended s a x hb)
+
   -- No worker of subtree(s) is live after the first half of escalate.
   pub kill_subtree-dead : (s : S.Sup) (a : Acc S) (x : S.Worker)
       → below S s x ≡ true

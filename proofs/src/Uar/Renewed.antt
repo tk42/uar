@@ -1,0 +1,283 @@
+-- S-10 (docs/semantics.md, section 8): after a transition that has
+-- SupExited(s), a live worker of subtree(s) has a greater generation number
+-- than before the transition.
+--
+-- escalate ends every live worker of subtree(s) before it puts the
+-- supervisors of the subtree down (Uar/Subtree.antt). So a worker of the
+-- subtree that is live later in the same transition was started in between,
+-- and startWorker gives the next number. No change makes a number less.
+--
+-- The proof follows every worker through the changes of one transition
+-- (Uar/Moves.antt), with the observations of that transition alone.
+from std.Bool use false, true
+from std.List use List, [], tail, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Nat use suc, ℕ
+from std.Option use some
+from std.Path use refl, subst, sym, ◌≡◌
+from uar.Uar.Cases use clash, ltb-self, ltb-step
+from uar.Uar.Io use
+    Input, decided, exited, of_down, of_init, of_msg, outcome, restarted, runtime_stopped,
+    step_began, step_ended, sup_exited, sup_restarted
+from uar.Uar.Moves use Moves, apply-moves
+from uar.Uar.Step use
+    LifeOf, Ob, Pick, WS, apply, below, decision, fresh, lower, put_life, put_slot, put_worker,
+    raise, with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Spec, State, created, empty, initializing, is_live, live, ltb, no_gen, pending, ready, running
+from uar.Uar.Update use upd, upd_cases
+
+mod _ (S : Spec) where
+  -- The observation is SupExited(s).
+  unfoldable pub IsFall : Ob S → S.Sup → Type 0
+  IsFall (step_began v g k) s = ⊥
+  IsFall (step_ended v g o) s = ⊥
+  IsFall (exited v g r) s = ⊥
+  IsFall (decided t c d) s = ⊥
+  IsFall (sup_exited t) s = t ≡ s
+  IsFall (restarted v g) s = ⊥
+  IsFall (sup_restarted t) s = ⊥
+  IsFall (runtime_stopped r) s = ⊥
+
+  -- Among the observations is SupExited(s).
+  unfoldable pub Fell : List (Ob S) → S.Sup → Type 0
+  Fell [] s = ⊥
+  Fell (o ∷ lg) s = IsFall o s ⊎ Fell lg s
+
+  -- With one more observation: it was among them before, or it is the new one.
+  fell-snoc : (lg : List (Ob S)) (o : Ob S) (s : S.Sup)
+      → Fell (lg ++ [ o ]) s
+      → Fell lg s ⊎ IsFall o s
+  unfolding Fell
+  fell-snoc [] o s h = ⊎_elim (λ k. inr k) (λ c. absurd c) h
+  fell-snoc (x ∷ lg) o s h =
+      ⊎_elim (λ k. inl (inl k))
+        (λ c. ⊎_elim (λ a. inl (inr a)) (λ b. inr b) (fell-snoc lg o s c))
+        h
+
+mod _ (S : Spec) (old : S.Worker → ℕ) where
+  -- ── One worker within a transition ────────────────────────────────────────
+
+  -- What is known of the worker `x`, with `old x` the number of its
+  -- generation before the transition and `lg` the observations of the
+  -- transition so far. The number is `old x` at least; and if a supervisor
+  -- with `x` in its subtree has exited and `x` is live, the number is
+  -- greater.
+  abbrev Per : WS S → S.Worker → List (Ob S) → Type 0
+  Per ws x lg =
+      (ltb (old x) (suc ws.gen) ≡ true)
+      × ((s : S.Sup)
+          → Fell S lg s
+          → below S s x ≡ true
+          → is_live ws.life ≡ true
+          → ltb (old x) ws.gen ≡ true)
+
+  abbrev Rose : State S → List (Ob S) → Type 0
+  Rose σ lg = (x : S.Worker) → Per (σ.worker x) x lg
+
+  -- The same number, live only if it was, and no supervisor more has exited.
+  same : (x : S.Worker) (ws ws' : WS S) (lg lg' : List (Ob S))
+      → ws'.gen ≡ ws.gen
+      → (is_live ws'.life ≡ true → is_live ws.life ≡ true)
+      → ((s : S.Sup) → Fell S lg' s → Fell S lg s)
+      → Per ws x lg
+      → Per ws' x lg'
+  same x ws ws' lg lg' pg lv fl h =
+      ( subst (λ (c : ℕ). ltb (old x) (suc c) ≡ true) (sym pg) h.0,
+        (λ s f hb l.
+          subst (λ (c : ℕ). ltb (old x) c ≡ true) (sym pg) (h.1 s (fl s f) hb (lv l))) )
+
+  -- Only the observations differ.
+  aside : (x : S.Worker) (ws : WS S) (lg lg' : List (Ob S))
+      → ((s : S.Sup) → Fell S lg' s → Fell S lg s)
+      → Per ws x lg
+      → Per ws x lg'
+  aside x ws lg lg' fl h = same x ws ws lg lg' refl (λ l. l) fl h
+
+  -- endGeneration: no generation.
+  over : (x : S.Worker) (ws ws' : WS S) (lg lg' : List (Ob S))
+      → ws'.gen ≡ ws.gen
+      → is_live ws'.life ≡ false
+      → Per ws x lg
+      → Per ws' x lg'
+  over x ws ws' lg lg' pg dd h =
+      (subst (λ (c : ℕ). ltb (old x) (suc c) ≡ true) (sym pg) h.0, (λ s f hb l. clash l dd))
+
+  -- startWorker: the next number.
+  newer : (x : S.Worker) (ws ws' : WS S) (lg lg' : List (Ob S))
+      → ws'.gen ≡ suc ws.gen
+      → Per ws x lg
+      → Per ws' x lg'
+  newer x ws ws' lg lg' pg h =
+      ( subst (λ (c : ℕ). ltb (old x) (suc c) ≡ true) (sym pg)
+          (ltb-step (old x) (suc ws.gen) h.0),
+        (λ s f hb l. subst (λ (c : ℕ). ltb (old x) c ≡ true) (sym pg) h.0) )
+
+  -- ── Every worker ──────────────────────────────────────────────────────────
+
+  -- One worker is written.
+  written : (k : S.Worker) (ws : WS S) (f : S.Worker → WS S) (lg lg' : List (Ob S))
+      → Per ws k lg'
+      → ((v : S.Worker) → Per (f v) v lg → Per (f v) v lg')
+      → ((v : S.Worker) → Per (f v) v lg)
+      → (v : S.Worker)
+      → Per (upd S.dec_worker f k ws v) v lg'
+  written k ws f lg lg' hk ho h v =
+      upd_cases S.dec_worker (λ (y : WS S). Per y v lg') f k ws v
+        (λ p. subst (λ (c : S.Worker). Per ws c lg') p hk)
+        (λ np. ho v (h v))
+
+  -- One worker is written, with the same number and live only if it was, and
+  -- no supervisor more has exited.
+  wrote : (k : S.Worker) (ws : WS S) (f : S.Worker → WS S) (lg lg' : List (Ob S))
+      → ws.gen ≡ (f k).gen
+      → (is_live ws.life ≡ true → is_live (f k).life ≡ true)
+      → ((s : S.Sup) → Fell S lg' s → Fell S lg s)
+      → ((v : S.Worker) → Per (f v) v lg)
+      → (v : S.Worker)
+      → Per (upd S.dec_worker f k ws v) v lg'
+  wrote k ws f lg lg' pg lv fl h =
+      written k ws f lg lg' (same k (f k) ws lg lg' pg lv fl (h k))
+        (λ v hv. aside v (f v) lg lg' fl hv)
+        h
+
+  -- An observation that is not SupExited.
+  quiet : (lg : List (Ob S)) (o : Ob S)
+      → ((s : S.Sup) → IsFall S o s → ⊥)
+      → (s : S.Sup)
+      → Fell S (lg ++ [ o ]) s
+      → Fell S lg s
+  quiet lg o ne s f = ⊎_elim (λ a. a) (λ b. absurd (ne s b)) (fell-snoc S lg o s f)
+
+  -- Every change of the model keeps what is known of every worker.
+  rose-moves : (pick : Pick S) → Moves S pick Rose
+  unfolding put_life put_worker put_slot raise lower is_live IsFall
+  rose-moves pick = record {
+    accepted = λ x m stg mb sl σ lg ha pp pl lt ne h.
+      wrote x (record (σ.worker x) { life = live stg (mb ++ [ (σ.seq, m) ]) sl }) σ.worker lg lg
+        refl
+        (λ l. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (λ z f. f)
+        h;
+    exhausted = λ σ lg pp e h. h;
+    ended = λ x r σ lg h.
+      written x (record (σ.worker x) { life = no_gen; last_reason = some r }) σ.worker lg
+        (lg ++ [ exited x (σ.worker x).gen r ])
+        (over x (σ.worker x) (record (σ.worker x) { life = no_gen; last_reason = some r }) lg
+          (lg ++ [ exited x (σ.worker x).gen r ])
+          refl refl (h x))
+        (λ v hv.
+          aside v (σ.worker v) lg (lg ++ [ exited x (σ.worker x).gen r ])
+            (quiet lg (exited x (σ.worker x).gen r) (λ z b. b))
+            hv)
+        h;
+    halted = λ r σ lg dead h v.
+      aside v (σ.worker v) lg (lg ++ [ runtime_stopped r ])
+        (quiet lg (runtime_stopped r) (λ z b. b))
+        (h v);
+    slot_set = λ v x g' r stg mb sl k σ lg ns px pl pn ne h.
+      wrote v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending σ.seq g' r) })
+        σ.worker lg lg
+        refl
+        (λ l. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (λ z f. f)
+        h;
+    slot_kept = λ v x g' r stg mb sl k t g'' r' σ lg ns px pl pn h.
+      wrote v (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending t g' r) })
+        σ.worker lg lg
+        refl
+        (λ l. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (λ z f. f)
+        h;
+    started = λ x σ lg ns ne dd h.
+      written x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ.worker lg (lg ++ [ restarted x (suc (σ.worker x).gen) ])
+        (newer x (σ.worker x)
+          (record {
+            gen = suc (σ.worker x).gen;
+            life = live created [] (λ y. empty);
+            last_reason = (σ.worker x).last_reason
+          })
+          lg (lg ++ [ restarted x (suc (σ.worker x).gen) ])
+          refl (h x))
+        (λ v hv.
+          aside v (σ.worker v) lg (lg ++ [ restarted x (suc (σ.worker x).gen) ])
+            (quiet lg (restarted x (suc (σ.worker x).gen)) (λ z b. b))
+            hv)
+        h;
+    raised = λ t σ lg h. h;
+    sup_started = λ t σ lg ns h v.
+      aside v (σ.worker v) lg (lg ++ [ sup_restarted t ])
+        (quiet lg (sup_restarted t) (λ z b. b))
+        (h v);
+    lowered = λ t σ lg ns dd h v.
+      ( (h v).0,
+        (λ z f hb l.
+          ⊎_elim (λ a. (h v).1 z a hb l)
+            (λ e. clash l (dd v (subst (λ (c : S.Sup). below S c v ≡ true) (sym e) hb)))
+            (fell-snoc S lg (sup_exited t) z f)) );
+    judged = λ t c r σ lg cs h v.
+      aside v (σ.worker v) lg (lg ++ [ decided t c (decision S t c r σ) ])
+        (quiet lg (decided t c (decision S t c r σ)) (λ z b. b))
+        (h v);
+    noted = λ t c r σ lg e h. h;
+    init_begun = λ x mb sl σ lg e ns pk pl bd h.
+      wrote x (record (σ.worker x) { life = live initializing mb sl }) σ.worker lg
+        (lg ++ [ step_began x (σ.worker x).gen of_init ])
+        refl
+        (λ l. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (quiet lg (step_began x (σ.worker x).gen of_init) (λ z b. b))
+        h;
+    msg_begun = λ x st mb sl t m σ lg e ns pk pl pe bd h.
+      wrote x (record (σ.worker x) { life = live running (tail mb) sl }) σ.worker lg
+        (lg ++ [ step_began x (σ.worker x).gen (of_msg t) ])
+        refl
+        (λ l. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (quiet lg (step_began x (σ.worker x).gen (of_msg t)) (λ z b. b))
+        h;
+    down_begun = λ x st mb sl y t g' r σ lg e ns pk pl pe pn bd h.
+      wrote x (record (σ.worker x) { life = live running mb (upd S.dec_worker sl y empty) })
+        σ.worker lg (lg ++ [ step_began x (σ.worker x).gen (of_down t y g' r) ])
+        refl
+        (λ l. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (quiet lg (step_began x (σ.worker x).gen (of_down t y g' r)) (λ z b. b))
+        h;
+    out_added = λ o σ lg ig lt h. h;
+    step_done = λ x r σ lg pr al h v.
+      aside v (σ.worker v) lg (lg ++ [ step_ended x (σ.worker x).gen (outcome r) ])
+        (quiet lg (step_ended x (σ.worker x).gen (outcome r)) (λ z b. b))
+        (h v);
+    settled = λ x st act stg mb sl σ lg pl h.
+      wrote x (record (σ.worker x) { life = live (ready st) mb sl }) σ.worker lg lg
+        refl
+        (λ l. subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)
+        (λ z f. f)
+        h;
+    advanced = λ dt σ lg e ns nlt h. h;
+    out_drained = λ σ lg e h. h
+  }
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- S-10. Take any state, any scheduler and any input. If the observations
+  -- of the transition have SupExited(s), and the worker `x` of subtree(s) is
+  -- live after the transition, the number of its generation is greater than
+  -- before the transition.
+  pub exited-renewed : (pick : Pick S) (inp : Input S) (σ : State S) (s : S.Sup) (x : S.Worker)
+      → Fell S (apply S pick inp (fresh S σ)).log s
+      → below S s x ≡ true
+      → is_live ((apply S pick inp (fresh S σ)).st.worker x).life ≡ true
+      → ltb (σ.worker x).gen ((apply S pick inp (fresh S σ)).st.worker x).gen ≡ true
+  unfolding fresh Fell
+  exited-renewed pick inp σ s x f hb l =
+      ((apply-moves S wf pick (Rose S (λ (v : S.Worker). (σ.worker v).gen))
+          (rose-moves S (λ (v : S.Worker). (σ.worker v).gen) pick)
+          inp (fresh S σ)
+          (λ v. (ltb-self (σ.worker v).gen, (λ z k hb' l'. absurd k)))) x).1
+        s f hb l

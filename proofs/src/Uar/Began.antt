@@ -884,9 +884,9 @@ mod _ (S : Spec) where
     raised = λ s σ lg h.
       same σ _ lg refl refl ((numbered-moves S pick).raised s σ lg h.numbered) h;
     sup_started = λ s σ lg ns h. said σ lg (sup_restarted s) (λ u t k. k) h;
-    lowered = λ s σ lg ns h.
+    lowered = λ s σ lg ns dd h.
       same σ _ (lg ++ [ sup_exited s ]) refl refl
-        ((numbered-moves S pick).lowered s σ lg ns h.numbered)
+        ((numbered-moves S pick).lowered s σ lg ns dd h.numbered)
         (said σ lg (sup_exited s) (λ u t k. k) h);
     judged = λ s c r σ lg cs h. said σ lg (decided s c (decision S s c r σ)) (λ u t k. k) h;
     noted = λ s c r σ lg e h.
@@ -1133,7 +1133,7 @@ mod _ (S : Spec) where
     raised = λ s σ lg h. past-same σ _ lg refl h;
     sup_started = λ s σ lg ns h.
       past-said σ lg (sup_restarted s) (λ u g k. k) (λ u g k. k) h;
-    lowered = λ s σ lg ns h.
+    lowered = λ s σ lg ns dd h.
       past-same σ _ (lg ++ [ sup_exited s ]) refl
         (past-said σ lg (sup_exited s) (λ u g k. k) (λ u g k. k) h);
     judged = λ s c r σ lg cs h.

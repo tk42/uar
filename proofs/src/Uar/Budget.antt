@@ -151,7 +151,7 @@ mod _ (S : Spec) where
         cond_holds (λ (y : SState). AllLe σ.now y.history) (covers S s t) (h.past t) (h.past t)
     };
     sup_started = λ s σ lg ns h. h;
-    lowered = λ s σ lg ns h. record {
+    lowered = λ s σ lg ns dd h. record {
       count_le = λ t.
         cond_holds (λ (y : SState). ltb (length y.history) (suc (S.max_restarts t)) ≡ true)
           (covers S s t) refl (h.count_le t);

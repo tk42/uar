@@ -37,7 +37,7 @@ from uar.Uar.Step use
     nothing, on_state, put_life, put_slot, put_worker, raise, run, say, settle, settle_life,
     shut_result, start_below, start_node, start_subtree, start_worker, step, take_msg, take_slot,
     terminate, tick_begin, tick_end, tick_end_at, tick_end_of, unless_stopped, wake_stage
-from uar.Uar.Subtree use kill_subtree-dead, notify-mild
+from uar.Uar.Subtree use kill_subtree-dead, notify-mild, told, told-dead
 from uar.Uar.Tree use WellFormed, has, has-here, has-there
 from uar.Uar.Types use
     Phase, Reason, Slot, Spec, Stage, State, StopReason, active, counter_exhausted, created, empty,
@@ -153,9 +153,11 @@ pub record MovesAt (S : Spec) (pick : Pick S) (B : State S → Type 0) (P : Stat
       → is_stopped σ.phase ≡ false
       → P σ lg
       → P σ (lg ++ [ sup_restarted s ])
-  -- escalate: the supervisors of the subtree are down
+  -- escalate: the workers of the subtree have no generation, and its
+  -- supervisors are down
   pub lowered : (s : S.Sup) (σ : State S) (lg : List (Ob S))
       → is_stopped σ.phase ≡ false
+      → ((x : S.Worker) → below S s x ≡ true → is_live (σ.worker x).life ≡ false)
       → P σ lg
       → P (lower S s σ) (lg ++ [ sup_exited s ])
   -- decide: the policy is asked
@@ -519,24 +521,30 @@ mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (B : State S → Type 0) (P
 
   lowered-at : (s : S.Sup) (pre : List (Ob S)) (b : Acc S)
       → is_stopped b.st.phase ≡ false
+      → ((x : S.Worker) → below S s x ≡ true → is_live (b.st.worker x).life ≡ false)
       → At pre b
       → At pre (say S (sup_exited s) (on_state S (lower S s) b))
   unfolding say on_state
-  lowered-at s pre b ns h =
-      shift pre (lower S s b.st) b.log (sup_exited s) (mv.lowered s b.st (pre ++ b.log) ns h)
+  lowered-at s pre b ns dd h =
+      shift pre (lower S s b.st) b.log (sup_exited s) (mv.lowered s b.st (pre ++ b.log) ns dd h)
 
+  -- The supervisors are put down after every live worker of the subtree has
+  -- been ended (Uar/Subtree.antt).
   kill_subtree-at : (s : S.Sup) (pre : List (Ob S)) (a : Acc S)
       → At pre a
       → At pre (kill_subtree S s a)
-  unfolding kill_subtree
+  unfolding kill_subtree unless_stopped
   kill_subtree-at s pre a h =
-      unless_stopped-at (λ b. say S (sup_exited s) (on_state S (lower S s) b)) pre
-        (lowered-at s pre)
-        (notify_all S (live_below S s a.st (reverse S.workers))
-          (end_each S (live_below S s a.st (reverse S.workers)) shutdown a))
-        (notify_all-at (live_below S s a.st (reverse S.workers)) pre
-          (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
-          (end_each-at (live_below S s a.st (reverse S.workers)) shutdown pre a h))
+      cond_cases (λ (y : Acc S). At pre y) (is_stopped (told S wf s a).st.phase)
+        (λ e.
+          notify_all-at (live_below S s a.st (reverse S.workers)) pre
+            (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
+            (end_each-at (live_below S s a.st (reverse S.workers)) shutdown pre a h))
+        (λ ns.
+          lowered-at s pre (told S wf s a) ns (λ x hb. told-dead S wf s a x hb)
+            (notify_all-at (live_below S s a.st (reverse S.workers)) pre
+              (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
+              (end_each-at (live_below S s a.st (reverse S.workers)) shutdown pre a h)))
 
   -- the state and the observations after the policy is asked
   abbrev asked : S.Sup → NodeOf S → Reason S.Code → Acc S → Acc S
