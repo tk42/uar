@@ -1,0 +1,6 @@
+-- UAR refinement. What stands between the model of Phase 1 (`uar`, under
+-- proofs/) and the Rattle code: the same procedures over the numbers that a
+-- Rattle contract sees, and the proofs that they agree with the model.
+-- Root module: every other module must be named here.
+
+pub mod Numbers

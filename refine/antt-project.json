@@ -1,0 +1,5 @@
+{
+  "name": "uar_refine",
+  "mounts": {"std": "../../rattle/antt/lib", "native": "../../rattle/antt/lib/native", "uar": "../proofs"},
+  "native-extensions": ["nat"]
+}
