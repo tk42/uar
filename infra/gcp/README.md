@@ -44,6 +44,29 @@ gcloud compute instances get-serial-port-output rattle-build \
 
 結果は `uar: status: ok` か `uar: status: failed: <段階>` の行で、VM では `/var/lib/uar/status` に残る。
 
+VM が止まると、シリアルコンソールの出力は読めなくなる。止まった後で結果を読むには、起動スクリプトを [rattle-vm-report.sh](rattle-vm-report.sh) に替えて起動する。このスクリプトは `/var/lib/uar/status` とログの末尾をシリアルコンソールに出し、10分後に電源を切る。ディスクの内容は変えない。
+
+```sh
+gcloud compute instances add-metadata rattle-build \
+  --project rattle-uar --zone us-central1-a \
+  --metadata-from-file startup-script=infra/gcp/rattle-vm-report.sh
+gcloud compute instances start rattle-build --project rattle-uar --zone us-central1-a
+gcloud compute instances get-serial-port-output rattle-build \
+  --project rattle-uar --zone us-central1-a | grep 'uar-report:'
+gcloud compute instances stop rattle-build --project rattle-uar --zone us-central1-a
+```
+
+## ビルドの後
+
+2026-12-31 のブートストラップは成功した(`docs/phase0.md` の項目2)。その後、マシンタイプを `e2-standard-2`(2 vCPU、8 GiB)に下げた。起動スクリプトは `rattle-vm-report.sh` のままである。
+
+```sh
+gcloud compute instances set-machine-type rattle-build \
+  --project rattle-uar --zone us-central1-a --machine-type e2-standard-2
+```
+
+マシンタイプの変更は、VM が止まっている間だけできる。
+
 ## 停止と起動
 
 ```sh
