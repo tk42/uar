@@ -129,6 +129,19 @@ not-ltb m zero h = refl
 not-ltb zero (suc d) h = clash refl h
 not-ltb (suc m) (suc d) h = not-ltb m d h
 
+-- a ≤ b and b ≤ a: a = b.
+pub leb-antisym : (a b : ℕ) → ltb a (suc b) ≡ true → ltb b (suc a) ≡ true → a ≡ b
+unfolding ltb
+leb-antisym zero zero h k = refl
+leb-antisym zero (suc b) h k = clash k (ltb-zero b)
+leb-antisym (suc a) zero h k = clash h (ltb-zero a)
+leb-antisym (suc a) (suc b) h k = ap suc (leb-antisym a b h k)
+
+-- a ≤ a + d.
+pub leb-plus : (a d : ℕ) → ltb a (suc (a + d)) ≡ true
+leb-plus a zero = ltb-self a
+leb-plus a (suc d) = ltb-step a (suc (a + d)) (leb-plus a d)
+
 zero-plus : (d : ℕ) → zero + d ≡ d
 zero-plus zero = refl
 zero-plus (suc d) = ap suc (zero-plus d)

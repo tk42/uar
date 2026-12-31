@@ -1,0 +1,265 @@
+-- S-1 (docs/semantics.md, section 8): no transition lowers a generation
+-- number, and a Pid that has been valid and is valid no longer is never
+-- valid again.
+--
+-- `Later σ τ` says what holds of a state τ that comes after σ: no counter is
+-- lower, and a worker that had no live generation in σ and has one in τ has
+-- a higher generation number. Each of the changes of Uar/Moves.antt goes to
+-- a later state, and `Later` is transitive.
+from std.Bool use false, true
+from std.List use List, [], tail, ◌++◌, ◌∷◌
+from std.Nat use suc, ℕ
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use
+    clash, either, leb-antisym, leb-plus, ltb-chain, ltb-irrefl, ltb-leb, ltb-self, ltb-step,
+    never
+from uar.Uar.Io use Input
+from uar.Uar.Moves use Moves, OfState, run-moves
+from uar.Uar.Step use
+    Acc, LifeOf, Mailbox, Pick, Slots, WS, lower, put_life, put_slot, put_worker, raise, run,
+    with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Spec, Stage, State, created, empty, initializing, is_live, live, ltb, no_gen, pending, ready,
+    running
+from uar.Uar.Update use upd, upd_cases
+
+-- `at most` is said as `less than the successor`.
+pub record Later (S : Spec) (σ τ : State S) : Type 0 where
+  pub gen_up : (w : S.Worker) → ltb (σ.worker w).gen (suc (τ.worker w).gen) ≡ true
+  pub revived : (w : S.Worker)
+      → is_live (σ.worker w).life ≡ false
+      → is_live (τ.worker w).life ≡ true
+      → ltb (σ.worker w).gen (τ.worker w).gen ≡ true
+  pub seq_up : ltb σ.seq (suc τ.seq) ≡ true
+  pub now_up : ltb σ.now (suc τ.now) ≡ true
+
+mod _ (S : Spec) where
+  pub later-refl : (σ : State S) → Later S σ σ
+  later-refl σ = record {
+    gen_up = λ w. ltb-self (σ.worker w).gen;
+    revived = λ w d l. clash l d;
+    seq_up = ltb-self σ.seq;
+    now_up = ltb-self σ.now
+  }
+
+  pub later-trans : (σ τ υ : State S) → Later S σ τ → Later S τ υ → Later S σ υ
+  later-trans σ τ υ h k = record {
+    gen_up = λ w.
+      ltb-chain (σ.worker w).gen (τ.worker w).gen (suc (υ.worker w).gen) (h.gen_up w)
+        (k.gen_up w);
+    revived = λ w d l.
+      either (is_live (τ.worker w).life)
+        (λ lt.
+          ltb-leb (σ.worker w).gen (τ.worker w).gen (υ.worker w).gen (h.revived w d lt)
+            (k.gen_up w))
+        (λ dt.
+          ltb-chain (σ.worker w).gen (τ.worker w).gen (υ.worker w).gen (h.gen_up w)
+            (k.revived w dt l));
+    seq_up = ltb-chain σ.seq τ.seq (suc υ.seq) h.seq_up k.seq_up;
+    now_up = ltb-chain σ.now τ.now (suc υ.now) h.now_up k.now_up
+  }
+
+  -- The workers are the same, and the counters are not lower.
+  one-same : (σ τ : State S)
+      → τ.worker ≡ σ.worker
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → ltb σ.now (suc τ.now) ≡ true
+      → Later S σ τ
+  one-same σ τ pw ps pn = record {
+    gen_up = λ w.
+      subst (λ (f : S.Worker → WS S). ltb (σ.worker w).gen (suc (f w).gen) ≡ true) (sym pw)
+        (ltb-self (σ.worker w).gen);
+    revived = λ w d l.
+      clash (sym (ap (λ (f : S.Worker → WS S). is_live (f w).life) pw) ∙ l) d;
+    seq_up = ps;
+    now_up = pn
+  }
+
+  -- One worker is written. Its generation number is not lower; if it had no
+  -- live generation and has one now, the number is higher.
+  one-point : (w : S.Worker) (ws : WS S) (σ τ : State S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ltb (σ.worker w).gen (suc ws.gen) ≡ true
+      → (is_live (σ.worker w).life ≡ false
+          → is_live ws.life ≡ true
+          → ltb (σ.worker w).gen ws.gen ≡ true)
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → ltb σ.now (suc τ.now) ≡ true
+      → Later S σ τ
+  one-point w ws σ τ pw hg hb ps pn = record {
+    gen_up = λ v.
+      subst (λ (f : S.Worker → WS S). ltb (σ.worker v).gen (suc (f v).gen) ≡ true) (sym pw)
+        (upd_cases S.dec_worker (λ (y : WS S). ltb (σ.worker v).gen (suc y.gen) ≡ true)
+          σ.worker w ws v
+          (λ p. subst (λ (k : S.Worker). ltb (σ.worker k).gen (suc ws.gen) ≡ true) p hg)
+          (λ np. ltb-self (σ.worker v).gen));
+    revived = λ v.
+      subst
+        (λ (f : S.Worker → WS S).
+          is_live (σ.worker v).life ≡ false
+          → is_live (f v).life ≡ true
+          → ltb (σ.worker v).gen (f v).gen ≡ true)
+        (sym pw)
+        (upd_cases S.dec_worker
+          (λ (y : WS S).
+            is_live (σ.worker v).life ≡ false
+            → is_live y.life ≡ true
+            → ltb (σ.worker v).gen y.gen ≡ true)
+          σ.worker w ws v
+          (λ p.
+            subst
+              (λ (k : S.Worker).
+                is_live (σ.worker k).life ≡ false
+                → is_live ws.life ≡ true
+                → ltb (σ.worker k).gen ws.gen ≡ true)
+              p hb)
+          (λ np d l. clash l d));
+    seq_up = ps;
+    now_up = pn
+  }
+
+  after-same : (σ₀ σ τ : State S)
+      → τ.worker ≡ σ.worker
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → ltb σ.now (suc τ.now) ≡ true
+      → Later S σ₀ σ
+      → Later S σ₀ τ
+  after-same σ₀ σ τ pw ps pn h = later-trans σ₀ σ τ h (one-same σ τ pw ps pn)
+
+  after-point : (σ₀ : State S) (w : S.Worker) (ws : WS S) (σ τ : State S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → ltb (σ.worker w).gen (suc ws.gen) ≡ true
+      → (is_live (σ.worker w).life ≡ false
+          → is_live ws.life ≡ true
+          → ltb (σ.worker w).gen ws.gen ≡ true)
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → ltb σ.now (suc τ.now) ≡ true
+      → Later S σ₀ σ
+      → Later S σ₀ τ
+  after-point σ₀ w ws σ τ pw hg hb ps pn h =
+      later-trans σ₀ σ τ h (one-point w ws σ τ pw hg hb ps pn)
+
+  -- A live worker gets another life: it was live, so nothing is asked.
+  relife : (σ₀ : State S) (w : S.Worker) (l : LifeOf S) (stg : Stage S.St) (mb : Mailbox S)
+      (sl : Slots S) (σ τ : State S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w (record (σ.worker w) { life = l })
+      → (σ.worker w).life ≡ live stg mb sl
+      → ltb σ.seq (suc τ.seq) ≡ true
+      → ltb σ.now (suc τ.now) ≡ true
+      → Later S σ₀ σ
+      → Later S σ₀ τ
+  unfolding is_live
+  relife σ₀ w l stg mb sl σ τ pw pl ps pn h =
+      after-point σ₀ w (record (σ.worker w) { life = l }) σ τ pw (ltb-self (σ.worker w).gen)
+        (λ d lv. clash (ap (λ (k : LifeOf S). is_live k) pl) d)
+        ps pn h
+
+  pub later-moves : (pick : Pick S) (σ₀ : State S) → Moves S pick (OfState S (Later S σ₀))
+  unfolding put_life put_worker put_slot raise lower is_live
+  later-moves pick σ₀ = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h.
+      relife σ₀ w (live stg (mb ++ [ (σ.seq, m) ]) sl) stg mb sl σ _ refl pl
+        (ltb-step σ.seq (suc σ.seq) (ltb-self σ.seq)) (ltb-self σ.now) h;
+    exhausted = λ σ lg pp e h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
+    ended = λ w r σ lg h.
+      after-point σ₀ w (record (σ.worker w) { life = no_gen; last_reason = some r }) σ _ refl
+        (ltb-self (σ.worker w).gen) (λ d lv. never lv) (ltb-self σ.seq) (ltb-self σ.now) h;
+    halted = λ r σ lg dead h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h.
+      relife σ₀ v (with_slot S (σ.worker v).life x (pending σ.seq g r)) stg mb sl σ _ refl pl
+        (ltb-step σ.seq (suc σ.seq) (ltb-self σ.seq)) (ltb-self σ.now) h;
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h.
+      relife σ₀ v (with_slot S (σ.worker v).life x (pending s g r)) stg mb sl σ _ refl pl
+        (ltb-self σ.seq) (ltb-self σ.now) h;
+    started = λ x σ lg ns ne h.
+      after-point σ₀ x
+        (record {
+          gen = suc (σ.worker x).gen;
+          life = live created [] (λ y. empty);
+          last_reason = (σ.worker x).last_reason
+        })
+        σ _ refl
+        (ltb-step (σ.worker x).gen (suc (σ.worker x).gen) (ltb-self (σ.worker x).gen))
+        (λ d lv. ltb-self (σ.worker x).gen)
+        (ltb-self σ.seq) (ltb-self σ.now) h;
+    raised = λ s σ lg h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
+    sup_started = λ s σ lg ns h. h;
+    lowered = λ s σ lg ns h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
+    judged = λ s c r σ lg h. h;
+    noted = λ s c r σ lg e h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
+    init_begun = λ w mb sl σ lg e ns pk pl h.
+      relife σ₀ w (live initializing mb sl) created mb sl σ _ refl pl (ltb-self σ.seq)
+        (ltb-self σ.now) h;
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h.
+      relife σ₀ w (live running (tail mb) sl) (ready st) mb sl σ _ refl pl (ltb-self σ.seq)
+        (ltb-self σ.now) h;
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h.
+      relife σ₀ w (live running mb (upd S.dec_worker sl x empty)) (ready st) mb sl σ _ refl pl
+        (ltb-self σ.seq) (ltb-self σ.now) h;
+    out_added = λ o σ lg g lt h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
+    step_done = λ w r σ lg pr al h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h;
+    settled = λ w st act stg mb sl σ lg pl h.
+      relife σ₀ w (live (ready st) mb sl) stg mb sl σ _ refl pl (ltb-self σ.seq)
+        (ltb-self σ.now) h;
+    advanced = λ dt σ lg e ns nlt h.
+      after-same σ₀ σ _ refl (ltb-self σ.seq) (leb-plus σ.now dt) h;
+    out_drained = λ σ lg e h. after-same σ₀ σ _ refl (ltb-self σ.seq) (ltb-self σ.now) h
+  }
+
+  -- The state after any inputs is later than the state before them.
+  pub run-later : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+      → Later S a.st (run S pick ins a).st
+  run-later wf pick ins a =
+      run-moves S wf pick (OfState S (Later S a.st)) (later-moves pick a.st) ins a
+        (later-refl a.st)
+
+  -- ── S-1, as the document states it ────────────────────────────────────────
+
+  -- valid(Pid(rid, w, g)): the worker has a live generation, and its number
+  -- is g. The runtime identifier is the same for the whole life of a runtime.
+  abbrev pub Valid : State S → S.Worker → ℕ → Type 0
+  Valid σ w g = (is_live (σ.worker w).life ≡ true) × ((σ.worker w).gen ≡ g)
+
+  -- Valid in σ, not valid in the later τ: not valid in any υ later than τ.
+  pub later-invalid : (σ τ υ : State S)
+      → Later S σ τ
+      → Later S τ υ
+      → (w : S.Worker) (g : ℕ)
+      → Valid σ w g
+      → ¬ Valid τ w g
+      → ¬ Valid υ w g
+  later-invalid σ τ υ h k w g v1 nv v3 =
+      either (is_live (τ.worker w).life)
+        (λ lt.
+          nv
+            ( lt,
+              leb-antisym (τ.worker w).gen g
+                (subst (λ (n : ℕ). ltb (τ.worker w).gen (suc n) ≡ true) v3.1 (k.gen_up w))
+                (subst (λ (n : ℕ). ltb n (suc (τ.worker w).gen) ≡ true) v1.1 (h.gen_up w)) ))
+        (λ dt.
+          clash
+            (subst (λ (n : ℕ). ltb g n ≡ true) v3.1
+              (subst (λ (n : ℕ). ltb n (υ.worker w).gen ≡ true) v1.1
+                (ltb-chain (σ.worker w).gen (τ.worker w).gen (υ.worker w).gen (h.gen_up w)
+                  (k.revived w dt v3.0))))
+            (ltb-irrefl g))
+
+  -- S-1: no inputs lower a generation number.
+  pub gen-never-lower : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+      (w : S.Worker)
+      → ltb (a.st.worker w).gen (suc ((run S pick ins a).st.worker w).gen) ≡ true
+  gen-never-lower wf pick ins a w = (run-later wf pick ins a).gen_up w
+
+  -- S-1: a Pid that was valid, and is not valid after some inputs, is not
+  -- valid after any further inputs. From any state, under any scheduler.
+  pub pid-never-again :
+      (wf : WellFormed S) (pick : Pick S) (ins more : List (Input S)) (a : Acc S) (w : S.Worker)
+      (g : ℕ)
+      → Valid a.st w g
+      → ¬ Valid (run S pick ins a).st w g
+      → ¬ Valid (run S pick more (run S pick ins a)).st w g
+  pid-never-again wf pick ins more a w g =
+      later-invalid a.st (run S pick ins a).st (run S pick more (run S pick ins a)).st
+        (run-later wf pick ins a) (run-later wf pick more (run S pick ins a)) w g
