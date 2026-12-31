@@ -1,0 +1,10 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# 項目4 の変形。Ctx が Kernel の一部への `&mut` を持つ構造体である場合。
+rattle_library(
+    name = "uar_borrowed",
+    deps = [
+        "//library/std",
+        "//uar/fifo:uar_fifo",
+    ],
+)

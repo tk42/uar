@@ -1,0 +1,25 @@
+//! Phase 0 の項目8: Rattle の契約から AnTT のモデル関数を参照する。
+//!
+//! `specs/Lib.antt` は、Phase 1 のモデル (このリポジトリの `proofs/src/Uar/Types.antt`) の
+//! 関数 `front` と `ltb` を取り込む。モデルは標準ライブラリの単項の自然数で書かれている。
+//! Rattle の契約が見る数はネイティブの自然数なので、`ltb` には変換 `to_unary` を挟む。
+
+#![total]
+
+/// 列の先頭。モデルの `front` と一致する。
+pub fn first(items: &[u64]) -> Option<u64>
+    ensures { result ≡ specs.front items.now }
+{
+    if items.len() == 0 {
+        None
+    } else {
+        Some(items[0])
+    }
+}
+
+/// 順序の判定。モデルの `ltb` と一致する。
+pub fn below(a: u64, b: u64) -> bool
+    ensures { result ≡ specs.model_ltb a b }
+{
+    a < b
+}

@@ -1,0 +1,8 @@
+//! 項目4 の Kernel を動かす。`Echo` を2ステップ進めた後の Outbox の空きを、終了コードにする。
+
+#[total]
+fn main() -> u8
+    ensures { result ≡ 2 }
+{
+    uar_kernel::drive() as u8
+}

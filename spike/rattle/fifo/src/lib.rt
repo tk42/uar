@@ -1,0 +1,62 @@
+//! Phase 0 の項目3: 不変条件付きの有界 FIFO。
+//!
+//! 契約は `specs/Lib.antt` のモデル関数 `push` と `pop` で述べる。満杯のときは列が
+//! 変わらず値が戻り、取り出しは最古の要素を返す。
+
+#![total]
+
+use std::collections::VecDeque;
+use std::marker::Model;
+
+#[derive(Drop)]
+pub struct Fifo<T> {
+    items: VecDeque<T>,
+    cap: usize,
+    ghost bounded: { length items ≤ cap },
+}
+
+/// 契約から見た値は、古い順の要素の列と容量の組。
+impl<T> Model for Fifo<T> {
+    ghost Value = { List T × ℕ };
+    ghost Fifo = { λ items cap. (items, cap) };
+}
+
+impl<T> Fifo<T> {
+    pub fn new(cap: usize) -> Fifo<T>
+        ensures { result ≡ ([], cap) }
+    {
+        Fifo { items: VecDeque::new(), cap }
+    }
+
+    pub fn len(&self) -> usize
+        ensures value { result ≡ length self.now.0 }
+        ensures bounded { result ≤ self.now.1 }
+    {
+        self.items.len()
+    }
+
+    pub fn is_full(&self) -> bool
+        ensures { result ≡ not (ltb (length self.now.0) self.now.1) }
+    {
+        self.items.len() >= self.cap
+    }
+
+    /// 末尾に入れる。満杯なら何も変えず、値を返す。
+    pub fn push(&mut self, value: T) -> Result<(), T>
+        ensures { (result, self.new) ≡ specs.push self.old value }
+    {
+        if self.items.len() < self.cap {
+            self.items.push_back(value);
+            Ok(())
+        } else {
+            Err(value)
+        }
+    }
+
+    /// 最古の要素を取り出す。空なら `None`。
+    pub fn pop(&mut self) -> Option<T>
+        ensures { (result, self.new) ≡ specs.pop self.old }
+    {
+        self.items.pop_front()
+    }
+}

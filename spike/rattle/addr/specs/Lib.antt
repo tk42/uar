@@ -1,0 +1,18 @@
+-- Phase 0 の項目5 の仕様。列のモデル関数は項目3 のものを使う。
+pub from Rattle.uar_fifo.specs use push
+from Prim.Native.Nat use ℕ
+from Rattle.uar_addr.types use ToClock, ToGreeter, Wire
+from native.Bool use eqb
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- 子ごとの「このメッセージを受け付ける」(docs/semantics.md の accepts)。恒真ではない。
+abbrev pub accepts : ℕ → Wire → Bool
+accepts child (ToGreeter _) = eqb child 0
+accepts child (ToClock _) = eqb child 1
+
+-- I-4: 列のどのメッセージも、宛先の子が受け付ける。
+abbrev pub AllAccepted : List (ℕ × Wire) → Type 0
+AllAccepted [] = Unit
+AllAccepted (entry ∷ rest) = (accepts entry.0 entry.1 ≡ true) × AllAccepted rest

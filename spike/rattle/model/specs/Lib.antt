@@ -1,0 +1,18 @@
+-- Phase 0 の項目8 の仕様。契約が参照するモデル関数。
+from Prim.Native.Nat use suc, zero, ℕ
+from std.Bool use Bool
+use std.Nat as unary
+use uar.Uar.Types as model
+
+-- モデルの `front` (proofs/src/Uar/Types.antt)。型によらないので、そのまま使える。
+pub from uar.Uar.Types use front
+
+-- ネイティブの自然数を、モデルが使う単項の自然数へ写す。標準ライブラリの
+-- `native.Bridge.to_ℕ` と同じ関数だが、そちらは外から展開できないので、ここに書く。
+abbrev pub to_unary : ℕ → unary.ℕ
+to_unary zero = unary.zero
+to_unary (suc n) = unary.suc (to_unary n)
+
+-- モデルの `ltb` は単項の自然数を取る。ネイティブの自然数から写して渡す。
+abbrev pub model_ltb : ℕ → ℕ → Bool
+model_ltb a b = model.ltb (to_unary a) (to_unary b)

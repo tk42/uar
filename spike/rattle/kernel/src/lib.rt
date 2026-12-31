@@ -1,0 +1,122 @@
+//! Phase 0 の項目4: `#[total]` な trait メソッドを `&mut Ctx` 付きでジェネリックに呼び、
+//! Kernel が構造体不変条件を保つ。
+//!
+//! `Ctx` は Kernel が所有し、step の間だけアクターに貸す。Kernel の不変条件 `agrees` は、
+//! 貸した `ctx` と貸していない `cap` にまたがる。step の後でこれを示せるのは、trait の
+//! 契約 `kept` があるからである。契約 `model` は、step の結果を impl ごとのモデル関数
+//! `next` で述べる。`Kernel::run` の契約はそれをそのまま引き継ぐ。
+//!
+//! `Ctx<'a>` が `&mut` を持つ形は `../borrowed` にある。
+
+#![total]
+
+use std::marker::Model;
+use uar_fifo::Fifo;
+
+/// step がカーネルに対してできること。ここでは送信だけ。
+#[derive(Drop)]
+pub struct Ctx {
+    outbox: Fifo<u64>,
+}
+
+/// 契約から見た値は Outbox の値、つまり古い順の列と容量の組。
+impl Model for Ctx {
+    ghost Value = { List ℕ × ℕ };
+    ghost Ctx = { λ outbox. outbox };
+}
+
+impl Ctx {
+    fn new(cap: usize) -> Ctx
+        ensures { result ≡ ([], cap) }
+    {
+        Ctx { outbox: Fifo::new(cap) }
+    }
+
+    /// 送信はその場で適用され、満杯ならメッセージが戻る。
+    pub fn send(&mut self, message: u64) -> Result<(), u64>
+        ensures { (result, self.new) ≡ specs.push self.old message }
+    {
+        self.outbox.push(message)
+    }
+
+    pub fn len(&self) -> usize
+        ensures value { result ≡ length self.now.0 }
+        ensures bounded { result ≤ self.now.1 }
+    {
+        self.outbox.len()
+    }
+}
+
+pub trait Actor {
+    /// モデル上の step。状態、イベント、Outbox から、次の状態と Outbox を与える。
+    ghost next: { Self → ℕ → List ℕ × ℕ → Self × (List ℕ × ℕ) };
+
+    /// アプリケーションが書く step。`ctx` の容量を変えず、モデル上の step と一致する。
+    fn step(&mut self, event: u64, ctx: &mut Ctx)
+        ensures kept { ctx.new.1 ≡ ctx.old.1 }
+        ensures model { (self.new, ctx.new) ≡ next self.old event ctx.old };
+}
+
+#[derive(Drop)]
+pub struct Kernel<A> {
+    actor: A,
+    ctx: Ctx,
+    cap: usize,
+    ghost agrees: { ctx.1 ≡ cap },
+}
+
+impl<A: Actor> Kernel<A> {
+    pub fn new(actor: A, cap: usize) -> Kernel<A>
+        ensures { (result.actor ≡ actor) × (result.ctx ≡ ([], cap)) }
+    {
+        Kernel { actor, ctx: Ctx::new(cap), cap }
+    }
+
+    /// step を1回呼ぶ。`A` の step が止まるなら、これも止まる。結果は `A` のモデル上の step で決まる。
+    pub fn run(&mut self, event: u64)
+        ensures { (self.new.actor, self.new.ctx) ≡ A-Actor.next self.old.actor event self.old.ctx }
+    {
+        self.actor.step(event, &mut self.ctx);
+    }
+
+    /// Outbox の空き。引き算があふれないことは、不変条件 `agrees` から出る。
+    pub fn room(&self) -> usize
+        ensures { result ≡ self.now.ctx.1 - length self.now.ctx.0 }
+    {
+        self.cap - self.ctx.len()
+    }
+}
+
+/// 受け取ったイベントをそのまま送るアクター。
+#[derive(Drop)]
+pub struct Echo {
+    seen: u64,
+}
+
+impl Model for Echo {
+    ghost Value = { ℕ };
+    ghost Echo = { λ seen. seen };
+}
+
+impl Actor for Echo {
+    ghost next = { λ me event ctx. (event, (specs.push ctx event).1) };
+
+    fn step(&mut self, event: u64, ctx: &mut Ctx) {
+        self.seen = event;
+        match ctx.send(event) {
+            Ok(()) => {}
+            Err(_) => {}
+        }
+    }
+}
+
+/// 具体的なアクターで Kernel を動かす。`Echo` の step が `#[total]` なので、これも `#[total]` になる。
+/// 容量4の Outbox に2通入るので、空きは2。
+pub fn drive() -> usize
+    ensures { result ≡ 2 }
+{
+    let mut kernel = Kernel::new(Echo { seen: 0 }, 4);
+    kernel.run(7);
+    kernel.run(8);
+    kernel.room()
+}

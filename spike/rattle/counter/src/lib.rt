@@ -1,0 +1,54 @@
+//! Phase 0 の項目6: 折り返さないカウンタ。
+//!
+//! 世代番号、通し番号、論理時刻は checked 加算で進め、枯渇したら値を返さない
+//! (docs/design.md §5)。`take` は比較で、`take_checked` はライブラリの
+//! `checked_add` で、同じ契約 `specs.Taken` を満たす。
+
+#![total]
+
+use core::marker::Model;
+
+#[derive(Drop)]
+pub struct Counter {
+    next: u64,
+}
+
+impl Model for Counter {
+    ghost Value = { ℕ };
+    ghost Counter = { λ next. next };
+}
+
+impl Counter {
+    pub fn new() -> Counter
+        ensures { result ≡ 0 }
+    {
+        Counter { next: 0 }
+    }
+
+    /// 現在の番号を返して1つ進める。番号が尽きていれば `None` を返し、何も変えない。
+    pub fn take(&mut self) -> Option<u64>
+        ensures { specs.Taken self.old self.new result }
+    {
+        if self.next == u64::MAX {
+            None
+        } else {
+            let taken = self.next;
+            self.next = taken + 1;
+            Some(taken)
+        }
+    }
+
+    /// 同じ操作を `checked_add` で書いたもの。
+    pub fn take_checked(&mut self) -> Option<u64>
+        ensures { specs.Taken self.old self.new result }
+    {
+        let taken = self.next;
+        match taken.checked_add(1) {
+            Some(after) => {
+                self.next = after;
+                Some(taken)
+            }
+            None => None,
+        }
+    }
+}

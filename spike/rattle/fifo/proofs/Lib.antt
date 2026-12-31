@@ -1,0 +1,2 @@
+-- Phase 0 の項目3 の証明。
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

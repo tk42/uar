@@ -1,0 +1,10 @@
+load("//bazel:rules.bzl", "rattle_binary")
+
+# 項目4 の Kernel を実行ファイルにして動かす。終了コードは `drive` の結果。
+rattle_binary(
+    name = "uar_demo",
+    deps = [
+        "//library/std",
+        "//uar/kernel:uar_kernel",
+    ],
+)

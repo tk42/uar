@@ -1,0 +1,25 @@
+-- Phase 0 の項目3 の仕様。有界 FIFO のモデル関数。
+--
+-- 値は古い順の要素の列と容量の組である。
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use ltb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- 満杯でなければ末尾に加える。満杯なら列は変わらず、値が戻る。
+abbrev pub push : {A : Type 0} → List A × ℕ → A → Result Unit A × (List A × ℕ)
+push queue value =
+    cond (ltb (length queue.0) queue.1)
+      (Ok tt, (queue.0 ++ [ value ], queue.1))
+      (Err value, queue)
+
+-- 最古の要素を取り出す。
+abbrev pub pop_items : {A : Type 0} → List A → Option A × List A
+pop_items [] = (none, [])
+pop_items (first ∷ rest) = (some first, rest)
+
+abbrev pub pop : {A : Type 0} → List A × ℕ → Option A × (List A × ℕ)
+pop queue = ((pop_items queue.0).0, ((pop_items queue.0).1, queue.1))
