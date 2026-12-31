@@ -11,9 +11,13 @@ from std.Bool use true
 from std.List use [], reverse, ◌∷◌
 from std.Option use none
 from std.Path use refl, sym, ◌≡◌
+use std.Nat as M
+from uar_refine.Watch use
+    c_notify, c_notify_each, c_notify_life, c_notify_one, c_notify_slot, c_put_slot, c_with_slot,
+    upto
 use uar.Uar.Example as E
 from uar.Uar.Io use accepted, adv_stopped, drained_out, inject_in, injected, shut_down, to_addr
-from uar.Uar.Step use deliver, host
+from uar.Uar.Step use deliver, host, notify
 from uar.Uar.Types use
     active, empty, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
 from uar_refine.Deliver use Agree, deliver-sim
@@ -21,13 +25,14 @@ from uar_refine.Host use RSim, inject-sim
 from uar_refine.Kernel use
     c_addr, c_dead, c_empty, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs,
     c_end_down, c_end_generation, c_end_if_live, c_exited, c_gen_ok, c_halt, c_is_live, c_live,
-    c_runtime_stopped, c_sdead, c_stop, c_wake, countdown
+    c_has, c_pending, c_runtime_stopped, c_sdead, c_stop, c_wake, countdown
+from uar_refine.Notify use notify-sim
 from uar_refine.Numbers use unary
 from uar_refine.Ops use
     c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_inject, c_injected,
     c_shut_out, c_shut_result, c_shutdown
 from uar_refine.Sim use
-    Frame, KS, LSim, Sim, WSim, dest_down, mb_up, opt_ix, places, slot_up, times_up
+    ASim, Frame, KS, LSim, Sim, WSim, dest_down, logs, mb_up, opt_ix, places, slot_up, times_up
 
 -- `wa` is at the place 0, `wb` at the place 1.
 abbrev pub ix_w : E.W → ℕ
@@ -213,3 +218,56 @@ sample-shutdown-log = refl
 sample-shutdown-out : (c_shutdown first).out ≡ shut_down host_shutdown
 unfolding is_none is_stopped c_shutdown c_shut_result c_shut_out c_fresh c_halt c_stop c_end_down c_end_if_live c_end_generation c_is_live
 sample-shutdown-out = refl
+
+-- ── notify ──────────────────────────────────────────────────────────────────
+
+-- `wb` (the place 1) ends its generation 0 in the first state: the kernel and
+-- the model stay together and observe the same.
+pub sample-notify-agrees :
+    ASim E.spec frame
+      (c_notify frame.cfg frame.shape 1 zero shutdown (record { st = first; log = [] }))
+      (notify E.spec E.wb M.zero shutdown (record { st = init E.spec; log = [] }))
+unfolding logs
+sample-notify-agrees =
+    notify-sim E.spec frame E.wb zero shutdown (record { st = first; log = [] })
+      (record { st = init E.spec; log = [] }) (first-sim, refl)
+
+-- What the kernel computes: `wa` watches `wb`, so the slot of `wa` for the
+-- place 1 takes the number 0,
+sample-notify-slot :
+    (get_or (c_notify frame.cfg frame.shape 1 zero shutdown (record { st = first; log = [] })).st.workers
+      zero c_dead).life
+    ≡ c_live created [] [ c_empty, c_pending zero zero shutdown ]
+unfolding
+    c_notify c_notify_each c_notify_one c_notify_life c_notify_slot c_put_slot c_with_slot upto
+    is_stopped c_has
+sample-notify-slot = refl
+
+-- and the next number is 1;
+sample-notify-seq :
+    (c_notify frame.cfg frame.shape 1 zero shutdown (record { st = first; log = [] })).st.seq ≡ 1
+unfolding
+    c_notify c_notify_each c_notify_one c_notify_life c_notify_slot c_put_slot c_with_slot upto
+    is_stopped c_has
+sample-notify-seq = refl
+
+-- a second notice for the same place keeps the number of the first and takes
+-- the new generation.
+sample-notify-again :
+    (get_or
+      (c_notify frame.cfg frame.shape 1 2 shutdown
+        (c_notify frame.cfg frame.shape 1 zero shutdown (record { st = first; log = [] }))).st.workers
+      zero c_dead).life
+    ≡ c_live created [] [ c_empty, c_pending zero 2 shutdown ]
+unfolding
+    c_notify c_notify_each c_notify_one c_notify_life c_notify_slot c_put_slot c_with_slot upto
+    is_stopped c_has
+sample-notify-again = refl
+
+sample-notify-again-seq :
+    (c_notify frame.cfg frame.shape 1 2 shutdown
+      (c_notify frame.cfg frame.shape 1 zero shutdown (record { st = first; log = [] }))).st.seq ≡ 1
+unfolding
+    c_notify c_notify_each c_notify_one c_notify_life c_notify_slot c_put_slot c_with_slot upto
+    is_stopped c_has
+sample-notify-again-seq = refl
