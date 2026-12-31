@@ -67,7 +67,35 @@ mutant deliver-no-bound kernel src/lib.rt '/^        requires \{ self\.old\.seq 
 mutant model-stopped-is-full kernel src/lib.rt 's/ghost Stopped = \{ λ m\. specs\.send_stopped m \};/ghost Stopped = { λ m. specs.full m };/'
 mutant model-worker-swaps kernel src/lib.rt 's/ghost Pid = \{ λ r w g\. specs\.c_pid r w g \};/ghost Pid = { λ r w g. specs.c_pid r g w };/'
 # 定義の式の補題を規則から外す。
-mutant rules-without-membership kernel proofs/Lib.antt 's/, has-true, has-false$//'
+mutant rules-without-membership kernel proofs/Lib.antt 's/, has-true, has-false,$/,/'
+
+
+# endGeneration (Core Semantics §4.3)。契約は refine/ の c_end_generation、c_end_if_live、c_remove。
+mutant end-keeps-queue kernel src/lib.rt '/^        self\.st\.queue = kept;$/d'
+mutant end-keeps-life kernel src/lib.rt '/^            worker\.life = Life::NoGen;$/d'
+mutant end-says-generation-zero kernel src/lib.rt 's/^        self\.log\.push\(Obs::Exited\(w, g, r\)\);$/        self.log.push(Obs::Exited(w, 0, r));/'
+mutant remove-keeps-all kernel src/lib.rt 's/^        if x != w \{$/        if true {/'
+mutant remove-without-invariant kernel proofs/Invariants.antt 's/c_remove now\.w \(take now\.index now\.queue\.now\)/c_remove now.w now.queue.now/'
+mutant end-if-dead kernel src/lib.rt 's/^                Life::NoGen => false,$/                Life::NoGen => true,/'
+mutant rules-without-remove kernel proofs/Lib.antt 's/remove-nil, remove-take, /remove-nil, /'
+
+# halt (Core Semantics §4.7)。契約は refine/ の c_halt、c_end_down、c_stop。
+mutant halt-ends-first-only kernel src/lib.rt 's/^        self\.end_if_live\(k - 1, r\);$/        self.end_if_live(0, r);/'
+mutant halt-for-normal kernel src/lib.rt 's/^        self\.end_down\(n, Reason::Shutdown\);$/        self.end_down(n, Reason::Normal);/'
+mutant stop-keeps-sups kernel src/lib.rt '/^        self\.st\.sups = downs\(n\);$/d'
+mutant stop-keeps-queue kernel src/lib.rt '/^        self\.st\.queue = Vec::new\(\);$/d'
+mutant stop-says-nothing kernel src/lib.rt '/^        self\.log\.push\(Obs::RuntimeStopped\(r\)\);$/d'
+mutant downs-are-up kernel src/lib.rt 's/made\.push\(Sup \{ up: false,/made.push(Sup { up: true,/'
+
+# ホスト操作 (Core Semantics §3.3)。契約は refine/ の c_advance、c_inject、c_drain、c_shutdown。
+mutant advance-one-short kernel src/lib.rt 's/^        if room < dt \{$/        if room <= dt {/'
+mutant advance-keeps-clock kernel src/lib.rt '/^        c\.now = c\.now \+ dt;$/d'
+mutant advance-stopped-is-ok kernel src/lib.rt 's/^        Phase::Stopped\(r\) => HostOut::AdvStopped\(r\),$/        Phase::Stopped(_) => HostOut::AdvOk,/'
+mutant inject-does-not-halt kernel src/lib.rt '/^        a\.halt_if_stopping\(\);$/d'
+mutant inject-no-bound kernel src/lib.rt '/^        requires \{ self\.seq ≤ cfg\.now\.seq_max \}$/d'
+mutant drain-hands-nothing kernel src/lib.rt 's/out: HostOut::Drained\(outbox\)/out: HostOut::Drained(Vec::new())/'
+mutant shutdown-other-reason kernel src/lib.rt 's/^        a\.halt\(StopReason::HostShutdown\);$/        a.halt(StopReason::CounterExhausted);/'
+mutant shutdown-twice kernel src/lib.rt 's/^        Phase::Stopped\(r\) => HostOut::ShutDown\(r\),$/        Phase::Stopped(_) => HostOut::Invalid,/'
 
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"

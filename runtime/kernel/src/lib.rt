@@ -290,3 +290,293 @@ fn miss(d: Dest, m: u64) -> SendResult
         Dest::Pid(_, _, _) => SendResult::Gone(m),
     }
 }
+
+// ── 観測イベントと、ホスト操作の結果 ─────────────────────────────────────────
+
+/// 観測イベント。いまの手続きが出すものだけを持つ。
+#[derive(Clone, Copy)]
+pub enum Obs {
+    /// ワーカーの世代の終了: (位置, 世代, 理由)
+    Exited(usize, u64, Reason),
+    RuntimeStopped(StopReason),
+}
+
+impl Model for Obs {
+    ghost Value = { specs.CObs ℕ };
+    ghost Exited = { λ w g r. specs.c_exited w g r };
+    ghost RuntimeStopped = { λ r. specs.c_runtime_stopped r };
+}
+
+/// 状態と、ここまでの観測イベント。
+#[derive(Drop)]
+pub struct Acc {
+    st: Kernel,
+    log: Vec<Obs>,
+}
+
+impl Model for Acc {
+    ghost Value = { specs.CAcc ℕ ℕ ℕ ℕ };
+    ghost Acc = { λ st log. record { st = st; log = log } };
+}
+
+/// ホスト操作の答え。
+#[derive(Drop)]
+pub enum HostOut {
+    TickProgress,
+    TickIdle,
+    TickStopped(StopReason),
+    AdvOk,
+    AdvStopped(StopReason),
+    Injected(SendResult),
+    Drained(Vec<u64>),
+    ShutDown(StopReason),
+    Invalid,
+}
+
+impl Model for HostOut {
+    ghost Value = { specs.HostOut ℕ ℕ };
+    ghost TickProgress = { specs.tick_progress };
+    ghost TickIdle = { specs.tick_idle };
+    ghost TickStopped = { λ r. specs.tick_stopped r };
+    ghost AdvOk = { specs.adv_ok };
+    ghost AdvStopped = { λ r. specs.adv_stopped r };
+    ghost Injected = { λ s. specs.injected s };
+    ghost Drained = { λ os. specs.drained_out os };
+    ghost ShutDown = { λ r. specs.shut_down r };
+    ghost Invalid = { specs.host_invalid };
+}
+
+/// ホスト操作の結果: 操作の後の状態、答え、観測イベント。
+#[derive(Drop)]
+pub struct Outcome {
+    state: Kernel,
+    out: HostOut,
+    obs: Vec<Obs>,
+}
+
+impl Model for Outcome {
+    ghost Value = { specs.CResult ℕ ℕ ℕ ℕ };
+    ghost Outcome = { λ state out obs. record { state = state; out = out; obs = obs } };
+}
+
+// ── 4.3 endGeneration ───────────────────────────────────────────────────────
+
+/// 実行キューから `w` を取り除いた列(refine/ の c_remove)。
+fn remove(w: usize, queue: &Vec<usize>) -> Vec<usize>
+    ensures { result ≡ specs.c_remove w queue.now }
+{
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while index < queue.len() {
+        let x = queue[index];
+        if x != w {
+            kept.push(x);
+        }
+        index += 1;
+    }
+    kept
+}
+
+impl Acc {
+    /// ワーカー `w` の世代を理由 `r` で終える(Core Semantics §4.3)。
+    pub fn end_generation(&mut self, w: usize, r: Reason)
+        ensures { self.new ≡ specs.c_end_generation w r self.old }
+    {
+        let g = match self.st.workers.get(w) {
+            None => 0,
+            Some(worker) => worker.generation,
+        };
+        if let Some(worker) = self.st.workers.get_mut(w) {
+            worker.life = Life::NoGen;
+        }
+        let kept = remove(w, &self.st.queue);
+        self.st.queue = kept;
+        self.log.push(Obs::Exited(w, g, r));
+    }
+
+    /// 生存していれば、世代を終える。
+    fn end_if_live(&mut self, w: usize, r: Reason)
+        ensures { self.new ≡ specs.c_end_if_live w r self.old }
+    {
+        let live = match self.st.workers.get(w) {
+            None => false,
+            Some(worker) => match &worker.life {
+                Life::NoGen => false,
+                Life::Live(_, _, _) => true,
+            },
+        };
+        if live {
+            self.end_generation(w, r);
+        }
+    }
+
+    /// 位置が `k` より小さいワーカーを、後ろから順に終える。
+    fn end_down(&mut self, k: usize, r: Reason)
+        ensures { self.new ≡ specs.c_end_down k r self.old }
+    {
+        if k == 0 {
+            return;
+        }
+        self.end_if_live(k - 1, r);
+        self.end_down(k - 1, r);
+    }
+
+    // ── 4.7 halt ────────────────────────────────────────────────────────────
+
+    /// halt の終わり: どの Supervisor も稼働していない、実行キューは空、runtime は停止。
+    fn stop(&mut self, r: StopReason)
+        ensures { self.new ≡ specs.c_stop r self.old }
+    {
+        let n = self.st.sups.len();
+        self.st.sups = downs(n);
+        self.st.queue = Vec::new();
+        self.st.phase = Phase::Stopped(r);
+        self.log.push(Obs::RuntimeStopped(r));
+    }
+
+    /// runtime を理由 `r` で停止する(Core Semantics §4.7)。
+    pub fn halt(&mut self, r: StopReason)
+        ensures { self.new ≡ specs.c_halt r self.old }
+    {
+        let n = self.st.workers.len();
+        self.end_down(n, Reason::Shutdown);
+        self.stop(r);
+    }
+
+    /// Stopping なら halt する。
+    fn halt_if_stopping(&mut self)
+        ensures { self.new ≡ specs.c_halt_if_stopping self.old.st.phase self.old }
+    {
+        if let Phase::Stopping(sr) = self.st.phase {
+            self.halt(sr);
+        }
+    }
+}
+
+/// 稼働していない Supervisor が `n` 個。
+fn downs(n: usize) -> Vec<Sup>
+    ensures { result ≡ specs.replicate n specs.c_sdead }
+{
+    let mut made = Vec::new();
+    let mut count = 0;
+    while count < n {
+        made.push(Sup { up: false, history: Vec::new() });
+        count += 1;
+    }
+    made
+}
+
+// ── ホスト操作(Core Semantics §3.3) ──────────────────────────────────────────
+
+fn fresh(c: Kernel) -> Acc
+    ensures { result ≡ specs.c_fresh c }
+{
+    Acc { st: c, log: Vec::new() }
+}
+
+fn idle(o: HostOut, c: Kernel) -> Outcome
+    ensures { result ≡ specs.c_idle o c }
+{
+    Outcome { state: c, out: o, obs: Vec::new() }
+}
+
+fn adv_result(a: Acc) -> Outcome
+    ensures { result ≡ specs.c_adv_result a }
+{
+    let Acc { st, log } = a;
+    let out = match st.phase {
+        Phase::Active => HostOut::AdvOk,
+        Phase::Stopping(_) => HostOut::AdvOk,
+        Phase::Stopped(r) => HostOut::AdvStopped(r),
+    };
+    Outcome { state: st, out: out, obs: log }
+}
+
+fn shut_result(a: Acc) -> Outcome
+    ensures { result ≡ specs.c_shut_result a }
+{
+    let Acc { st, log } = a;
+    let out = match st.phase {
+        Phase::Active => HostOut::Invalid,
+        Phase::Stopping(_) => HostOut::Invalid,
+        Phase::Stopped(r) => HostOut::ShutDown(r),
+    };
+    Outcome { state: st, out: out, obs: log }
+}
+
+impl Kernel {
+    /// 時刻を `dt` 進める。上限を越えるなら、停止する。
+    pub fn advance(self, cfg: &Config, dt: u64) -> Outcome
+        ensures { result ≡ specs.c_advance cfg.now dt self }
+    {
+        if let Some(_) = self.running {
+            return idle(HostOut::Invalid, self);
+        }
+        if let Phase::Stopped(_) = self.phase {
+            return adv_result(fresh(self));
+        }
+        let room = if self.now < cfg.time_max { cfg.time_max - self.now } else { 0 };
+        if room < dt {
+            let mut a = fresh(self);
+            a.halt(StopReason::CounterExhausted);
+            return adv_result(a);
+        }
+        let mut c = self;
+        c.now = c.now + dt;
+        adv_result(fresh(c))
+    }
+
+    /// runtime `r` のアドレス `w` へ、メッセージ `m` を注入する。
+    ///
+    /// 通し番号が上限に達していないことを呼ぶ側が示す(deliver と同じ)。
+    pub fn inject(self, cfg: &Config, r: u64, w: usize, m: u64) -> Outcome
+        requires { self.seq ≤ cfg.now.seq_max }
+        ensures { result ≡ specs.c_inject cfg.now r w m self }
+    {
+        if let Some(_) = self.running {
+            return idle(HostOut::Invalid, self);
+        }
+        let mut c = self;
+        let sent = c.deliver(cfg, Dest::Addr(r, w), m);
+        let mut a = fresh(c);
+        a.halt_if_stopping();
+        let Acc { st, log } = a;
+        Outcome { state: st, out: HostOut::Injected(sent), obs: log }
+    }
+
+    /// Outbox を渡し、空にする。
+    pub fn drain(self) -> Outcome
+        ensures { result ≡ specs.c_drain self }
+    {
+        if let Some(_) = self.running {
+            return idle(HostOut::Invalid, self);
+        }
+        let Kernel { phase, now, seq, workers, sups, queue, running, outbox } = self;
+        let c = Kernel {
+            phase: phase,
+            now: now,
+            seq: seq,
+            workers: workers,
+            sups: sups,
+            queue: queue,
+            running: running,
+            outbox: Vec::new(),
+        };
+        Outcome { state: c, out: HostOut::Drained(outbox), obs: Vec::new() }
+    }
+
+    /// 停止する。停止済みなら、そのまま答える。
+    pub fn shutdown(self) -> Outcome
+        ensures { result ≡ specs.c_shutdown self }
+    {
+        if let Some(_) = self.running {
+            return idle(HostOut::Invalid, self);
+        }
+        if let Phase::Stopped(_) = self.phase {
+            return shut_result(fresh(self));
+        }
+        let mut a = fresh(self);
+        a.halt(StopReason::HostShutdown);
+        shut_result(a)
+    }
+}

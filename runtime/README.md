@@ -7,11 +7,14 @@ The Rattle code of UAR. Its contracts are stated against the procedures of
 ## Layout
 
     kernel/              the crate `uar_kernel`: the Actor Kernel
-      src/lib.rt         the state, its models, and deliver
+      src/lib.rt         the state, its models, deliver, endGeneration, halt,
+                         and the host operations other than tick
       specs/Lib.antt     the names that the contracts cite, from the model
                          and from refine/
       proofs/            the equations of refine's procedures, and the lemmas
-                         on lists, added to the default tactic's rules
+                         on lists, added to the default tactic's rules;
+                         Invariants.antt has the loops' invariants and the
+                         size of the one recursion
     logic/               the model and refine/ as AnTT libraries, added to
                          Rattle's logic; their src/ is copied at sync
     negative/mutants.sh  copies of the crate, each wrong in one place, that
