@@ -6,6 +6,7 @@
 pub mod Actors
 pub mod Decide
 pub mod Decision
+pub mod Declared
 pub mod Deliver
 pub mod Escalate
 pub mod Halt
