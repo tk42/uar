@@ -198,15 +198,17 @@ mod _ (S : Spec) where
       recent = (recent-moves S pick).lowered s σ lg ns dd h.recent;
       fair = said lg (sup_exited s) (λ x d. d) h.fair
     };
-    judged = λ s c r σ lg cs h. record {
-      recent = (recent-moves S pick).judged s c r σ lg cs h.recent;
+    judged = λ s c r σ lg ns cs ne h. record {
+      recent = (recent-moves S pick).judged s c r σ lg ns cs ne h.recent;
       fair =
         fair-snoc [] lg (decided s c (decision S s c r σ)) h.fair
           (λ x d. judged-fair c r σ lg cs h.recent x d)
     };
-    noted = λ s c r σ lg e h. record {
-      recent = (recent-moves S pick).noted s c r σ lg e h.recent;
-      fair = h.fair
+    noted = λ s c r σ lg ns cs e h. record {
+      recent = (recent-moves S pick).noted s c r σ lg ns cs e h.recent;
+      fair =
+        fair-snoc [] lg (decided s c (decision S s c r σ)) h.fair
+          (λ x d. judged-fair c r σ lg cs h.recent x d)
     };
     init_begun = λ w mb sl σ lg e ns pk pl bd h. record {
       recent = (recent-moves S pick).init_begun w mb sl σ lg e ns pk pl bd h.recent;

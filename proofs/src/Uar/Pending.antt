@@ -334,9 +334,10 @@ mod _ (S : Spec) (old : S.Worker → S.Worker → Slot S.Code) (was : S.Worker �
     raised = λ t σ lg h. h;
     sup_started = λ t σ lg ns h v. grown v (σ.worker v) lg (sup_restarted t) (h v);
     lowered = λ t σ lg ns dd h v. grown v (σ.worker v) lg (sup_exited t) (h v);
-    judged = λ t c r σ lg cs h v.
+    judged = λ t c r σ lg ns cs ne h v.
       grown v (σ.worker v) lg (decided t c (decision S t c r σ)) (h v);
-    noted = λ t c r σ lg e h. h;
+    noted = λ t c r σ lg ns cs e h v.
+      grown v (σ.worker v) lg (decided t c (decision S t c r σ)) (h v);
     init_begun = λ w mb sl σ lg e ns pk pl bd h.
       written w (record (σ.worker w) { life = live initializing mb sl }) σ.worker
         (lg ++ [ step_began w (σ.worker w).gen of_init ])

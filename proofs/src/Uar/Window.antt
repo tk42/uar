@@ -1,0 +1,1038 @@
+-- S-8 (docs/semantics.md, section 8): the attempts of a supervisor to
+-- restart, in one period and in any window of time, are at most R; and an
+-- attempt is cut short at most once.
+--
+-- What is counted. `timed` lists the observations of a row of inputs, each
+-- with the time of its transition (`timed-run`: they are the observations of
+-- `run`, in order). `tally s` reads such a list from its start and keeps the
+-- times of Decided(s, _, Restart); it forgets them at SupExited(t) for `t`
+-- that is `s` or above `s`, and at RuntimeStopped. These two are the
+-- observations of `lower` and of `halt`, the only changes that end a period
+-- of `s`. So after any part of the list from its start, `tally s` has every
+-- attempt of the period of `s` that is going on, and possibly more.
+--
+-- `window-budget`: for every such part and every time `t`, at most R(s)
+-- times of the tally lie in (t − W(s), t]. The part may end in the middle of
+-- a transition, so the attempt that is cut short is counted too.
+--
+-- `period-ends`: `up(s)` goes from true to false only in a transition with
+-- one of the two observations at which `tally s` forgets. `lowered-down` and
+-- `halted-down`: the changes that write these observations leave `s` down.
+--
+-- `stopped-final`: no Decided comes after a RuntimeStopped. An attempt that
+-- is cut short has RuntimeStopped after it in its transition (section 4.6),
+-- so a second one would be a Decided after a RuntimeStopped.
+--
+-- How the first is shown. The history of `s` in the state and the tally are
+-- the same within the window at the time of the state (`Paced`). Every
+-- change of Uar/Moves.antt keeps this. The change that records an attempt
+-- has asked the policy, which says restart only when fewer than R times of
+-- the history lie in the window (Uar/Budget.antt). An earlier window holds
+-- no more: the time does not go back (`within-recent`).
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, length, ◌++◌, ◌∷◌
+from std.Logic use dite, if_neg, if_pos, inl, inr, ite, ◌⊎◌
+from std.Nat use pred, suc, zero, ℕ, ◌+◌, ◌-◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Budget use policy-restart
+from uar.Uar.Cases use
+    clash, cond_holds, either, ite_holds, leb-plus, ltb-chain, ltb-irrefl, ltb-self, ltb-step,
+    ltb-zero, never
+from uar.Uar.Io use
+    Input, advance_in, decided, drain_in, exited, inject_in, of_down, of_host, of_init, of_msg,
+    of_step, outcome, restarted, runtime_stopped, shutdown_in, step_began, step_ended, sup_exited,
+    sup_restarted
+from uar.Uar.Moves use Moves, apply-moves, reachable-moves
+from uar.Uar.Outputs use apply-now, halt-now, is_advance
+from uar.Uar.Step use
+    Acc, HostOutOf, NodeOf, Ob, Pick, Result, adv_result, apply, covers, decision, do_advance,
+    fresh, halt, host, idle, lower, node_mode, on_state, put_life, put_slot, put_worker, raise,
+    run, say
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Decision, Reason, SState, Spec, State, StopReason, choose, classify, counter_exhausted,
+    escalate, init, is_none, is_stopped, ltb, recent, restart, stop
+from uar.Uar.Update use upd, upd-other, upd-same, upd_cases
+
+-- ── Times and windows ───────────────────────────────────────────────────────
+
+pred-le : (a b : ℕ) → ltb a (suc b) ≡ true → ltb (pred a) (suc (pred b)) ≡ true
+unfolding ltb
+pred-le zero b h = refl
+pred-le (suc a) zero h = clash h (ltb-zero a)
+pred-le (suc a) (suc b) h = h
+
+-- n ≤ m: n − x ≤ m − x.
+sub-le : (n m x : ℕ) → ltb n (suc m) ≡ true → ltb (n - x) (suc (m - x)) ≡ true
+sub-le n m zero h = h
+sub-le n m (suc x) h = pred-le (n - x) (m - x) (sub-le n m x h)
+
+-- n ≤ m. What is in the window at `m` is in the window at `n`.
+window-earlier : (n m x w : ℕ)
+    → ltb n (suc m) ≡ true
+    → ltb (m - x) w ≡ true
+    → ltb (n - x) w ≡ true
+window-earlier n m x w le h = ltb-chain (n - x) (m - x) w (sub-le n m x le) h
+
+-- n ≤ m. What is out of the window at `n` is out of the window at `m`.
+window-later : (n m x w : ℕ)
+    → ltb n (suc m) ≡ true
+    → ltb (n - x) w ≡ false
+    → ltb (m - x) w ≡ false
+window-later n m x w le h =
+    either (ltb (m - x) w) (λ e. clash (window-earlier n m x w le e) h) (λ e. e)
+
+append-step : (b : Bool) (x : ℕ) (p q r : List ℕ)
+    → q ≡ p ++ r
+    → cond b (x ∷ q) q ≡ cond b (x ∷ p) p ++ r
+append-step true x p q r e = ap (λ (k : List ℕ). x ∷ k) e
+append-step false x p q r e = e
+
+recent-append : (n w : ℕ) (l m : List ℕ) → recent n w (l ++ m) ≡ recent n w l ++ recent n w m
+unfolding recent
+recent-append n w [] m = refl
+recent-append n w (x ∷ l) m =
+    append-step (ltb (n - x) w) x (recent n w l) (recent n w (l ++ m)) (recent n w m)
+      (recent-append n w l m)
+
+later-step : (b : Bool) (x m w : ℕ) (p q : List ℕ)
+    → (b ≡ false → ltb (m - x) w ≡ false)
+    → recent m w p ≡ q
+    → recent m w (cond b (x ∷ p) p) ≡ cond (ltb (m - x) w) (x ∷ q) q
+unfolding recent
+later-step true x m w p q k e = ap (λ (r : List ℕ). cond (ltb (m - x) w) (x ∷ r) r) e
+later-step false x m w p q k e = e ∙ sym (ap (λ (c : Bool). cond c (x ∷ q) q) (k refl))
+
+-- n ≤ m. What the window at `n` dropped, the window at `m` drops.
+recent-later : (n m w : ℕ) (l : List ℕ)
+    → ltb n (suc m) ≡ true
+    → recent m w (recent n w l) ≡ recent m w l
+unfolding recent
+recent-later n m w [] le = refl
+recent-later n m w (x ∷ l) le =
+    later-step (ltb (n - x) w) x m w (recent n w l) (recent m w l)
+      (λ e. window-later n m x w le e)
+      (recent-later n m w l le)
+
+-- The times of the list in the window that ends at `t`, which is
+-- (t − w, t]: x ≤ t and t − x < w.
+unfoldable pub within : ℕ → ℕ → List ℕ → List ℕ
+within t w [] = []
+within t w (x ∷ l) =
+    cond (ltb x (suc t)) (cond (ltb (t - x) w) (x ∷ within t w l) (within t w l)) (within t w l)
+
+-- At most `r` times of the list lie in any window of the length `w`.
+abbrev pub Fits : ℕ → ℕ → List ℕ → Type 0
+Fits w r l = (t : ℕ) → ltb (length (within t w l)) (suc r) ≡ true
+
+count-step : (c b a : Bool) (x : ℕ) (p q : List ℕ)
+    → (b ≡ true → c ≡ true)
+    → ltb (length p) (suc (length q)) ≡ true
+    → ltb (length (cond a (cond b (x ∷ p) p) p)) (suc (length (cond c (x ∷ q) q))) ≡ true
+unfolding ltb
+count-step true b a x p q k h =
+    cond_holds (λ (r : List ℕ). ltb (length r) (suc (suc (length q))) ≡ true) a
+      (cond_holds (λ (r : List ℕ). ltb (length r) (suc (suc (length q))) ≡ true) b
+        h
+        (ltb-step (length p) (suc (length q)) h))
+      (ltb-step (length p) (suc (length q)) h)
+count-step false true a x p q k h = never (k refl)
+count-step false false a x p q k h =
+    cond_holds (λ (r : List ℕ). ltb (length r) (suc (length q)) ≡ true) a h h
+
+-- n ≤ t. The window that ends at `t` holds no more of the list than the
+-- window of the policy at `n` does.
+within-recent : (n t w : ℕ) (l : List ℕ)
+    → ltb n (suc t) ≡ true
+    → ltb (length (within t w l)) (suc (length (recent n w l))) ≡ true
+unfolding within recent ltb
+within-recent n t w [] le = refl
+within-recent n t w (x ∷ l) le =
+    count-step (ltb (n - x) w) (ltb (t - x) w) (ltb x (suc t)) x (within t w l) (recent n w l)
+      (λ e. window-earlier n t x w le e)
+      (within-recent n t w l le)
+
+snoc-step : (a b : Bool) (x : ℕ) (p q : List ℕ)
+    → ltb (length p) (suc (suc (length q))) ≡ true
+    → ltb (length (cond a (cond b (x ∷ p) p) p))
+        (suc (suc (length (cond a (cond b (x ∷ q) q) q))))
+      ≡ true
+unfolding ltb
+snoc-step true true x p q h = h
+snoc-step true false x p q h = h
+snoc-step false b x p q h = h
+
+-- One more time in the list is at most one more in the window.
+within-snoc : (t w n : ℕ) (l : List ℕ)
+    → ltb (length (within t w (l ++ [ n ]))) (suc (suc (length (within t w l)))) ≡ true
+unfolding within ltb
+within-snoc t w n [] =
+    cond_holds (λ (r : List ℕ). ltb (length r) (suc (suc zero)) ≡ true) (ltb n (suc t))
+      (cond_holds (λ (r : List ℕ). ltb (length r) (suc (suc zero)) ≡ true) (ltb (t - n) w)
+        refl refl)
+      refl
+within-snoc t w n (x ∷ l) =
+    snoc-step (ltb x (suc t)) (ltb (t - x) w) x (within t w (l ++ [ n ])) (within t w l)
+      (within-snoc t w n l)
+
+-- A time after `t` is not in the window that ends at `t`.
+within-out : (t w n : ℕ) (l : List ℕ)
+    → ltb n (suc t) ≡ false
+    → within t w (l ++ [ n ]) ≡ within t w l
+unfolding within
+within-out t w n [] e = ap (λ (c : Bool). cond c (cond (ltb (t - n) w) [ n ] []) []) e
+within-out t w n (x ∷ l) e =
+    ap (λ (r : List ℕ). cond (ltb x (suc t)) (cond (ltb (t - x) w) (x ∷ r) r) r)
+      (within-out t w n l e)
+
+-- The list fits, and fewer than `r` of its times lie in the window of the
+-- policy at `n`: with `n` added, it fits.
+fits-snoc : (w r n : ℕ) (l : List ℕ)
+    → Fits w r l
+    → ltb (length (recent n w l)) r ≡ true
+    → (t : ℕ)
+    → ltb (length (within t w (l ++ [ n ]))) (suc r) ≡ true
+unfolding ltb
+fits-snoc w r n l f lt t =
+    either (ltb n (suc t))
+      (λ le.
+        ltb-chain (length (within t w (l ++ [ n ]))) (suc (length (within t w l))) (suc r)
+          (within-snoc t w n l)
+          (ltb-chain (length (within t w l)) (length (recent n w l)) r
+            (within-recent n t w l le) lt))
+      (λ gt.
+        subst (λ (k : List ℕ). ltb (length k) (suc r) ≡ true) (sym (within-out t w n l gt)) (f t))
+
+choose-other : {A : Type 0} (d : Decision) (x y : A) → (d ≡ restart → ⊥) → choose d x y x ≡ x
+unfolding choose
+choose-other stop x y ne = refl
+choose-other restart x y ne = absurd (ne refl)
+choose-other escalate x y ne = refl
+
+-- The state of a supervisor that is down.
+abbrev down : SState
+down = record { up = false; history = [] }
+
+cut-history : (b : Bool) (x : SState) → (cond b down x).history ≡ cond b [] x.history
+cut-history true x = refl
+cut-history false x = refl
+
+-- ── The observations with their times, and the tally ────────────────────────
+
+mod _ (S : Spec) where
+  -- What an observation at the time `n` does to the attempts of `s`.
+  unfoldable pub tick : S.Sup → ℕ → Ob S → List ℕ → List ℕ
+  tick s n (step_began w g k) l = l
+  tick s n (step_ended w g o) l = l
+  tick s n (exited w g r) l = l
+  tick s n (decided t c d) l = ite (S.dec_sup t s) (choose d l (l ++ [ n ]) l) l
+  tick s n (sup_exited t) l = cond (covers S t s) [] l
+  tick s n (restarted w g) l = l
+  tick s n (sup_restarted t) l = l
+  tick s n (runtime_stopped r) l = []
+
+  unfoldable pub tally : S.Sup → List (ℕ × Ob S) → List ℕ → List ℕ
+  tally s [] l = l
+  tally s (p ∷ tr) l = tally s tr (tick s p.0 p.1 l)
+
+  unfoldable pub stamp : ℕ → List (Ob S) → List (ℕ × Ob S)
+  stamp n [] = []
+  stamp n (o ∷ lg) = (n, o) ∷ stamp n lg
+
+  -- The observations of a row of inputs, each with the time at which its
+  -- transition began.
+  unfoldable pub timed : Pick S → List (Input S) → State S → List (ℕ × Ob S)
+  timed pick [] σ = []
+  timed pick (inp ∷ ins) σ =
+      stamp σ.now (apply S pick inp (fresh S σ)).log
+      ++ timed pick ins (apply S pick inp (fresh S σ)).st
+
+  unfoldable pub plain : List (ℕ × Ob S) → List (Ob S)
+  plain [] = []
+  plain (p ∷ tr) = p.1 ∷ plain tr
+
+  -- After every observation of the list, the tally fits.
+  unfoldable pub Always : S.Sup → List (ℕ × Ob S) → List ℕ → Type 0
+  Always s [] l = Unit {0}
+  Always s (p ∷ tr) l =
+      Fits (S.window s) (S.max_restarts s) (tick s p.0 p.1 l) × Always s tr (tick s p.0 p.1 l)
+
+  -- The state after the change that records an attempt of `t`.
+  abbrev marked : S.Sup → State S → State S
+  marked t σ =
+      record σ {
+        sup = upd S.dec_sup σ.sup t (record (σ.sup t) {
+            history = recent σ.now (S.window t) (σ.sup t).history ++ [ σ.now ]
+          })
+      }
+
+  plain-stamp : (n : ℕ) (lg : List (Ob S)) → plain (stamp n lg) ≡ lg
+  unfolding plain stamp
+  plain-stamp n [] = refl
+  plain-stamp n (o ∷ lg) = ap (λ (k : List (Ob S)). o ∷ k) (plain-stamp n lg)
+
+  plain-append : (tr tr' : List (ℕ × Ob S)) → plain (tr ++ tr') ≡ plain tr ++ plain tr'
+  unfolding plain
+  plain-append [] tr' = refl
+  plain-append (p ∷ tr) tr' = ap (λ (k : List (Ob S)). p.1 ∷ k) (plain-append tr tr')
+
+  -- A transition from an `Acc` is the transition from its state, after the
+  -- observations that it has.
+  apply-split : (pick : Pick S) (inp : Input S) (ins : List (Input S)) (a : Acc S)
+      → (apply S pick inp a).log ++ plain (timed pick ins (apply S pick inp a).st)
+        ≡ (a.log ++ (apply S pick inp (fresh S a.st)).log)
+          ++ plain (timed pick ins (apply S pick inp (fresh S a.st)).st)
+  unfolding apply fresh
+  apply-split pick (of_step i) ins a = refl
+  apply-split pick (of_host i) ins a = refl
+
+  timed-log : (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+      → (run S pick ins a).log ≡ a.log ++ plain (timed pick ins a.st)
+  unfolding run timed plain
+  timed-log pick [] a = sym (append-nil a.log)
+  timed-log pick (inp ∷ ins) a =
+      timed-log pick ins (apply S pick inp a)
+      ∙ apply-split pick inp ins a
+      ∙ append_assoc a.log (apply S pick inp (fresh S a.st)).log
+          (plain (timed pick ins (apply S pick inp (fresh S a.st)).st))
+      ∙ ap (λ (k : List (Ob S)).
+              a.log ++ (k ++ plain (timed pick ins (apply S pick inp (fresh S a.st)).st)))
+          (sym (plain-stamp a.st.now (apply S pick inp (fresh S a.st)).log))
+      ∙ ap (λ (k : List (Ob S)). a.log ++ k)
+          (sym
+            (plain-append (stamp a.st.now (apply S pick inp (fresh S a.st)).log)
+              (timed pick ins (apply S pick inp (fresh S a.st)).st)))
+
+  -- `timed` lists the observations of `run`, in order.
+  pub timed-run : (pick : Pick S) (ins : List (Input S))
+      → plain (timed pick ins (init S)) ≡ (run S pick ins (fresh S (init S))).log
+  unfolding fresh
+  timed-run pick ins = sym (timed-log pick ins (fresh S (init S)))
+
+-- The history of `s` and the tally `l` are the same within the window at
+-- the time of the state, and the tally fits.
+pub record Paced (S : Spec) (s : S.Sup) (σ : State S) (l : List ℕ) : Type 0 where
+  pub seen : recent σ.now (S.window s) (σ.sup s).history ≡ recent σ.now (S.window s) l
+  pub bound : Fits (S.window s) (S.max_restarts s) l
+
+mod _ (S : Spec) (s : S.Sup) where
+  tally-said : (n : ℕ) (lg : List (Ob S)) (o : Ob S) (l : List ℕ)
+      → tally S s (stamp S n (lg ++ [ o ])) l ≡ tick S s n o (tally S s (stamp S n lg) l)
+  unfolding tally stamp
+  tally-said n [] o l = refl
+  tally-said n (p ∷ lg) o l = tally-said n lg o (tick S s n p l)
+
+  always-said : (n : ℕ) (lg : List (Ob S)) (o : Ob S) (l : List ℕ)
+      → Always S s (stamp S n lg) l
+      → Fits (S.window s) (S.max_restarts s) (tick S s n o (tally S s (stamp S n lg) l))
+      → Always S s (stamp S n (lg ++ [ o ])) l
+  unfolding Always tally stamp
+  always-said n [] o l a f = (f, tt)
+  always-said n (p ∷ lg) o l a f = (a.0, always-said n lg o (tick S s n p l) a.1 f)
+
+  always-append : (tr tr' : List (ℕ × Ob S)) (l : List ℕ)
+      → Always S s tr l
+      → Always S s tr' (tally S s tr l)
+      → Always S s (tr ++ tr') l
+  unfolding Always tally
+  always-append [] tr' l a b = b
+  always-append (p ∷ tr) tr' l a b = (a.0, always-append tr tr' (tick S s p.0 p.1 l) a.1 b)
+
+  -- The tally after a part of the list, from its start, fits.
+  always-part : (tr tr' : List (ℕ × Ob S)) (l : List ℕ)
+      → Fits (S.window s) (S.max_restarts s) l
+      → Always S s (tr ++ tr') l
+      → Fits (S.window s) (S.max_restarts s) (tally S s tr l)
+  unfolding Always tally
+  always-part [] tr' l f a = f
+  always-part (p ∷ tr) tr' l f a = always-part tr tr' (tick S s p.0 p.1 l) a.0 a.1
+
+  -- A decision other than restart is no attempt.
+  tick-other : (t : S.Sup) (c : NodeOf S) (d : Decision) (n : ℕ) (l : List ℕ)
+      → (d ≡ restart → ⊥)
+      → tick S s n (decided t c d) l ≡ l
+  unfolding tick
+  tick-other t c d n l ne =
+      ite_holds (λ (k : List ℕ). k ≡ l) (S.dec_sup t s) (choose-other d l (l ++ [ n ]) ne) refl
+
+  tick-mine : (t : S.Sup) (c : NodeOf S) (n : ℕ) (l : List ℕ)
+      → t ≡ s
+      → tick S s n (decided t c restart) l ≡ l ++ [ n ]
+  unfolding tick choose
+  tick-mine t c n l p = if_pos (S.dec_sup t s) p (l ++ [ n ]) l
+
+  tick-far : (t : S.Sup) (c : NodeOf S) (d : Decision) (n : ℕ) (l : List ℕ)
+      → ¬ (t ≡ s)
+      → tick S s n (decided t c d) l ≡ l
+  unfolding tick
+  tick-far t c d n l np = if_neg (S.dec_sup t s) np (choose d l (l ++ [ n ]) l) l
+
+  -- The supervisor that records the attempt is `s`.
+  marked-mine : (t : S.Sup) (σ : State S)
+      → t ≡ s
+      → ((marked S t σ).sup s).history
+        ≡ recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+  marked-mine t σ p =
+      subst
+        (λ (k : S.Sup).
+          ((marked S t σ).sup k).history
+          ≡ recent σ.now (S.window k) (σ.sup k).history ++ [ σ.now ])
+        p
+        (ap (λ (y : SState). y.history)
+          (upd-same S.dec_sup σ.sup t
+            (record (σ.sup t) {
+              history = recent σ.now (S.window t) (σ.sup t).history ++ [ σ.now ]
+            })))
+
+  marked-far : (t : S.Sup) (σ : State S)
+      → ¬ (t ≡ s)
+      → ((marked S t σ).sup s).history ≡ (σ.sup s).history
+  marked-far t σ np =
+      ap (λ (y : SState). y.history)
+        (upd-other S.dec_sup σ.sup t
+          (record (σ.sup t) {
+            history = recent σ.now (S.window t) (σ.sup t).history ++ [ σ.now ]
+          })
+          s np)
+
+  -- The policy of `s` said restart: fewer than R attempts lie in its window.
+  budget-mine : (t : S.Sup) (c : NodeOf S) (r : Reason S.Code) (σ : State S)
+      → t ≡ s
+      → decision S t c r σ ≡ restart
+      → ltb (length (recent σ.now (S.window s) (σ.sup s).history)) (S.max_restarts s) ≡ true
+  unfolding decision
+  budget-mine t c r σ p e =
+      subst
+        (λ (k : S.Sup).
+          ltb (length (recent σ.now (S.window k) (σ.sup k).history)) (S.max_restarts k) ≡ true)
+        p
+        (policy-restart (node_mode S c) (classify r) (σ.sup t).history σ.now (S.max_restarts t)
+          (S.window t) e)
+
+  -- The time and the history of `s` are the same.
+  paced-move : (σ τ : State S) (l : List ℕ)
+      → τ.now ≡ σ.now
+      → (τ.sup s).history ≡ (σ.sup s).history
+      → Paced S s σ l
+      → Paced S s τ l
+  paced-move σ τ l pn ph h = record {
+    seen =
+      subst (λ (n : ℕ). recent n (S.window s) (τ.sup s).history ≡ recent n (S.window s) l)
+        (sym pn)
+        (ap (λ (k : List ℕ). recent σ.now (S.window s) k) ph ∙ h.seen);
+    bound = h.bound
+  }
+
+  -- The history of `s` is empty, and so is the tally.
+  paced-reset : (τ : State S) → (τ.sup s).history ≡ [] → Paced S s τ []
+  unfolding within ltb
+  paced-reset τ ph = record {
+    seen = ap (λ (k : List ℕ). recent τ.now (S.window s) k) ph;
+    bound = λ t. refl
+  }
+
+  paced-cut : (b : Bool) (σ τ : State S) (l : List ℕ)
+      → τ.now ≡ σ.now
+      → (τ.sup s).history ≡ cond b [] (σ.sup s).history
+      → Paced S s σ l
+      → Paced S s τ (cond b [] l)
+  paced-cut true σ τ l pn ph h = paced-reset τ ph
+  paced-cut false σ τ l pn ph h = paced-move σ τ l pn ph h
+
+  -- The time goes on.
+  paced-later : (σ : State S) (dt : ℕ) (l : List ℕ)
+      → Paced S s σ l
+      → Paced S s (record σ { now = σ.now + dt }) l
+  paced-later σ dt l h = record {
+    seen =
+      sym (recent-later σ.now (σ.now + dt) (S.window s) (σ.sup s).history (leb-plus σ.now dt))
+      ∙ ap (λ (k : List ℕ). recent (σ.now + dt) (S.window s) k) h.seen
+      ∙ recent-later σ.now (σ.now + dt) (S.window s) l (leb-plus σ.now dt);
+    bound = h.bound
+  }
+
+  -- An attempt of `s` is recorded, within the budget.
+  paced-noted : (σ τ : State S) (l : List ℕ)
+      → τ.now ≡ σ.now
+      → (τ.sup s).history ≡ recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+      → ltb (length (recent σ.now (S.window s) (σ.sup s).history)) (S.max_restarts s) ≡ true
+      → Paced S s σ l
+      → Paced S s τ (l ++ [ σ.now ])
+  paced-noted σ τ l pn ph lt h = record {
+    seen =
+      subst
+        (λ (n : ℕ).
+          recent n (S.window s) (τ.sup s).history ≡ recent n (S.window s) (l ++ [ σ.now ]))
+        (sym pn)
+        (ap (λ (k : List ℕ). recent σ.now (S.window s) k) ph
+         ∙ recent-append σ.now (S.window s) (recent σ.now (S.window s) (σ.sup s).history)
+             [ σ.now ]
+         ∙ ap (λ (k : List ℕ). k ++ recent σ.now (S.window s) [ σ.now ])
+             (recent-later σ.now σ.now (S.window s) (σ.sup s).history (ltb-self σ.now) ∙ h.seen)
+         ∙ sym (recent-append σ.now (S.window s) l [ σ.now ]));
+    bound =
+      fits-snoc (S.window s) (S.max_restarts s) σ.now l h.bound
+        (subst (λ (k : List ℕ). ltb (length k) (S.max_restarts s) ≡ true) h.seen lt)
+  }
+
+-- ── Every change keeps the history and the tally together ───────────────────
+
+-- In a transition that began at the time `n0` with the tally `l0`: the time
+-- has not gone back, and while it is still `n0`, the history of `s` and the
+-- tally are together, and the tally has fitted after every observation.
+pub record Held
+    (S : Spec) (s : S.Sup) (n0 : ℕ) (l0 : List ℕ) (σ : State S) (lg : List (Ob S)) : Type 0 where
+  pub early : ltb n0 (suc σ.now) ≡ true
+  pub paced : σ.now ≡ n0 → Paced S s σ (tally S s (stamp S n0 lg) l0)
+  pub each : σ.now ≡ n0 → Always S s (stamp S n0 lg) l0
+
+mod _ (S : Spec) (s : S.Sup) (n0 : ℕ) (l0 : List ℕ) where
+  -- No observation, and the time and the history of `s` are the same.
+  quiet : (σ τ : State S) (lg : List (Ob S))
+      → τ.now ≡ σ.now
+      → (τ.sup s).history ≡ (σ.sup s).history
+      → Held S s n0 l0 σ lg
+      → Held S s n0 l0 τ lg
+  quiet σ τ lg pn ph h = record {
+    early = subst (λ (n : ℕ). ltb n0 (suc n) ≡ true) (sym pn) h.early;
+    paced = λ e.
+      paced-move S s σ τ (tally S s (stamp S n0 lg) l0) pn ph (h.paced (sym pn ∙ e));
+    each = λ e. h.each (sym pn ∙ e)
+  }
+
+  -- One observation, with what it does to the history of `s`.
+  said : (σ τ : State S) (lg : List (Ob S)) (o : Ob S)
+      → τ.now ≡ σ.now
+      → (σ.now ≡ n0
+          → Paced S s σ (tally S s (stamp S n0 lg) l0)
+          → Paced S s τ (tick S s n0 o (tally S s (stamp S n0 lg) l0)))
+      → Held S s n0 l0 σ lg
+      → Held S s n0 l0 τ (lg ++ [ o ])
+  said σ τ lg o pn step h = record {
+    early = subst (λ (n : ℕ). ltb n0 (suc n) ≡ true) (sym pn) h.early;
+    paced = λ e.
+      subst (λ (l : List ℕ). Paced S s τ l) (sym (tally-said S s n0 lg o l0))
+        (step (sym pn ∙ e) (h.paced (sym pn ∙ e)));
+    each = λ e.
+      always-said S s n0 lg o l0 (h.each (sym pn ∙ e))
+        (step (sym pn ∙ e) (h.paced (sym pn ∙ e))).bound
+  }
+
+  -- One observation that the tally of `s` does not read.
+  inert : (σ τ : State S) (lg : List (Ob S)) (o : Ob S)
+      → τ.now ≡ σ.now
+      → (τ.sup s).history ≡ (σ.sup s).history
+      → ((l : List ℕ) → tick S s n0 o l ≡ l)
+      → Held S s n0 l0 σ lg
+      → Held S s n0 l0 τ (lg ++ [ o ])
+  inert σ τ lg o pn ph k h =
+      said σ τ lg o pn
+        (λ e q.
+          subst (λ (l : List ℕ). Paced S s τ l) (sym (k (tally S s (stamp S n0 lg) l0)))
+            (paced-move S s σ τ (tally S s (stamp S n0 lg) l0) pn ph q))
+        h
+
+  -- The policy said restart, and the attempt is observed and recorded.
+  noted-paced : (t : S.Sup) (c : NodeOf S) (r : Reason S.Code) (σ : State S) (l : List ℕ)
+      → σ.now ≡ n0
+      → decision S t c r σ ≡ restart
+      → Paced S s σ l
+      → Paced S s (marked S t σ) (tick S s n0 (decided t c (decision S t c r σ)) l)
+  noted-paced t c r σ l en e q =
+      dite (S.dec_sup t s)
+        (λ p.
+          subst (λ (k : List ℕ). Paced S s (marked S t σ) k)
+            (sym
+              (ap (λ (d : Decision). tick S s n0 (decided t c d) l) e
+               ∙ tick-mine S s t c n0 l p))
+            (subst (λ (n : ℕ). Paced S s (marked S t σ) (l ++ [ n ])) en
+              (paced-noted S s σ (marked S t σ) l refl (marked-mine S s t σ p)
+                (budget-mine S s t c r σ p e) q)))
+        (λ np.
+          subst (λ (k : List ℕ). Paced S s (marked S t σ) k)
+            (sym (tick-far S s t c (decision S t c r σ) n0 l np))
+            (paced-move S s σ (marked S t σ) l refl (marked-far S s t σ np) q))
+
+  -- Advance. If the time moves, it is no longer `n0`.
+  held-later : (dt : ℕ) (σ : State S) (lg : List (Ob S))
+      → Held S s n0 l0 σ lg
+      → Held S s n0 l0 (record σ { now = σ.now + dt }) lg
+  held-later zero σ lg h = quiet σ (record σ { now = σ.now + zero }) lg refl refl h
+  held-later (suc dt) σ lg h = record {
+    early = ltb-chain n0 σ.now (suc (σ.now + suc dt)) h.early (leb-plus σ.now (suc dt));
+    paced = λ e.
+      clash
+        (subst (λ (n : ℕ). ltb n0 n ≡ true) e
+          (ltb-chain n0 σ.now (σ.now + suc dt) h.early (leb-plus σ.now dt)))
+        (ltb-irrefl n0);
+    each = λ e.
+      clash
+        (subst (λ (n : ℕ). ltb n0 n ≡ true) e
+          (ltb-chain n0 σ.now (σ.now + suc dt) h.early (leb-plus σ.now dt)))
+        (ltb-irrefl n0)
+  }
+
+  held-moves : (pick : Pick S) → Moves S pick (Held S s n0 l0)
+  unfolding put_life put_worker put_slot raise lower tick
+  held-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h. quiet σ _ lg refl refl h;
+    exhausted = λ σ lg pp e h. quiet σ _ lg refl refl h;
+    ended = λ w r σ lg h.
+      inert σ _ lg (exited w (σ.worker w).gen r) refl refl (λ l. refl) h;
+    halted = λ r σ lg dead h.
+      said σ _ lg (runtime_stopped r) refl (λ e q. paced-reset S s _ refl) h;
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h. quiet σ _ lg refl refl h;
+    slot_kept = λ v x g r stg mb sl k n g' r' σ lg ns px pl pn ex h. quiet σ _ lg refl refl h;
+    started = λ x σ lg ns ne dd h.
+      inert σ _ lg (restarted x (suc (σ.worker x).gen)) refl refl (λ l. refl) h;
+    raised = λ t σ lg h.
+      quiet σ (raise S t σ) lg refl
+        (cond_holds (λ (y : SState). y.history ≡ (σ.sup s).history) (covers S t s) refl refl)
+        h;
+    sup_started = λ t σ lg ns h. inert σ σ lg (sup_restarted t) refl refl (λ l. refl) h;
+    lowered = λ t σ lg ns dd h.
+      said σ (lower S t σ) lg (sup_exited t) refl
+        (λ e q.
+          paced-cut S s (covers S t s) σ (lower S t σ) (tally S s (stamp S n0 lg) l0) refl
+            (cut-history (covers S t s) (σ.sup s)) q)
+        h;
+    judged = λ t c r σ lg ns cs ne h.
+      inert σ σ lg (decided t c (decision S t c r σ)) refl refl
+        (λ l. tick-other S s t c (decision S t c r σ) n0 l ne)
+        h;
+    noted = λ t c r σ lg ns cs e h.
+      said σ (marked S t σ) lg (decided t c (decision S t c r σ)) refl
+        (λ en q. noted-paced t c r σ (tally S s (stamp S n0 lg) l0) en e q)
+        h;
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
+      inert σ _ lg (step_began w (σ.worker w).gen of_init) refl refl (λ l. refl) h;
+    msg_begun = λ w st mb sl n m σ lg e ns pk pl pe bd h.
+      inert σ _ lg (step_began w (σ.worker w).gen (of_msg n)) refl refl (λ l. refl) h;
+    down_begun = λ w st mb sl x n g r σ lg e ns pk pl pe pn bd h.
+      inert σ _ lg (step_began w (σ.worker w).gen (of_down n x g r)) refl refl (λ l. refl) h;
+    out_added = λ o σ lg g lt h. quiet σ _ lg refl refl h;
+    step_done = λ w r σ lg pr al h.
+      inert σ _ lg (step_ended w (σ.worker w).gen (outcome r)) refl refl (λ l. refl) h;
+    settled = λ w st act stg mb sl σ lg pl h. quiet σ _ lg refl refl h;
+    advanced = λ dt σ lg e ns nlt h. held-later dt σ lg h;
+    out_drained = λ σ lg e h. quiet σ _ lg refl refl h
+  }
+
+-- ── S-8: the attempts in a window ───────────────────────────────────────────
+
+mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (s : S.Sup) where
+  -- After a transition from the state `σ` with the tally `l`.
+  abbrev After : State S → List ℕ → State S → List (Ob S) → Type 0
+  After σ l τ lg =
+      Paced S s τ (tally S s (stamp S σ.now lg) l) × Always S s (stamp S σ.now lg) l
+
+  held-after : (σ : State S) (l : List ℕ) (τ : State S) (lg : List (Ob S))
+      → Held S s σ.now l τ lg
+      → τ.now ≡ σ.now
+      → After σ l τ lg
+  held-after σ l τ lg m e = (m.paced e, m.each e)
+
+  -- A transition that does not move the time.
+  still-paced : (inp : Input S) (σ : State S) (l : List ℕ)
+      → Paced S s σ l
+      → (apply S pick inp (fresh S σ)).st.now ≡ σ.now
+      → After σ l (apply S pick inp (fresh S σ)).st (apply S pick inp (fresh S σ)).log
+  unfolding fresh tally stamp Always
+  still-paced inp σ l h e =
+      held-after σ l (apply S pick inp (fresh S σ)).st (apply S pick inp (fresh S σ)).log
+        (apply-moves S wf pick (Held S s σ.now l) (held-moves S s σ.now l pick) inp (fresh S σ)
+          (record { early = ltb-self σ.now; paced = λ k. h; each = λ k. tt }))
+        e
+
+  -- Advance moves the time and says nothing, or does not move the time.
+  advance-paced : (dt : ℕ) (σ : State S) (l : List ℕ)
+      → Paced S s σ l
+      → ((do_advance S dt σ).state.now ≡ σ.now
+          → After σ l (do_advance S dt σ).state (do_advance S dt σ).obs)
+      → After σ l (do_advance S dt σ).state (do_advance S dt σ).obs
+  unfolding do_advance adv_result fresh idle tally stamp Always
+  advance-paced dt σ l h =
+      cond_holds
+        (λ (x : Result S (HostOutOf S)).
+          (x.state.now ≡ σ.now → After σ l x.state x.obs) → After σ l x.state x.obs)
+        (is_none σ.running)
+        (cond_holds
+          (λ (x : Result S (HostOutOf S)).
+            (x.state.now ≡ σ.now → After σ l x.state x.obs) → After σ l x.state x.obs)
+          (is_stopped σ.phase)
+          (λ k. k refl)
+          (cond_holds
+            (λ (x : Result S (HostOutOf S)).
+              (x.state.now ≡ σ.now → After σ l x.state x.obs) → After σ l x.state x.obs)
+            (ltb (S.time_max - σ.now) dt)
+            (λ k. k (halt-now S counter_exhausted (fresh S σ)))
+            (λ k. (paced-later S s σ dt l h, tt))))
+        (λ k. k refl)
+
+  apply-paced : (inp : Input S) (σ : State S) (l : List ℕ)
+      → Paced S s σ l
+      → After σ l (apply S pick inp (fresh S σ)).st (apply S pick inp (fresh S σ)).log
+  unfolding apply host fresh is_advance
+  apply-paced (of_step i) σ l h =
+      still-paced (of_step i) σ l h (apply-now S pick (of_step i) (fresh S σ) refl)
+  apply-paced (of_host (advance_in dt)) σ l h =
+      advance-paced dt σ l h (λ e. still-paced (of_host (advance_in dt)) σ l h e)
+  apply-paced (of_host (inject_in r w m e)) σ l h =
+      still-paced (of_host (inject_in r w m e)) σ l h
+        (apply-now S pick (of_host (inject_in r w m e)) (fresh S σ) refl)
+  apply-paced (of_host drain_in) σ l h =
+      still-paced (of_host drain_in) σ l h (apply-now S pick (of_host drain_in) (fresh S σ) refl)
+  apply-paced (of_host shutdown_in) σ l h =
+      still-paced (of_host shutdown_in) σ l h
+        (apply-now S pick (of_host shutdown_in) (fresh S σ) refl)
+
+  run-paced : (ins : List (Input S)) (σ : State S) (l : List ℕ)
+      → Paced S s σ l
+      → Always S s (timed S pick ins σ) l
+  unfolding timed Always
+  run-paced [] σ l h = tt
+  run-paced (inp ∷ ins) σ l h =
+      always-append S s (stamp S σ.now (apply S pick inp (fresh S σ)).log)
+        (timed S pick ins (apply S pick inp (fresh S σ)).st) l
+        (apply-paced inp σ l h).1
+        (run-paced ins (apply S pick inp (fresh S σ)).st
+          (tally S s (stamp S σ.now (apply S pick inp (fresh S σ)).log) l)
+          (apply-paced inp σ l h).0)
+
+  init-paced : Paced S s (init S) []
+  unfolding init
+  init-paced = paced-reset S s (init S) refl
+
+  init-fits : (t : ℕ) → ltb (length (within t (S.window s) [])) (suc (S.max_restarts s)) ≡ true
+  unfolding within ltb
+  init-fits t = refl
+
+  -- S-8, the attempts in a window. Take any inputs from the initial state
+  -- and any part `tr` of their observations, from the start. For every time
+  -- `t`, at most R(s) of the attempts of `s` that the tally has after `tr`
+  -- lie in (t − W(s), t].
+  pub window-budget : (ins : List (Input S)) (tr tr' : List (ℕ × Ob S))
+      → timed S pick ins (init S) ≡ tr ++ tr'
+      → (t : ℕ)
+      → ltb (length (within t (S.window s) (tally S s tr []))) (suc (S.max_restarts s)) ≡ true
+  window-budget ins tr tr' e t =
+      always-part S s tr tr' [] init-fits
+        (subst (λ (k : List (ℕ × Ob S)). Always S s k []) e (run-paced ins (init S) [] init-paced))
+        t
+
+-- ── S-8: when a period ends ─────────────────────────────────────────────────
+
+mod _ (S : Spec) where
+  -- The observations at which the tally of `s` forgets: SupExited of `s` or
+  -- of a supervisor above it, and RuntimeStopped.
+  unfoldable pub ends : S.Sup → Ob S → Bool
+  ends s (step_began w g k) = false
+  ends s (step_ended w g o) = false
+  ends s (exited w g r) = false
+  ends s (decided t c d) = false
+  ends s (sup_exited t) = covers S t s
+  ends s (restarted w g) = false
+  ends s (sup_restarted t) = false
+  ends s (runtime_stopped r) = true
+
+  -- One of the observations ends a period of `s`.
+  unfoldable pub Ended : S.Sup → List (Ob S) → Type 0
+  Ended s [] = ⊥
+  Ended s (o ∷ lg) = (ends s o ≡ true) ⊎ Ended s lg
+
+  ended-more : (s : S.Sup) (lg : List (Ob S)) (o : Ob S) → Ended s lg → Ended s (lg ++ [ o ])
+  unfolding Ended
+  ended-more s [] o d = absurd d
+  ended-more s (p ∷ lg) o (inl e) = inl e
+  ended-more s (p ∷ lg) o (inr d) = inr (ended-more s lg o d)
+
+  ended-last : (s : S.Sup) (lg : List (Ob S)) (o : Ob S)
+      → ends s o ≡ true
+      → Ended s (lg ++ [ o ])
+  unfolding Ended
+  ended-last s [] o e = inl e
+  ended-last s (p ∷ lg) o e = inr (ended-last s lg o e)
+
+-- `s` is up, or its period has ended among the observations.
+pub record Lasting (S : Spec) (s : S.Sup) (σ : State S) (lg : List (Ob S)) : Type 0 where
+  pub up_or : ((σ.sup s).up ≡ true) ⊎ Ended S s lg
+
+mod _ (S : Spec) (s : S.Sup) where
+  up-kept : (σ τ : State S) (lg : List (Ob S))
+      → (τ.sup s).up ≡ (σ.sup s).up
+      → ((σ.sup s).up ≡ true) ⊎ Ended S s lg
+      → ((τ.sup s).up ≡ true) ⊎ Ended S s lg
+  up-kept σ τ lg pu (inl u) = inl (pu ∙ u)
+  up-kept σ τ lg pu (inr d) = inr d
+
+  up-more : (τ : State S) (lg : List (Ob S)) (o : Ob S)
+      → ((τ.sup s).up ≡ true) ⊎ Ended S s lg
+      → ((τ.sup s).up ≡ true) ⊎ Ended S s (lg ++ [ o ])
+  up-more τ lg o (inl u) = inl u
+  up-more τ lg o (inr d) = inr (ended-more S s lg o d)
+
+  -- The supervisors are the same.
+  same-up : (σ τ : State S) (lg : List (Ob S))
+      → (τ.sup s).up ≡ (σ.sup s).up
+      → Lasting S s σ lg
+      → Lasting S s τ lg
+  same-up σ τ lg pu h = record { up_or = up-kept σ τ lg pu h.up_or }
+
+  -- One observation more, and the supervisors are the same.
+  more-up : (σ τ : State S) (lg : List (Ob S)) (o : Ob S)
+      → (τ.sup s).up ≡ (σ.sup s).up
+      → Lasting S s σ lg
+      → Lasting S s τ (lg ++ [ o ])
+  more-up σ τ lg o pu h = record { up_or = up-more τ lg o (up-kept σ τ lg pu h.up_or) }
+
+  raised-up : (t : S.Sup) (σ : State S) (lg : List (Ob S))
+      → ((σ.sup s).up ≡ true) ⊎ Ended S s lg
+      → (((raise S t σ).sup s).up ≡ true) ⊎ Ended S s lg
+  unfolding raise
+  raised-up t σ lg (inl u) =
+      inl (cond_holds (λ (y : SState). y.up ≡ true) (covers S t s) refl u)
+  raised-up t σ lg (inr d) = inr d
+
+  lowered-up : (t : S.Sup) (σ : State S) (lg : List (Ob S))
+      → ((σ.sup s).up ≡ true) ⊎ Ended S s lg
+      → (((lower S t σ).sup s).up ≡ true) ⊎ Ended S s (lg ++ [ sup_exited t ])
+  unfolding lower ends
+  lowered-up t σ lg h =
+      either (covers S t s)
+        (λ e. inr (ended-last S s lg (sup_exited t) e))
+        (λ ne.
+          up-more (lower S t σ) lg (sup_exited t)
+            (up-kept σ (lower S t σ) lg
+              (ap (λ (b : Bool). (cond b down (σ.sup s)).up) ne)
+              h))
+
+  -- The two changes that write these observations end the period of `s`.
+  pub lowered-down : (t : S.Sup) (σ : State S)
+      → covers S t s ≡ true
+      → ((lower S t σ).sup s).up ≡ false
+  unfolding lower
+  lowered-down t σ e = ap (λ (b : Bool). (cond b down (σ.sup s)).up) e
+
+  pub halted-down : (r : StopReason) (a : Acc S) → ((halt S r a).st.sup s).up ≡ false
+  unfolding halt say on_state
+  halted-down r a = refl
+
+  marked-up : (t : S.Sup) (σ : State S) → ((marked S t σ).sup s).up ≡ (σ.sup s).up
+  marked-up t σ =
+      upd_cases S.dec_sup (λ (y : SState). y.up ≡ (σ.sup s).up) σ.sup t
+        (record (σ.sup t) {
+          history = recent σ.now (S.window t) (σ.sup t).history ++ [ σ.now ]
+        })
+        s
+        (λ p. ap (λ (k : S.Sup). (σ.sup k).up) p)
+        (λ np. refl)
+
+  lasting-moves : (pick : Pick S) → Moves S pick (Lasting S s)
+  unfolding put_life put_worker put_slot ends
+  lasting-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h. same-up σ _ lg refl h;
+    exhausted = λ σ lg pp e h. same-up σ _ lg refl h;
+    ended = λ w r σ lg h. more-up σ _ lg (exited w (σ.worker w).gen r) refl h;
+    halted = λ r σ lg dead h.
+      record { up_or = inr (ended-last S s lg (runtime_stopped r) refl) };
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h. same-up σ _ lg refl h;
+    slot_kept = λ v x g r stg mb sl k n g' r' σ lg ns px pl pn ex h. same-up σ _ lg refl h;
+    started = λ x σ lg ns ne dd h.
+      more-up σ _ lg (restarted x (suc (σ.worker x).gen)) refl h;
+    raised = λ t σ lg h. record { up_or = raised-up t σ lg h.up_or };
+    sup_started = λ t σ lg ns h. more-up σ σ lg (sup_restarted t) refl h;
+    lowered = λ t σ lg ns dd h. record { up_or = lowered-up t σ lg h.up_or };
+    judged = λ t c r σ lg ns cs ne h.
+      more-up σ σ lg (decided t c (decision S t c r σ)) refl h;
+    noted = λ t c r σ lg ns cs e h.
+      more-up σ (marked S t σ) lg (decided t c (decision S t c r σ)) (marked-up t σ) h;
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
+      more-up σ _ lg (step_began w (σ.worker w).gen of_init) refl h;
+    msg_begun = λ w st mb sl n m σ lg e ns pk pl pe bd h.
+      more-up σ _ lg (step_began w (σ.worker w).gen (of_msg n)) refl h;
+    down_begun = λ w st mb sl x n g r σ lg e ns pk pl pe pn bd h.
+      more-up σ _ lg (step_began w (σ.worker w).gen (of_down n x g r)) refl h;
+    out_added = λ o σ lg g lt h. same-up σ _ lg refl h;
+    step_done = λ w r σ lg pr al h.
+      more-up σ _ lg (step_ended w (σ.worker w).gen (outcome r)) refl h;
+    settled = λ w st act stg mb sl σ lg pl h. same-up σ _ lg refl h;
+    advanced = λ dt σ lg e ns nlt h. same-up σ _ lg refl h;
+    out_drained = λ σ lg e h. same-up σ _ lg refl h
+  }
+
+mod _ (S : Spec) (wf : WellFormed S) (pick : Pick S) (s : S.Sup) where
+  -- A period of `s` ends only at the observations at which its tally
+  -- forgets: if `s` is up before a transition, it is up after it, or the
+  -- transition has SupExited of `s` or of a supervisor above it, or
+  -- RuntimeStopped.
+  pub period-ends : (inp : Input S) (σ : State S)
+      → (σ.sup s).up ≡ true
+      → (((apply S pick inp (fresh S σ)).st.sup s).up ≡ true)
+        ⊎ Ended S s (apply S pick inp (fresh S σ)).log
+  unfolding fresh
+  period-ends inp σ u =
+      (apply-moves S wf pick (Lasting S s) (lasting-moves S s pick) inp (fresh S σ)
+        (record { up_or = inl u })).up_or
+
+-- ── S-8: an attempt is cut short at most once ───────────────────────────────
+
+mod _ (S : Spec) where
+  unfoldable pub is_decided : Ob S → Bool
+  is_decided (step_began w g k) = false
+  is_decided (step_ended w g o) = false
+  is_decided (exited w g r) = false
+  is_decided (decided t c d) = true
+  is_decided (sup_exited t) = false
+  is_decided (restarted w g) = false
+  is_decided (sup_restarted t) = false
+  is_decided (runtime_stopped r) = false
+
+  unfoldable pub is_halt : Ob S → Bool
+  is_halt (step_began w g k) = false
+  is_halt (step_ended w g o) = false
+  is_halt (exited w g r) = false
+  is_halt (decided t c d) = false
+  is_halt (sup_exited t) = false
+  is_halt (restarted w g) = false
+  is_halt (sup_restarted t) = false
+  is_halt (runtime_stopped r) = true
+
+  -- None of the observations is Decided.
+  unfoldable pub Undecided : List (Ob S) → Type 0
+  Undecided [] = Unit {0}
+  Undecided (o ∷ lg) = (is_decided o ≡ false) × Undecided lg
+
+  -- No Decided comes after a RuntimeStopped.
+  unfoldable pub Final : List (Ob S) → Type 0
+  Final [] = Unit {0}
+  Final (o ∷ lg) = (is_halt o ≡ true → Undecided lg) × Final lg
+
+  -- None of the observations is RuntimeStopped.
+  unfoldable pub Unhalted : List (Ob S) → Type 0
+  Unhalted [] = Unit {0}
+  Unhalted (o ∷ lg) = (is_halt o ≡ false) × Unhalted lg
+
+  undecided-snoc : (lg : List (Ob S)) (o : Ob S)
+      → Undecided lg
+      → is_decided o ≡ false
+      → Undecided (lg ++ [ o ])
+  unfolding Undecided
+  undecided-snoc [] o u nd = (nd, tt)
+  undecided-snoc (p ∷ lg) o u nd = (u.0, undecided-snoc lg o u.1 nd)
+
+  unhalted-snoc : (lg : List (Ob S)) (o : Ob S)
+      → Unhalted lg
+      → is_halt o ≡ false
+      → Unhalted (lg ++ [ o ])
+  unfolding Unhalted
+  unhalted-snoc [] o u nh = (nh, tt)
+  unhalted-snoc (p ∷ lg) o u nh = (u.0, unhalted-snoc lg o u.1 nh)
+
+  -- One more that is not Decided.
+  final-snoc : (lg : List (Ob S)) (o : Ob S)
+      → Final lg
+      → is_decided o ≡ false
+      → Final (lg ++ [ o ])
+  unfolding Final Undecided
+  final-snoc [] o f nd = ((λ e. tt), tt)
+  final-snoc (p ∷ lg) o f nd = ((λ e. undecided-snoc lg o (f.0 e) nd), final-snoc lg o f.1 nd)
+
+  -- One more, of any kind, when there has been no RuntimeStopped.
+  final-unhalted : (lg : List (Ob S)) (o : Ob S)
+      → Final lg
+      → Unhalted lg
+      → Final (lg ++ [ o ])
+  unfolding Final Undecided Unhalted
+  final-unhalted [] o f u = ((λ e. tt), tt)
+  final-unhalted (p ∷ lg) o f u = ((λ e. clash e u.0), final-unhalted lg o f.1 u.1)
+
+-- No Decided comes after a RuntimeStopped, and while the runtime has not
+-- stopped there has been no RuntimeStopped.
+pub record Closing (S : Spec) (σ : State S) (lg : List (Ob S)) : Type 0 where
+  pub final : Final S lg
+  pub going : is_stopped σ.phase ≡ false → Unhalted S lg
+
+mod _ (S : Spec) where
+  same-phase : (σ τ : State S) (lg : List (Ob S))
+      → τ.phase ≡ σ.phase
+      → Closing S σ lg
+      → Closing S τ lg
+  same-phase σ τ lg pp h = record {
+    final = h.final;
+    going = λ e. h.going (sym (ap is_stopped pp) ∙ e)
+  }
+
+  -- One more that is neither Decided nor RuntimeStopped.
+  plain-said : (σ τ : State S) (lg : List (Ob S)) (o : Ob S)
+      → τ.phase ≡ σ.phase
+      → is_decided S o ≡ false
+      → is_halt S o ≡ false
+      → Closing S σ lg
+      → Closing S τ (lg ++ [ o ])
+  plain-said σ τ lg o pp nd nh h = record {
+    final = final-snoc S lg o h.final nd;
+    going = λ e. unhalted-snoc S lg o (h.going (sym (ap is_stopped pp) ∙ e)) nh
+  }
+
+  -- A Decided, while the runtime has not stopped.
+  decided-said : (σ τ : State S) (lg : List (Ob S)) (o : Ob S)
+      → τ.phase ≡ σ.phase
+      → is_stopped σ.phase ≡ false
+      → is_halt S o ≡ false
+      → Closing S σ lg
+      → Closing S τ (lg ++ [ o ])
+  decided-said σ τ lg o pp ns nh h = record {
+    final = final-unhalted S lg o h.final (h.going ns);
+    going = λ e. unhalted-snoc S lg o (h.going ns) nh
+  }
+
+  closing-moves : (pick : Pick S) → Moves S pick (Closing S)
+  unfolding put_life put_worker put_slot raise lower is_decided is_halt is_stopped
+  closing-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h. same-phase σ _ lg refl h;
+    exhausted = λ σ lg pp e h. record {
+      final = h.final;
+      going = λ k. h.going (ap is_stopped pp)
+    };
+    ended = λ w r σ lg h.
+      plain-said σ _ lg (exited w (σ.worker w).gen r) refl refl refl h;
+    halted = λ r σ lg dead h. record {
+      final = final-snoc S lg (runtime_stopped r) h.final refl;
+      going = λ k. clash refl k
+    };
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne ex h. same-phase σ _ lg refl h;
+    slot_kept = λ v x g r stg mb sl k n g' r' σ lg ns px pl pn ex h. same-phase σ _ lg refl h;
+    started = λ x σ lg ns ne dd h.
+      plain-said σ _ lg (restarted x (suc (σ.worker x).gen)) refl refl refl h;
+    raised = λ t σ lg h. same-phase σ (raise S t σ) lg refl h;
+    sup_started = λ t σ lg ns h. plain-said σ σ lg (sup_restarted t) refl refl refl h;
+    lowered = λ t σ lg ns dd h.
+      plain-said σ (lower S t σ) lg (sup_exited t) refl refl refl h;
+    judged = λ t c r σ lg ns cs ne h.
+      decided-said σ σ lg (decided t c (decision S t c r σ)) refl ns refl h;
+    noted = λ t c r σ lg ns cs e h.
+      decided-said σ (marked S t σ) lg (decided t c (decision S t c r σ)) refl ns refl h;
+    init_begun = λ w mb sl σ lg e ns pk pl bd h.
+      plain-said σ _ lg (step_began w (σ.worker w).gen of_init) refl refl refl h;
+    msg_begun = λ w st mb sl n m σ lg e ns pk pl pe bd h.
+      plain-said σ _ lg (step_began w (σ.worker w).gen (of_msg n)) refl refl refl h;
+    down_begun = λ w st mb sl x n g r σ lg e ns pk pl pe pn bd h.
+      plain-said σ _ lg (step_began w (σ.worker w).gen (of_down n x g r)) refl refl refl h;
+    out_added = λ o σ lg g lt h. same-phase σ _ lg refl h;
+    step_done = λ w r σ lg pr al h.
+      plain-said σ _ lg (step_ended w (σ.worker w).gen (outcome r)) refl refl refl h;
+    settled = λ w st act stg mb sl σ lg pl h. same-phase σ _ lg refl h;
+    advanced = λ dt σ lg e ns nlt h. same-phase σ _ lg refl h;
+    out_drained = λ σ lg e h. same-phase σ _ lg refl h
+  }
+
+  init-closing : Closing S (init S) []
+  unfolding Final Unhalted
+  init-closing = record { final = tt; going = λ e. tt }
+
+  -- S-8, an attempt is cut short at most once. Among the observations of any
+  -- inputs from the initial state, no Decided comes after a RuntimeStopped.
+  pub stopped-final : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Final S (run S pick ins (fresh S (init S))).log
+  stopped-final wf pick ins =
+      (reachable-moves S wf pick (Closing S) (closing-moves pick) init-closing ins).final

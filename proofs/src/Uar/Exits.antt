@@ -311,9 +311,11 @@ mod _ (S : Spec) where
     lowered = λ s σ lg ns dd h.
       same σ _ (lg ++ [ sup_exited s ]) refl
         (said σ lg (sup_exited s) (λ y h' q' k. k) (λ y g' r' d. d) h);
-    judged = λ s c r σ lg cs h.
+    judged = λ s c r σ lg ns cs ne h.
       said σ lg (decided s c (decision S s c r σ)) (λ y h' q' k. k) (λ y g' r' d. d) h;
-    noted = λ s c r σ lg e h. same σ _ lg refl h;
+    noted = λ s c r σ lg ns cs e h.
+      same σ _ (lg ++ [ decided s c (decision S s c r σ) ]) refl
+        (said σ lg (decided s c (decision S s c r σ)) (λ y h' q' k. k) (λ y g' r' d. d) h);
     init_begun = λ w mb sl σ lg e ns pk pl bd h.
       relive w created mb sl (live initializing mb sl) σ _
         (lg ++ [ step_began w (σ.worker w).gen of_init ])

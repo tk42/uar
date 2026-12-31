@@ -478,8 +478,8 @@ mod _ (S : Spec) where
     raised = λ s σ lg h. same σ _ refl refl h;
     sup_started = λ s σ lg ns h. h;
     lowered = λ s σ lg ns dd h. same σ _ refl refl h;
-    judged = λ s c r σ lg cs h. h;
-    noted = λ s c r σ lg e h. same σ _ refl refl h;
+    judged = λ s c r σ lg ns cs ne h. h;
+    noted = λ s c r σ lg ns cs e h. same σ _ refl refl h;
     init_begun = λ w mb sl σ lg e ns pk pl bd h.
       relive w created mb sl (live initializing mb sl) σ _ pl refl (ltb-self σ.seq)
         (λ nt. nt)

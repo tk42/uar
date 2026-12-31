@@ -334,8 +334,8 @@ mod _ (S : Spec) (w : S.Worker) (g : ℕ) where
     raised = λ s σ lg h. h;
     sup_started = λ s σ lg ns h. h;
     lowered = λ s σ lg ns dd h. h;
-    judged = λ s c r σ lg cs h. h;
-    noted = λ s c r σ lg e h. h;
+    judged = λ s c r σ lg ns cs ne h. h;
+    noted = λ s c r σ lg ns cs e h. h;
     init_begun = λ x mb sl σ lg e ns pk pl bd h.
       begun hi lo down x (live initializing mb sl) σ e pk
         (subst (λ (c : LifeOf S). is_live c ≡ true) (sym pl) refl)

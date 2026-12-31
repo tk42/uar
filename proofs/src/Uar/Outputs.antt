@@ -1,18 +1,19 @@
 -- I-12 (docs/semantics.md, section 7): drained ++ outbox = emitted.
 --
--- Only CtxEmit and Drain touch the three lists. Every other procedure and
--- transition leaves them as they are: the lemmas named `…-outs` say so, one
--- for each definition of Uar/Step.antt, in its order.
+-- Only CtxEmit and Drain touch the three lists, and only Advance moves the
+-- clock. Every other procedure leaves all four as they are: the lemmas named
+-- `…-kept` say so, one for each definition of Uar/Step.antt, in its order.
+-- `apply-now` is what they say of the clock: no input but Advance moves it.
 --
 -- S-11 (section 8), for rows of inputs: what the answers hand to the host, in
 -- order, is `drained`. Only Drain adds to `drained`, and it answers with what
 -- it adds. Uar/Drained.antt says the same of rows of host operations.
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, length, reverse, ◌++◌, ◌∷◌
-from std.Nat use ℕ, ◌-◌
+from std.Nat use suc, ℕ, ◌-◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
-from uar.Uar.Cases use choose_holds, cond_holds, ite_holds
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use choose_holds, clash, cond_holds, ite_holds, leb-plus, ltb-self
 from uar.Uar.Io use
     HostInput, Input, StepInput, a_sup, a_worker, adv_ok, adv_stopped, advance_in, ctx_emit_in,
     ctx_send_in, drain_in, drained_out, fail, host_invalid, init_err, init_ok, inject_in, injected,
@@ -36,6 +37,14 @@ from uar.Uar.Types use
     no_gen, normal, pending, pos, ready, restart_limit, root_restart_limit, running, shutdown,
     stopped, stopping
 
+-- What the procedures of Section 4 leave alone: the clock, the Outbox and the
+-- two ghost lists.
+pub record Kept (S : Spec) : Type 0 where
+  pub now : ℕ
+  pub outbox : List S.Out
+  pub emitted : List S.Out
+  pub drained : List S.Out
+
 mod _ (S : Spec) where
   abbrev pub Outs : Type 0
   Outs = List S.Out × List S.Out × List S.Out
@@ -44,331 +53,387 @@ mod _ (S : Spec) where
   unfoldable pub outs : State S → Outs
   outs σ = (σ.outbox, σ.emitted, σ.drained)
 
+  unfoldable pub kept : State S → Kept S
+  kept σ = record {
+    now = σ.now;
+    outbox = σ.outbox;
+    emitted = σ.emitted;
+    drained = σ.drained
+  }
+
   -- ── Section 4 ─────────────────────────────────────────────────────────────
 
-  say-outs : (o : Ob S) (a : Acc S) → outs (say S o a).st ≡ outs a.st
+  say-kept : (o : Ob S) (a : Acc S) → kept (say S o a).st ≡ kept a.st
   unfolding say
-  say-outs o a = refl
+  say-kept o a = refl
 
-  on_state-outs : (f : State S → State S)
-      → ((σ : State S) → outs (f σ) ≡ outs σ)
-      → (a : Acc S) → outs (on_state S f a).st ≡ outs a.st
+  on_state-kept : (f : State S → State S)
+      → ((σ : State S) → kept (f σ) ≡ kept σ)
+      → (a : Acc S) → kept (on_state S f a).st ≡ kept a.st
   unfolding on_state
-  on_state-outs f h a = h a.st
+  on_state-kept f h a = h a.st
 
-  unless_stopped-outs : (f : Acc S → Acc S)
-      → ((a : Acc S) → outs (f a).st ≡ outs a.st)
-      → (a : Acc S) → outs (unless_stopped S f a).st ≡ outs a.st
+  unless_stopped-kept : (f : Acc S → Acc S)
+      → ((a : Acc S) → kept (f a).st ≡ kept a.st)
+      → (a : Acc S) → kept (unless_stopped S f a).st ≡ kept a.st
   unfolding unless_stopped
-  unless_stopped-outs f h a =
-      cond_holds (λ (x : Acc S). outs x.st ≡ outs a.st) (is_stopped a.st.phase) refl (h a)
+  unless_stopped-kept f h a =
+      cond_holds (λ (x : Acc S). kept x.st ≡ kept a.st) (is_stopped a.st.phase) refl (h a)
 
-  end_generation-outs : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
-      → outs (end_generation S w r a).st ≡ outs a.st
-  unfolding end_generation say on_state put_worker outs
-  end_generation-outs w r a = refl
+  end_generation-kept : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → kept (end_generation S w r a).st ≡ kept a.st
+  unfolding end_generation say on_state put_worker kept
+  end_generation-kept w r a = refl
 
-  end_if_live-outs : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
-      → outs (end_if_live S w r a).st ≡ outs a.st
+  end_if_live-kept : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → kept (end_if_live S w r a).st ≡ kept a.st
   unfolding end_if_live
-  end_if_live-outs w r a =
-      cond_holds (λ (x : Acc S). outs x.st ≡ outs a.st) (is_live (a.st.worker w).life)
-        (end_generation-outs w r a) refl
+  end_if_live-kept w r a =
+      cond_holds (λ (x : Acc S). kept x.st ≡ kept a.st) (is_live (a.st.worker w).life)
+        (end_generation-kept w r a) refl
 
-  end_each-outs : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
-      → outs (end_each S xs r a).st ≡ outs a.st
+  end_each-kept : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
+      → kept (end_each S xs r a).st ≡ kept a.st
   unfolding end_each
-  end_each-outs [] r a = refl
-  end_each-outs (x ∷ xs) r a = end_each-outs xs r (end_if_live S x r a) ∙ end_if_live-outs x r a
+  end_each-kept [] r a = refl
+  end_each-kept (x ∷ xs) r a = end_each-kept xs r (end_if_live S x r a) ∙ end_if_live-kept x r a
 
-  halt-outs : (r : StopReason) (a : Acc S) → outs (halt S r a).st ≡ outs a.st
-  unfolding halt say on_state outs
-  halt-outs r a = end_each-outs (reverse S.workers) shutdown a
+  halt-kept : (r : StopReason) (a : Acc S) → kept (halt S r a).st ≡ kept a.st
+  unfolding halt say on_state kept
+  halt-kept r a = end_each-kept (reverse S.workers) shutdown a
 
-  put_slot-outs : (v x : S.Worker) (n : Slot S.Code) (σ : State S)
-      → outs (put_slot S v x n σ) ≡ outs σ
-  unfolding put_slot put_life put_worker outs
-  put_slot-outs v x n σ = refl
+  put_slot-kept : (v x : S.Worker) (n : Slot S.Code) (σ : State S)
+      → kept (put_slot S v x n σ) ≡ kept σ
+  unfolding put_slot put_life put_worker kept
+  put_slot-kept v x n σ = refl
 
-  notify_slot-outs :
+  notify_slot-kept :
       (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (n : Slot S.Code) (a : Acc S)
-      → outs (notify_slot S v x g r stg n a).st ≡ outs a.st
-  unfolding notify_slot on_state put_slot put_life put_worker outs
-  notify_slot-outs v x g r stg empty a =
-      cond_holds (λ (y : Acc S). outs y.st ≡ outs a.st) (eqb a.st.seq S.seq_max)
-        (halt-outs counter_exhausted a) refl
-  notify_slot-outs v x g r stg (pending s g' r') a = refl
+      → kept (notify_slot S v x g r stg n a).st ≡ kept a.st
+  unfolding notify_slot on_state put_slot put_life put_worker kept
+  notify_slot-kept v x g r stg empty a =
+      cond_holds (λ (y : Acc S). kept y.st ≡ kept a.st) (eqb a.st.seq S.seq_max)
+        (halt-kept counter_exhausted a) refl
+  notify_slot-kept v x g r stg (pending s g' r') a = refl
 
-  notify_life-outs : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (a : Acc S)
-      → outs (notify_life S v x g r l a).st ≡ outs a.st
+  notify_life-kept : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (a : Acc S)
+      → kept (notify_life S v x g r l a).st ≡ kept a.st
   unfolding notify_life
-  notify_life-outs v x g r no_gen a = refl
-  notify_life-outs v x g r (live stg mb sl) a = notify_slot-outs v x g r stg (sl x) a
+  notify_life-kept v x g r no_gen a = refl
+  notify_life-kept v x g r (live stg mb sl) a = notify_slot-kept v x g r stg (sl x) a
 
-  notify_one-outs : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
-      → outs (notify_one S v x g r a).st ≡ outs a.st
+  notify_one-kept : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → kept (notify_one S v x g r a).st ≡ kept a.st
   unfolding notify_one
-  notify_one-outs v x g r a =
-      cond_holds (λ (y : Acc S). outs y.st ≡ outs a.st) (is_stopped a.st.phase) refl
-        (cond_holds (λ (y : Acc S). outs y.st ≡ outs a.st)
+  notify_one-kept v x g r a =
+      cond_holds (λ (y : Acc S). kept y.st ≡ kept a.st) (is_stopped a.st.phase) refl
+        (cond_holds (λ (y : Acc S). kept y.st ≡ kept a.st)
           (pos (count S.dec_worker x (S.watches v)))
-          (notify_life-outs v x g r (a.st.worker v).life a) refl)
+          (notify_life-kept v x g r (a.st.worker v).life a) refl)
 
-  notify_each-outs : (vs : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
-      → outs (notify_each S vs x g r a).st ≡ outs a.st
+  notify_each-kept : (vs : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → kept (notify_each S vs x g r a).st ≡ kept a.st
   unfolding notify_each
-  notify_each-outs [] x g r a = refl
-  notify_each-outs (v ∷ vs) x g r a =
-      notify_each-outs vs x g r (notify_one S v x g r a) ∙ notify_one-outs v x g r a
+  notify_each-kept [] x g r a = refl
+  notify_each-kept (v ∷ vs) x g r a =
+      notify_each-kept vs x g r (notify_one S v x g r a) ∙ notify_one-kept v x g r a
 
-  notify-outs : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
-      → outs (notify S x g r a).st ≡ outs a.st
+  notify-kept : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → kept (notify S x g r a).st ≡ kept a.st
   unfolding notify
-  notify-outs x g r a = notify_each-outs S.workers x g r a
+  notify-kept x g r a = notify_each-kept S.workers x g r a
 
-  start_worker-outs : (x : S.Worker) (a : Acc S) → outs (start_worker S x a).st ≡ outs a.st
-  unfolding start_worker say on_state put_worker outs
-  start_worker-outs x a =
-      cond_holds (λ (y : Acc S). outs y.st ≡ outs a.st) (is_stopped a.st.phase) refl
-        (cond_holds (λ (y : Acc S). outs y.st ≡ outs a.st) (eqb (a.st.worker x).gen S.gen_max)
-          (halt-outs counter_exhausted a) refl)
+  start_worker-kept : (x : S.Worker) (a : Acc S) → kept (start_worker S x a).st ≡ kept a.st
+  unfolding start_worker say on_state put_worker kept
+  start_worker-kept x a =
+      cond_holds (λ (y : Acc S). kept y.st ≡ kept a.st) (is_stopped a.st.phase) refl
+        (cond_holds (λ (y : Acc S). kept y.st ≡ kept a.st) (eqb (a.st.worker x).gen S.gen_max)
+          (halt-kept counter_exhausted a) refl)
 
-  start_below-outs : (s : S.Sup) (xs : List S.Worker) (a : Acc S)
-      → outs (start_below S s xs a).st ≡ outs a.st
+  start_below-kept : (s : S.Sup) (xs : List S.Worker) (a : Acc S)
+      → kept (start_below S s xs a).st ≡ kept a.st
   unfolding start_below
-  start_below-outs s [] a = refl
-  start_below-outs s (x ∷ xs) a =
-      start_below-outs s xs (cond (below S s x) (start_worker S x a) a)
-      ∙ cond_holds (λ (y : Acc S). outs y.st ≡ outs a.st) (below S s x) (start_worker-outs x a) refl
+  start_below-kept s [] a = refl
+  start_below-kept s (x ∷ xs) a =
+      start_below-kept s xs (cond (below S s x) (start_worker S x a) a)
+      ∙ cond_holds (λ (y : Acc S). kept y.st ≡ kept a.st) (below S s x) (start_worker-kept x a) refl
 
-  raise-outs : (s : S.Sup) (σ : State S) → outs (raise S s σ) ≡ outs σ
-  unfolding raise outs
-  raise-outs s σ = refl
+  raise-kept : (s : S.Sup) (σ : State S) → kept (raise S s σ) ≡ kept σ
+  unfolding raise kept
+  raise-kept s σ = refl
 
-  lower-outs : (s : S.Sup) (σ : State S) → outs (lower S s σ) ≡ outs σ
-  unfolding lower outs
-  lower-outs s σ = refl
+  lower-kept : (s : S.Sup) (σ : State S) → kept (lower S s σ) ≡ kept σ
+  unfolding lower kept
+  lower-kept s σ = refl
 
-  start_subtree-outs : (s : S.Sup) (a : Acc S) → outs (start_subtree S s a).st ≡ outs a.st
+  start_subtree-kept : (s : S.Sup) (a : Acc S) → kept (start_subtree S s a).st ≡ kept a.st
   unfolding start_subtree
-  start_subtree-outs s a =
-      unless_stopped-outs (say S (sup_restarted_of s)) (say-outs (sup_restarted_of s))
+  start_subtree-kept s a =
+      unless_stopped-kept (say S (sup_restarted_of s)) (say-kept (sup_restarted_of s))
         (start_below S s S.workers (on_state S (raise S s) a))
-      ∙ start_below-outs s S.workers (on_state S (raise S s) a)
-      ∙ on_state-outs (raise S s) (raise-outs s) a
+      ∙ start_below-kept s S.workers (on_state S (raise S s) a)
+      ∙ on_state-kept (raise S s) (raise-kept s) a
     where
       sup_restarted_of : S.Sup → Ob S
       sup_restarted_of t = uar.Uar.Io.sup_restarted t
 
-  start_node-outs : (c : NodeOf S) (a : Acc S) → outs (start_node S c a).st ≡ outs a.st
+  start_node-kept : (c : NodeOf S) (a : Acc S) → kept (start_node S c a).st ≡ kept a.st
   unfolding start_node
-  start_node-outs (a_worker w) a = start_worker-outs w a
-  start_node-outs (a_sup t) a = start_subtree-outs t a
+  start_node-kept (a_worker w) a = start_worker-kept w a
+  start_node-kept (a_sup t) a = start_subtree-kept t a
 
-  do_restart-outs : (s : S.Sup) (c : NodeOf S) (a : Acc S)
-      → outs (do_restart S s c a).st ≡ outs a.st
-  unfolding do_restart on_state outs
-  do_restart-outs s c a = start_node-outs c _
+  do_restart-kept : (s : S.Sup) (c : NodeOf S) (a : Acc S)
+      → kept (do_restart S s c a).st ≡ kept a.st
+  unfolding do_restart on_state kept
+  do_restart-kept s c a = start_node-kept c _
 
-  notify_all-outs : (xs : List S.Worker) (a : Acc S) → outs (notify_all S xs a).st ≡ outs a.st
+  notify_all-kept : (xs : List S.Worker) (a : Acc S) → kept (notify_all S xs a).st ≡ kept a.st
   unfolding notify_all
-  notify_all-outs [] a = refl
-  notify_all-outs (x ∷ xs) a =
-      notify_all-outs xs (notify S x (a.st.worker x).gen shutdown a)
-      ∙ notify-outs x (a.st.worker x).gen shutdown a
+  notify_all-kept [] a = refl
+  notify_all-kept (x ∷ xs) a =
+      notify_all-kept xs (notify S x (a.st.worker x).gen shutdown a)
+      ∙ notify-kept x (a.st.worker x).gen shutdown a
 
-  sup_exit-outs : (s : S.Sup) (b : Acc S)
-      → outs (say S (uar.Uar.Io.sup_exited s) (on_state S (lower S s) b)).st ≡ outs b.st
+  sup_exit-kept : (s : S.Sup) (b : Acc S)
+      → kept (say S (uar.Uar.Io.sup_exited s) (on_state S (lower S s) b)).st ≡ kept b.st
   unfolding say on_state
-  sup_exit-outs s b = lower-outs s b.st
+  sup_exit-kept s b = lower-kept s b.st
 
-  kill_subtree-outs : (s : S.Sup) (a : Acc S) → outs (kill_subtree S s a).st ≡ outs a.st
+  kill_subtree-kept : (s : S.Sup) (a : Acc S) → kept (kill_subtree S s a).st ≡ kept a.st
   unfolding kill_subtree
-  kill_subtree-outs s a =
-      unless_stopped-outs (λ b. say S (uar.Uar.Io.sup_exited s) (on_state S (lower S s) b))
-        (sup_exit-outs s)
+  kill_subtree-kept s a =
+      unless_stopped-kept (λ b. say S (uar.Uar.Io.sup_exited s) (on_state S (lower S s) b))
+        (sup_exit-kept s)
         (notify_all S (live_below S s a.st (reverse S.workers))
           (end_each S (live_below S s a.st (reverse S.workers)) shutdown a))
-      ∙ notify_all-outs (live_below S s a.st (reverse S.workers))
+      ∙ notify_all-kept (live_below S s a.st (reverse S.workers))
           (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
-      ∙ end_each-outs (live_below S s a.st (reverse S.workers)) shutdown a
+      ∙ end_each-kept (live_below S s a.st (reverse S.workers)) shutdown a
 
-  climb-outs : (s : S.Sup) (ps : List S.Sup) (a : Acc S) → outs (climb S s ps a).st ≡ outs a.st
+  climb-kept : (s : S.Sup) (ps : List S.Sup) (a : Acc S) → kept (climb S s ps a).st ≡ kept a.st
   unfolding climb say
-  climb-outs s [] a =
-      unless_stopped-outs (halt S root_restart_limit) (halt-outs root_restart_limit)
+  climb-kept s [] a =
+      unless_stopped-kept (halt S root_restart_limit) (halt-kept root_restart_limit)
         (kill_subtree S s a)
-      ∙ kill_subtree-outs s a
-  climb-outs s (p ∷ ps) a =
-      cond_holds (λ (y : Acc S). outs y.st ≡ outs a.st) (is_stopped (kill_subtree S s a).st.phase)
-        (kill_subtree-outs s a)
-        (choose_holds (λ (y : Acc S). outs y.st ≡ outs a.st)
+      ∙ kill_subtree-kept s a
+  climb-kept s (p ∷ ps) a =
+      cond_holds (λ (y : Acc S). kept y.st ≡ kept a.st) (is_stopped (kill_subtree S s a).st.phase)
+        (kill_subtree-kept s a)
+        (choose_holds (λ (y : Acc S). kept y.st ≡ kept a.st)
           (decision S p (a_sup s) restart_limit (kill_subtree S s a).st)
-          (kill_subtree-outs s a)
-          (do_restart-outs p (a_sup s) _ ∙ kill_subtree-outs s a)
-          (climb-outs p ps _ ∙ kill_subtree-outs s a))
+          (kill_subtree-kept s a)
+          (do_restart-kept p (a_sup s) _ ∙ kill_subtree-kept s a)
+          (climb-kept p ps _ ∙ kill_subtree-kept s a))
 
-  decide-outs : (s : S.Sup) (c : NodeOf S) (r : Reason S.Code) (a : Acc S)
-      → outs (decide S s c r a).st ≡ outs a.st
+  decide-kept : (s : S.Sup) (c : NodeOf S) (r : Reason S.Code) (a : Acc S)
+      → kept (decide S s c r a).st ≡ kept a.st
   unfolding decide say
-  decide-outs s c r a =
-      choose_holds (λ (y : Acc S). outs y.st ≡ outs a.st) (decision S s c r a.st)
+  decide-kept s c r a =
+      choose_holds (λ (y : Acc S). kept y.st ≡ kept a.st) (decision S s c r a.st)
         refl
-        (do_restart-outs s c _)
-        (climb-outs s (S.ancestors s) _)
+        (do_restart-kept s c _)
+        (climb-kept s (S.ancestors s) _)
 
-  terminate-outs : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
-      → outs (terminate S w r a).st ≡ outs a.st
+  terminate-kept : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → kept (terminate S w r a).st ≡ kept a.st
   unfolding terminate
-  terminate-outs w r a =
-      unless_stopped-outs (decide S (S.parent w) (a_worker w) r)
-        (decide-outs (S.parent w) (a_worker w) r)
+  terminate-kept w r a =
+      unless_stopped-kept (decide S (S.parent w) (a_worker w) r)
+        (decide-kept (S.parent w) (a_worker w) r)
         (notify S w (a.st.worker w).gen r (end_generation S w r a))
-      ∙ notify-outs w (a.st.worker w).gen r (end_generation S w r a)
-      ∙ end_generation-outs w r a
+      ∙ notify-kept w (a.st.worker w).gen r (end_generation S w r a)
+      ∙ end_generation-kept w r a
 
   -- ── Section 4.2: deliver ──────────────────────────────────────────────────
 
-  deliver_live-outs :
+  deliver_live-kept :
       (w : S.Worker) (m : S.Msg) (σ : State S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
-      → outs (deliver_live S w m σ stg mb sl).0 ≡ outs σ
-  unfolding deliver_live put_life put_worker outs
-  deliver_live-outs w m σ stg mb sl =
-      cond_holds (λ (p : State S × uar.Uar.Step.Send S). outs p.0 ≡ outs σ)
+      → kept (deliver_live S w m σ stg mb sl).0 ≡ kept σ
+  unfolding deliver_live put_life put_worker kept
+  deliver_live-kept w m σ stg mb sl =
+      cond_holds (λ (p : State S × uar.Uar.Step.Send S). kept p.0 ≡ kept σ)
         (ltb (length mb) (S.cap w))
-        (cond_holds (λ (p : State S × uar.Uar.Step.Send S). outs p.0 ≡ outs σ)
+        (cond_holds (λ (p : State S × uar.Uar.Step.Send S). kept p.0 ≡ kept σ)
           (eqb σ.seq S.seq_max) refl refl)
         refl
 
-  deliver_life-outs : (d : DestOf S) (w : S.Worker) (m : S.Msg) (σ : State S) (l : LifeOf S)
-      → outs (deliver_life S d w m σ l).0 ≡ outs σ
+  deliver_life-kept : (d : DestOf S) (w : S.Worker) (m : S.Msg) (σ : State S) (l : LifeOf S)
+      → kept (deliver_life S d w m σ l).0 ≡ kept σ
   unfolding deliver_life
-  deliver_life-outs d w m σ no_gen = refl
-  deliver_life-outs d w m σ (live stg mb sl) =
-      cond_holds (λ (p : State S × uar.Uar.Step.Send S). outs p.0 ≡ outs σ)
-        (gen_ok S d (σ.worker w).gen) (deliver_live-outs w m σ stg mb sl) refl
+  deliver_life-kept d w m σ no_gen = refl
+  deliver_life-kept d w m σ (live stg mb sl) =
+      cond_holds (λ (p : State S × uar.Uar.Step.Send S). kept p.0 ≡ kept σ)
+        (gen_ok S d (σ.worker w).gen) (deliver_live-kept w m σ stg mb sl) refl
 
-  deliver_phase-outs : (d : DestOf S) (m : S.Msg) (σ : State S) (ph : Phase)
-      → outs (deliver_phase S d m σ ph).0 ≡ outs σ
+  deliver_phase-kept : (d : DestOf S) (m : S.Msg) (σ : State S) (ph : Phase)
+      → kept (deliver_phase S d m σ ph).0 ≡ kept σ
   unfolding deliver_phase
-  deliver_phase-outs d m σ active = deliver_life-outs d _ m σ _
-  deliver_phase-outs d m σ (stopping r) = refl
-  deliver_phase-outs d m σ (stopped r) = refl
+  deliver_phase-kept d m σ active = deliver_life-kept d _ m σ _
+  deliver_phase-kept d m σ (stopping r) = refl
+  deliver_phase-kept d m σ (stopped r) = refl
 
-  deliver-outs : (d : DestOf S) (m : S.Msg) (σ : State S) → outs (deliver S d m σ).0 ≡ outs σ
+  deliver-kept : (d : DestOf S) (m : S.Msg) (σ : State S) → kept (deliver S d m σ).0 ≡ kept σ
   unfolding deliver
-  deliver-outs d m σ =
-      ite_holds (λ (p : State S × uar.Uar.Step.Send S). outs p.0 ≡ outs σ) (S.dec_rid _ S.rid)
-        (deliver_phase-outs d m σ σ.phase) refl
+  deliver-kept d m σ =
+      ite_holds (λ (p : State S × uar.Uar.Step.Send S). kept p.0 ≡ kept σ) (S.dec_rid _ S.rid)
+        (deliver_phase-kept d m σ σ.phase) refl
 
   -- ── Section 5.1: TickBegin ────────────────────────────────────────────────
 
-  begin_slot-outs :
+  begin_slot-kept :
       (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S) (x : S.Worker)
       (n : Slot S.Code)
-      → outs (begin_slot S w st mb sl σ x n).state ≡ outs σ
-  unfolding begin_slot idle put_life put_worker outs
-  begin_slot-outs w st mb sl σ x empty = refl
-  begin_slot-outs w st mb sl σ x (pending s g r) = refl
+      → kept (begin_slot S w st mb sl σ x n).state ≡ kept σ
+  unfolding begin_slot idle put_life put_worker kept
+  begin_slot-kept w st mb sl σ x empty = refl
+  begin_slot-kept w st mb sl σ x (pending s g r) = refl
 
-  begin_ready-outs :
+  begin_ready-kept :
       (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
       (n : Next S.Worker S.Msg)
-      → outs (begin_ready S w st mb sl σ n).state ≡ outs σ
-  unfolding begin_ready idle put_life put_worker outs
-  begin_ready-outs w st mb sl σ nothing = refl
-  begin_ready-outs w st mb sl σ (take_msg s m) = refl
-  begin_ready-outs w st mb sl σ (take_slot x) = begin_slot-outs w st mb sl σ x (sl x)
+      → kept (begin_ready S w st mb sl σ n).state ≡ kept σ
+  unfolding begin_ready idle put_life put_worker kept
+  begin_ready-kept w st mb sl σ nothing = refl
+  begin_ready-kept w st mb sl σ (take_msg s m) = refl
+  begin_ready-kept w st mb sl σ (take_slot x) = begin_slot-kept w st mb sl σ x (sl x)
 
-  begin_life-outs : (w : S.Worker) (σ : State S) (l : LifeOf S)
-      → outs (begin_life S w σ l).state ≡ outs σ
-  unfolding begin_life idle put_life put_worker outs
-  begin_life-outs w σ no_gen = refl
-  begin_life-outs w σ (live created mb sl) = refl
-  begin_life-outs w σ (live initializing mb sl) = refl
-  begin_life-outs w σ (live (ready st) mb sl) = begin_ready-outs w st mb sl σ _
-  begin_life-outs w σ (live running mb sl) = refl
+  begin_life-kept : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → kept (begin_life S w σ l).state ≡ kept σ
+  unfolding begin_life idle put_life put_worker kept
+  begin_life-kept w σ no_gen = refl
+  begin_life-kept w σ (live created mb sl) = refl
+  begin_life-kept w σ (live initializing mb sl) = refl
+  begin_life-kept w σ (live (ready st) mb sl) = begin_ready-kept w st mb sl σ _
+  begin_life-kept w σ (live running mb sl) = refl
 
-  begin_pick-outs : (σ : State S) (o : Option S.Worker) → outs (begin_pick S σ o).state ≡ outs σ
+  begin_pick-kept : (σ : State S) (o : Option S.Worker) → kept (begin_pick S σ o).state ≡ kept σ
   unfolding begin_pick idle
-  begin_pick-outs σ none = refl
-  begin_pick-outs σ (some w) = begin_life-outs w σ (σ.worker w).life
+  begin_pick-kept σ none = refl
+  begin_pick-kept σ (some w) = begin_life-kept w σ (σ.worker w).life
 
-  tick_begin-outs : (pick : Pick S) (σ : State S) → outs (tick_begin S pick σ).state ≡ outs σ
+  tick_begin-kept : (pick : Pick S) (σ : State S) → kept (tick_begin S pick σ).state ≡ kept σ
   unfolding tick_begin idle
-  tick_begin-outs pick σ =
-      cond_holds (λ (x : Result S (Out S)). outs x.state ≡ outs σ) (is_none σ.running)
-        (cond_holds (λ (x : Result S (Out S)). outs x.state ≡ outs σ) (is_stopped σ.phase)
-          refl (begin_pick-outs σ (pick σ.queue)))
+  tick_begin-kept pick σ =
+      cond_holds (λ (x : Result S (Out S)). kept x.state ≡ kept σ) (is_none σ.running)
+        (cond_holds (λ (x : Result S (Out S)). kept x.state ≡ kept σ) (is_stopped σ.phase)
+          refl (begin_pick-kept σ (pick σ.queue)))
         refl
 
   -- ── Section 5.2: CtxSend ──────────────────────────────────────────────────
 
-  ctx_send-outs : (d : DestOf S) (m : S.Msg) (σ : State S) → outs (ctx_send S d m σ).state ≡ outs σ
+  ctx_send-kept : (d : DestOf S) (m : S.Msg) (σ : State S) → kept (ctx_send S d m σ).state ≡ kept σ
   unfolding ctx_send idle
-  ctx_send-outs d m σ =
-      cond_holds (λ (x : Result S (Out S)). outs x.state ≡ outs σ) (in_step_of S σ σ.running)
-        (deliver-outs d m σ) refl
+  ctx_send-kept d m σ =
+      cond_holds (λ (x : Result S (Out S)). kept x.state ≡ kept σ) (in_step_of S σ σ.running)
+        (deliver-kept d m σ) refl
 
   -- ── Section 5.3: TickEnd ──────────────────────────────────────────────────
 
-  settle_life-outs : (w : S.Worker) (st : S.St) (act : Bool) (l : LifeOf S) (σ : State S)
-      → outs (settle_life S w st act l σ) ≡ outs σ
-  unfolding settle_life put_life put_worker outs
-  settle_life-outs w st act no_gen σ = refl
-  settle_life-outs w st act (live stg mb sl) σ = refl
+  settle_life-kept : (w : S.Worker) (st : S.St) (act : Bool) (l : LifeOf S) (σ : State S)
+      → kept (settle_life S w st act l σ) ≡ kept σ
+  unfolding settle_life put_life put_worker kept
+  settle_life-kept w st act no_gen σ = refl
+  settle_life-kept w st act (live stg mb sl) σ = refl
 
-  settle-outs : (w : S.Worker) (st : S.St) (act : Bool) (a : Acc S)
-      → outs (settle S w st act a).st ≡ outs a.st
+  settle-kept : (w : S.Worker) (st : S.St) (act : Bool) (a : Acc S)
+      → kept (settle S w st act a).st ≡ kept a.st
   unfolding settle on_state
-  settle-outs w st act a = settle_life-outs w st act (a.st.worker w).life a.st
+  settle-kept w st act a = settle_life-kept w st act (a.st.worker w).life a.st
 
-  end_active-outs : (w : S.Worker) (r : ResultOf S) (a : Acc S)
-      → outs (end_active S w r a).st ≡ outs a.st
+  end_active-kept : (w : S.Worker) (r : ResultOf S) (a : Acc S)
+      → kept (end_active S w r a).st ≡ kept a.st
   unfolding end_active
-  end_active-outs w (init_ok st) a = settle-outs w st true a
-  end_active-outs w (init_err c) a = terminate-outs w (failed c) a
-  end_active-outs w (next st) a = settle-outs w st true a
-  end_active-outs w stop_self a = terminate-outs w normal a
-  end_active-outs w (fail c) a = terminate-outs w (failed c) a
+  end_active-kept w (init_ok st) a = settle-kept w st true a
+  end_active-kept w (init_err c) a = terminate-kept w (failed c) a
+  end_active-kept w (next st) a = settle-kept w st true a
+  end_active-kept w stop_self a = terminate-kept w normal a
+  end_active-kept w (fail c) a = terminate-kept w (failed c) a
 
-  end_stopping-outs : (w : S.Worker) (sr : StopReason) (r : ResultOf S) (a : Acc S)
-      → outs (end_stopping S w sr r a).st ≡ outs a.st
+  end_stopping-kept : (w : S.Worker) (sr : StopReason) (r : ResultOf S) (a : Acc S)
+      → kept (end_stopping S w sr r a).st ≡ kept a.st
   unfolding end_stopping
-  end_stopping-outs w sr (init_ok st) a = refl
-  end_stopping-outs w sr (init_err c) a = refl
-  end_stopping-outs w sr (next st) a = halt-outs sr (settle S w st false a) ∙ settle-outs w st false a
-  end_stopping-outs w sr stop_self a =
-      halt-outs sr (end_generation S w normal a) ∙ end_generation-outs w normal a
-  end_stopping-outs w sr (fail c) a =
-      halt-outs sr (end_generation S w (failed c) a) ∙ end_generation-outs w (failed c) a
+  end_stopping-kept w sr (init_ok st) a = refl
+  end_stopping-kept w sr (init_err c) a = refl
+  end_stopping-kept w sr (next st) a = halt-kept sr (settle S w st false a) ∙ settle-kept w st false a
+  end_stopping-kept w sr stop_self a =
+      halt-kept sr (end_generation S w normal a) ∙ end_generation-kept w normal a
+  end_stopping-kept w sr (fail c) a =
+      halt-kept sr (end_generation S w (failed c) a) ∙ end_generation-kept w (failed c) a
 
-  end_phase-outs : (w : S.Worker) (r : ResultOf S) (ph : Phase) (a : Acc S)
-      → outs (end_phase S w r ph a).st ≡ outs a.st
+  end_phase-kept : (w : S.Worker) (r : ResultOf S) (ph : Phase) (a : Acc S)
+      → kept (end_phase S w r ph a).st ≡ kept a.st
   unfolding end_phase
-  end_phase-outs w r active a = end_active-outs w r a
-  end_phase-outs w r (stopping sr) a = end_stopping-outs w sr r a
-  end_phase-outs w r (stopped sr) a = refl
+  end_phase-kept w r active a = end_active-kept w r a
+  end_phase-kept w r (stopping sr) a = end_stopping-kept w sr r a
+  end_phase-kept w r (stopped sr) a = refl
 
-  tick_end_at-outs : (w : S.Worker) (r : ResultOf S) (σ : State S)
-      → outs (tick_end_at S w r σ).state ≡ outs σ
-  unfolding tick_end_at idle outs
-  tick_end_at-outs w r σ =
-      cond_holds (λ (x : Result S (Out S)). outs x.state ≡ outs σ)
+  tick_end_at-kept : (w : S.Worker) (r : ResultOf S) (σ : State S)
+      → kept (tick_end_at S w r σ).state ≡ kept σ
+  unfolding tick_end_at idle kept
+  tick_end_at-kept w r σ =
+      cond_holds (λ (x : Result S (Out S)). kept x.state ≡ kept σ)
         (allowed_life S σ.phase (σ.worker w).life r)
-        (end_phase-outs w r σ.phase _) refl
+        (end_phase-kept w r σ.phase _) refl
 
-  tick_end_of-outs : (r : ResultOf S) (σ : State S) (o : Option S.Worker)
-      → outs (tick_end_of S r σ o).state ≡ outs σ
+  tick_end_of-kept : (r : ResultOf S) (σ : State S) (o : Option S.Worker)
+      → kept (tick_end_of S r σ o).state ≡ kept σ
   unfolding tick_end_of idle
-  tick_end_of-outs r σ none = refl
-  tick_end_of-outs r σ (some w) = tick_end_at-outs w r σ
+  tick_end_of-kept r σ none = refl
+  tick_end_of-kept r σ (some w) = tick_end_at-kept w r σ
 
-  tick_end-outs : (r : ResultOf S) (σ : State S) → outs (tick_end S r σ).state ≡ outs σ
+  tick_end-kept : (r : ResultOf S) (σ : State S) → kept (tick_end S r σ).state ≡ kept σ
   unfolding tick_end
-  tick_end-outs r σ = tick_end_of-outs r σ σ.running
+  tick_end-kept r σ = tick_end_of-kept r σ σ.running
 
   -- ── Sections 5.4, 5.5, 5.7: Advance, Inject, Shutdown ─────────────────────
+
+
+  halt_if_stopping-kept : (ph : Phase) (a : Acc S)
+      → kept (halt_if_stopping S ph a).st ≡ kept a.st
+  unfolding halt_if_stopping
+  halt_if_stopping-kept active a = refl
+  halt_if_stopping-kept (stopping sr) a = halt-kept sr a
+  halt_if_stopping-kept (stopped sr) a = refl
+
+  do_inject-kept : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → kept (do_inject S r w m σ).state ≡ kept σ
+  unfolding do_inject fresh idle
+  do_inject-kept r w m σ =
+      cond_holds (λ (x : Result S (HostOutOf S)). kept x.state ≡ kept σ) (is_none σ.running)
+        (halt_if_stopping-kept _ _ ∙ deliver-kept (to_addr r w) m σ) refl
+
+  do_shutdown-kept : (σ : State S) → kept (do_shutdown S σ).state ≡ kept σ
+  unfolding do_shutdown uar.Uar.Step.shut_result fresh idle kept
+  do_shutdown-kept σ =
+      cond_holds (λ (x : Result S (HostOutOf S)). kept x.state ≡ kept σ) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). kept x.state ≡ kept σ) (is_stopped σ.phase)
+          refl (halt-kept host_shutdown (fresh S σ)))
+        refl
+
+  -- ── The three lists alone ─────────────────────────────────────────────────
+
+  -- What keeps the clock and the lists keeps the lists.
+  outs-kept : (σ τ : State S) → kept τ ≡ kept σ → outs τ ≡ outs σ
+  unfolding kept outs
+  outs-kept σ τ p = ap (λ (k : Kept S). (k.outbox, k.emitted, k.drained)) p
+
+  tick_begin-outs : (pick : Pick S) (σ : State S) → outs (tick_begin S pick σ).state ≡ outs σ
+  tick_begin-outs pick σ = outs-kept σ (tick_begin S pick σ).state (tick_begin-kept pick σ)
+
+  ctx_send-outs : (d : DestOf S) (m : S.Msg) (σ : State S) → outs (ctx_send S d m σ).state ≡ outs σ
+  ctx_send-outs d m σ = outs-kept σ (ctx_send S d m σ).state (ctx_send-kept d m σ)
+
+  tick_end-outs : (r : ResultOf S) (σ : State S) → outs (tick_end S r σ).state ≡ outs σ
+  tick_end-outs r σ = outs-kept σ (tick_end S r σ).state (tick_end-kept r σ)
+
+  do_inject-outs : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → outs (do_inject S r w m σ).state ≡ outs σ
+  do_inject-outs r w m σ = outs-kept σ (do_inject S r w m σ).state (do_inject-kept r w m σ)
+
+  do_shutdown-outs : (σ : State S) → outs (do_shutdown S σ).state ≡ outs σ
+  do_shutdown-outs σ = outs-kept σ (do_shutdown S σ).state (do_shutdown-kept σ)
+
+  -- Advance moves the clock, and keeps the lists.
 
   do_advance-outs : (dt : ℕ) (σ : State S) → outs (do_advance S dt σ).state ≡ outs σ
   unfolding do_advance uar.Uar.Step.adv_result fresh idle outs
@@ -378,30 +443,80 @@ mod _ (S : Spec) where
           refl
           (cond_holds (λ (x : Result S (HostOutOf S)). outs x.state ≡ outs σ)
             (ltb (S.time_max - σ.now) dt)
-            (halt-outs counter_exhausted (fresh S σ)) refl))
+            (outs-kept σ (halt S counter_exhausted (fresh S σ)).st
+              (halt-kept counter_exhausted (fresh S σ)))
+            refl))
         refl
 
-  halt_if_stopping-outs : (ph : Phase) (a : Acc S)
-      → outs (halt_if_stopping S ph a).st ≡ outs a.st
-  unfolding halt_if_stopping
-  halt_if_stopping-outs active a = refl
-  halt_if_stopping-outs (stopping sr) a = halt-outs sr a
-  halt_if_stopping-outs (stopped sr) a = refl
+  -- ── The clock ─────────────────────────────────────────────────────────────
 
-  do_inject-outs : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
-      → outs (do_inject S r w m σ).state ≡ outs σ
-  unfolding do_inject fresh idle
-  do_inject-outs r w m σ =
-      cond_holds (λ (x : Result S (HostOutOf S)). outs x.state ≡ outs σ) (is_none σ.running)
-        (halt_if_stopping-outs _ _ ∙ deliver-outs (to_addr r w) m σ) refl
+  -- The input is Advance.
+  unfoldable pub is_advance : Input S → Bool
+  is_advance (of_step i) = false
+  is_advance (of_host (advance_in dt)) = true
+  is_advance (of_host (inject_in r w m e)) = false
+  is_advance (of_host drain_in) = false
+  is_advance (of_host shutdown_in) = false
 
-  do_shutdown-outs : (σ : State S) → outs (do_shutdown S σ).state ≡ outs σ
-  unfolding do_shutdown uar.Uar.Step.shut_result fresh idle outs
-  do_shutdown-outs σ =
-      cond_holds (λ (x : Result S (HostOutOf S)). outs x.state ≡ outs σ) (is_none σ.running)
-        (cond_holds (λ (x : Result S (HostOutOf S)). outs x.state ≡ outs σ) (is_stopped σ.phase)
-          refl (halt-outs host_shutdown (fresh S σ)))
+  ctx_emit-now : (o : S.Out) (σ : State S) → (ctx_emit S o σ).state.now ≡ σ.now
+  unfolding ctx_emit idle
+  ctx_emit-now o σ =
+      cond_holds (λ (x : Result S (Out S)). x.state.now ≡ σ.now)
+        (in_step_of S σ σ.running)
+        (cond_holds (λ (x : Result S (Out S)). x.state.now ≡ σ.now)
+          (ltb (length σ.outbox) S.k_out)
+          refl refl)
         refl
+
+  do_drain-now : (σ : State S) → (do_drain S σ).state.now ≡ σ.now
+  unfolding do_drain idle
+  do_drain-now σ =
+      cond_holds (λ (x : Result S (HostOutOf S)). x.state.now ≡ σ.now) (is_none σ.running)
+        refl refl
+
+  -- No input of a step moves the clock.
+  step-now : (pick : Pick S) (i : StepInput S) (σ : State S)
+      → (step S pick i σ).state.now ≡ σ.now
+  unfolding step kept
+  step-now pick tick_begin_in σ = ap (λ (k : Kept S). k.now) (tick_begin-kept pick σ)
+  step-now pick (ctx_send_in d m e) σ = ap (λ (k : Kept S). k.now) (ctx_send-kept d m σ)
+  step-now pick (ctx_emit_in o) σ = ctx_emit-now o σ
+  step-now pick (tick_end_in r) σ = ap (λ (k : Kept S). k.now) (tick_end-kept r σ)
+
+  -- Only Advance moves the clock.
+  pub apply-now : (pick : Pick S) (inp : Input S) (a : Acc S)
+      → is_advance inp ≡ false
+      → (apply S pick inp a).st.now ≡ a.st.now
+  unfolding apply host is_advance kept
+  apply-now pick (of_step i) a na = step-now pick i a.st
+  apply-now pick (of_host (advance_in dt)) a na = clash refl na
+  apply-now pick (of_host (inject_in r w m e)) a na =
+      ap (λ (k : Kept S). k.now) (do_inject-kept r w m a.st)
+  apply-now pick (of_host drain_in) a na = do_drain-now a.st
+  apply-now pick (of_host shutdown_in) a na = ap (λ (k : Kept S). k.now) (do_shutdown-kept a.st)
+
+  -- halt does not move the clock.
+  pub halt-now : (r : StopReason) (a : Acc S) → (halt S r a).st.now ≡ a.st.now
+  unfolding kept
+  halt-now r a = ap (λ (k : Kept S). k.now) (halt-kept r a)
+
+  -- Advance does not move the clock back.
+  pub advance-later : (dt : ℕ) (σ : State S)
+      → ltb σ.now (suc (do_advance S dt σ).state.now) ≡ true
+  unfolding do_advance uar.Uar.Step.adv_result fresh idle
+  advance-later dt σ =
+      cond_holds (λ (x : Result S (HostOutOf S)). ltb σ.now (suc x.state.now) ≡ true)
+        (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). ltb σ.now (suc x.state.now) ≡ true)
+          (is_stopped σ.phase)
+          (ltb-self σ.now)
+          (cond_holds (λ (x : Result S (HostOutOf S)). ltb σ.now (suc x.state.now) ≡ true)
+            (ltb (S.time_max - σ.now) dt)
+            (subst (λ (n : ℕ). ltb σ.now (suc n) ≡ true)
+              (sym (halt-now counter_exhausted (fresh S σ)))
+              (ltb-self σ.now))
+            (leb-plus σ.now dt)))
+        (ltb-self σ.now)
 
   -- ── I-12 ──────────────────────────────────────────────────────────────────
 

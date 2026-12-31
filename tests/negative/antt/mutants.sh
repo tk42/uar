@@ -50,7 +50,7 @@ mutants=(
   # I-12: each breaks drained ++ outbox = emitted
   "emit-without-record|src/Uar/Step.antt|s/outbox = σ.outbox ++ \[ o \]; emitted = σ.emitted ++ \[ o \] }/outbox = σ.outbox ++ [ o ] }/|ctx_emit-balanced"
   "drain-keeps-outbox|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.drained ++ σ.outbox }/|do_drain-balanced"
-  "halt-clears-outbox|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = []; outbox = [];/|halt-outs"
+  "halt-clears-outbox|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = []; outbox = [];/|halt-kept"
   # S-11: each breaks that Drained returns what Drain adds to `drained`
   "drain-answers-nothing|src/Uar/Step.antt|s/out = drained_out σ.outbox;/out = drained_out [];/|do_drain-drawn"
   "drain-drops-earlier|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.outbox; outbox = [] }/|do_drain-drawn"
@@ -145,6 +145,19 @@ mutants=(
   "escalate-notifies-normal|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Down.antt,src/Uar/Due.antt,src/Uar/Local.antt,src/Uar/Outputs.antt,src/Uar/Running.antt,src/Uar/Subtree.antt|s/(a.st.worker x).gen shutdown/(a.st.worker x).gen normal/g|notify_all-at"
   "slot-holds-next-generation|src/Uar/Pending.antt|s/Among (exited x g r) (apply S pick inp (fresh S σ)).log/Among (exited x (suc g) r) (apply S pick inp (fresh S σ)).log/|pending-exited"
   "emptied-only-by-handing|src/Uar/Pending.antt|s/⊎ Left S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen)/⊎ Handed S (apply S pick inp (fresh S σ)).log v (σ.worker v).gen x s)/|pending-fate"
+  # S-8: the first two change the model (an attempt is not recorded; the
+  # window of the policy is one shorter than W); the others change what the
+  # theorems claim (the tally is kept across periods; one fewer than R in a
+  # window; a period ends only when the runtime stops; the tally counts
+  # nothing, which the evaluation of Uar/Example.antt notices; no Decided
+  # after an Exited)
+  "attempt-not-recorded|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Budget.antt,src/Uar/Subtree.antt,src/Uar/Window.antt|s/history = recent σ.now (S.window \\([st]\\)) (σ.sup \\([st]\\)).history ++ \\[ σ.now \\]/history = recent σ.now (S.window \\1) (σ.sup \\2).history/|marked-mine"
+  "policy-window-shorter|src/Uar/Types.antt|s/recent now win (t ∷ h) = cond (ltb (now - t) win)/recent now win (t ∷ h) = cond (ltb (suc (now - t)) win)/|within-recent"
+  "tally-across-periods|src/Uar/Window.antt|s/tick s n (sup_exited t) l = cond (covers S t s) \\[\\] l/tick s n (sup_exited t) l = l/|held-moves"
+  "window-holds-fewer|src/Uar/Window.antt|s/(tally S s tr \\[\\]))) (suc (S.max_restarts s)) ≡ true/(tally S s tr []))) (S.max_restarts s) ≡ true/|window-budget"
+  "period-ends-only-at-stop|src/Uar/Window.antt|s/ends s (sup_exited t) = covers S t s/ends s (sup_exited t) = false/|lowered-up"
+  "tally-counts-nothing|src/Uar/Window.antt|s/tick s n (decided t c d) l = ite (S.dec_sup t s) (choose d l (l ++ \\[ n \\]) l) l/tick s n (decided t c d) l = l/|scenario-tally-is"
+  "no-decision-after-exit|src/Uar/Window.antt|s/is_halt (exited w g r) = false/is_halt (exited w g r) = true/|closing-moves"
   # BW-3: each changes the bound, or what "has begun init" means
   "bw3-one-tick-short|src/Uar/Delivery.antt|s/+ k) (ticks S ops)\$/+ k) (suc (ticks S ops))/|delivers"
   "bw3-init-not-counted|src/Uar/Delivery.antt|s/(j + flag (is_new S (a.st.worker w).life)) + k)/(j + zero) + k)/|delivers"

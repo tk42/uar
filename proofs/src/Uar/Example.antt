@@ -27,6 +27,7 @@ from uar.Uar.Tree use WellFormed
 from uar.Uar.Types use
     Phase, Spec, escalate, failed, front, host_shutdown, init, is_stopped, permanent, pos,
     restart, root_restart_limit, shutdown, stopped
+from uar.Uar.Window use stamp, tally, tick, timed
 
 pub data W : Type 0 where
   wa wb : W
@@ -223,6 +224,32 @@ scenario-halted : Halted spec scenario-end.st
 unfolding is_stopped
 scenario-halted =
     (stopped-halted spec spec-wf scenario-end.st scenario-inv (ap is_stopped scenario-phase-is)).1
+
+-- S-8 on this run. After the first nine inputs `wb` has failed and has been
+-- restarted, at the time 0: the tally of the root holds this attempt. The
+-- budget is one restart in a window of 5. The second failure comes at the
+-- time 3, so it is no attempt, and at the end of the run, after
+-- RuntimeStopped, the tally is empty.
+scenario-first : List (Input spec)
+scenario-first = [
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_step tick_begin_in,
+  of_step (tick_end_in (init_ok 0)),
+  of_host (inject_in tt wb (job 7) refl),
+  of_step tick_begin_in,
+  of_step (ctx_emit_in 7),
+  of_step (ctx_send_in (to_addr tt wa) ping refl),
+  of_step (tick_end_in (fail 9))
+]
+
+scenario-tally-is : tally spec tt (timed spec front scenario-first (init spec)) [] ≡ [ 0 ]
+unfolding model scenario-first tally tick timed stamp
+scenario-tally-is = refl
+
+scenario-tally-end : tally spec tt (timed spec front scenario (init spec)) [] ≡ []
+unfolding model scenario tally tick timed stamp
+scenario-tally-end = refl
 
 -- ── The same run, as operations of the host ─────────────────────────────────
 -- The host calls tick, inject, advance, drain and shutdown. Each tick says
