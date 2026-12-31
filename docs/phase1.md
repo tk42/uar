@@ -2,11 +2,11 @@
 
 Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、その上で不変条件と性質を証明する段階である。本書は、何をモデルにしたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。証明したのは、実行キューの補題、不変条件 I-4、I-5、I-6、I-7、I-8、I-9、I-12、I-3 のうち容量の部分、そして I-6 から出る TickBegin の性質である。残りの不変条件(I-1、I-2、I-3 の順序の部分、I-10、I-11)、S-1〜S-11、BW-1〜BW-3 は未証明である。
+**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。ホスト操作(`tick` ほか)と整形式な入力列も定義した。証明したのは、実行キューの補題、不変条件 I-4、I-5、I-6、I-7、I-8、I-9、I-12、I-3 のうち容量の部分、I-6 から出る TickBegin の性質、そしてホスト操作の入力が Invalid にならないことである。残りの不変条件(I-1、I-2、I-3 の順序の部分、I-10、I-11)、S-1〜S-11、BW-1〜BW-3 は未証明である。
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52886573253](https://github.com/tk42/uar/actions/runs/52886573253) で、`proofs/` の 850 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52888704258](https://github.com/tk42/uar/actions/runs/52888704258) で、`proofs/` の 927 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -25,6 +25,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 | `Uar/Mailbox.antt` | I-4 と、I-3 の容量の部分の証明 | §7 |
 | `Uar/Subtree.antt` | I-9 の証明 | §7 |
 | `Uar/Down.antt` | I-8 の証明 | §7 |
+| `Uar/Host.antt` | ホスト操作、操作の列から入力列への展開、ホスト向け出力。操作の入力が Invalid にならないことの証明 | §3.3 |
 | `Uar/Example.antt` | 小さなツリー(Supervisor 1つ)と、その上での実行 | — |
 | `Uar/Nested.antt` | 2段のツリーと、その上での実行 | — |
 
@@ -119,6 +120,25 @@ I-8 を保つには、I-8 のほかに次の2つが要った。どちらも不�
 
 この「世代を持たないワーカーにしか始まらない」は、世代の一意性(I-1、I-2)の証明でも要る。
 
+**ホスト操作と整形式な入力列(`Uar/Host.antt` の `reachable-taken` と `reachable-rest`)。** ホスト操作は、`tick` と、ホスト入力1つ(advance、inject、drain、shutdown)である。`tick` は、その tick でアクターが何をするかを引数に持つ(`Actors`)。init に対しては結果(InitOk か InitErr)を、step に対しては、渡されたワーカー、状態、イベントに応じた ctx 呼出しの列と結果(Next、Stop、Fail)を返す関数である。tick ごとに別の `Actors` を与えられるので、アクターの振る舞いについては何も仮定していない。
+
+操作が表す入力の列は、状態に依存する(`inputs`)。TickBegin の内部出力が StartInit なら TickEnd が1つ続き、StartStep なら ctx 呼出しと TickEnd が続き、NoStep なら何も続かない。整形式な入力列は、操作の列をこうして展開したもの(`flatten`)として定義した。操作の列の実行(`play`)は、展開した入力列の実行(`run`)に等しい(`play-run`)。したがって、任意の入力列について証明した不変条件は、任意の操作の列の後でも成り立つ(`played`)。
+
+証明したのは次の2つである。初期状態から、任意のスケジューラ、任意の操作の列、任意のアクターの振る舞いについて成り立つ。前提は `WellFormed` だけである。
+
+- 展開した入力のどれも、Invalid と答えられない(`reachable-taken`)。
+- どの操作の後でも、Runtime は step の間にある(`reachable-rest`)。`running = None` で、Stopping でない。
+
+ホスト向けの出力も定義した(`answer`)。`tick` は、終了時に Stopped なら Stopped、そうでなく init か step を実行したなら Progress、そうでなければ Idle を返す(§3.3 の規則)。
+
+証明の途中で、モデルについて次のことを確かめた。
+
+- init を始めた `tick` の TickEnd が受理されることは、I-7 から出る。Stopping の間は init の結果を受け取らないが、init の実行中に Stopping になることはない。
+- step の中でカウンタが尽きて Stopping になっても、その後の ctx 呼出しと TickEnd は Invalid にならない。送信は Stopped(m) として返り、TickEnd は結果を記録してから halt する。
+- モデルの `shutdown` の出力には、終了時に Stopped でない場合の枝(Invalid)がある。この枝には到達しない。halt の後の phase は必ず Stopped である。
+
+逆向きは証明していない。つまり「どの入力も Invalid と答えられない入力列は、ある操作の列の展開である」は示していない。以後の定理は操作の列について述べるので、いまのところ使う場面がない。
+
 **実行キューの補題(`Uar/Queue.antt`)。** 判定可能な等号を持つ任意のワーカー型について証明した。Phase 0 の項目7で未確認として残した「ワーカーを固定しない証明の書きやすさ」は、この範囲では問題がなかった。
 
 - `enqueue` は、キューに無かったワーカーをちょうど1回入れ、すでにあるワーカーの回数を変えず、他のワーカーの回数も変えない。
@@ -142,6 +162,14 @@ I-8 を保つには、I-8 のほかに次の2つが要った。どちらも不�
 
 2つ目の実行は、`wb` を優先するスケジューラで行った。遷移関数が `pick` を引数に取ることの確認でもある。
 
+1つ目の実行は、ホスト操作の列としても書いた(`scenario-ops`)。
+
+| 定理 | 確かめたこと |
+| --- | --- |
+| `scenario-ops-inputs` | 12個の操作を展開すると、1つ目の実行の入力列(22個)にちょうど一致する。どの `tick` にいくつの入力が続くかは、状態から計算される |
+| `scenario-answers-is` | ホストが受け取る結果の列。根が再起動を諦めた `tick` は、その理由で Stopped を返す。その後の `drain` は出力を返し、`shutdown` は最初の停止理由を返す |
+| `quiet-answers-is` | 実行待ちのワーカーが無いときの `tick` は Idle を返す。停止後の `tick` は Stopped を返す |
+
 2段のツリーでも実行した(`Uar/Nested.antt`)。根 `top` の下にワーカー `wa` と Supervisor `mid` があり、`mid` の下にワーカー `wb` と `wc` がある。`wa` は `wc` を watch する。どの Supervisor も、5 の窓の中で再起動を1回まで許す。このツリーが `WellFormed` を満たすことを `spec-wf` で示した。`chain` の、祖先の列が空でない場合の実例になる。
 
 | 定理 | 確かめたこと |
@@ -158,8 +186,8 @@ I-8 を保つには、I-8 のほかに次の2つが要った。どちらも不�
 
 ### 1.3 成功が空虚でないことの確認
 
-- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`Queue` の補題2つ、`scenario-log-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
-- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は34通りで、すべて拒否された。
+- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-good`(I-4 と I-3 の容量)、`reachable-told`(I-8)、`reachable-tidy`(I-9)、`reachable-balanced`(I-12)、`reachable-taken`(ホスト操作)、`Queue` の補題2つ、`scenario-log-is`、`scenario-answers-is`、`coalesce-down`、`nested-log-is` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
+- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は42通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
   - 2段のツリーでの評価が見つけるもの: 部分木の再起動で、部分木の外のワーカーも始める(`opening-log-is`)、エスカレーションで、部分木の外のワーカーも終了させる(`opening-log-is`)、部分木を宣言順に終了させる(`rootfail-log-is`)、部分木を落とすときに履歴を残す(`opening-mid-history`)。
   - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-outs`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
@@ -169,6 +197,8 @@ I-8 を保つには、I-8 のほかに次の2つが要った。どちらも不�
   - I-3 と I-4 の証明が見つけるもの: 満杯の検査をしない(`deliver_live-each`)、取り出したメッセージを mailbox に残す(`begin_ready-each`)。
   - I-9 の証明が見つけるもの: 部分木を落とすときに履歴を残す(`lower-in-history`)、halt が Supervisor を落とさない(`halt-tidy`)、エスカレーションの再起動を、落とした Supervisor 自身に記録させる(`climb-tidy`)、エスカレーションが部分木のワーカーを終了させない(`kill_subtree-tidy`)、部分木ではなく祖先を稼働中に戻す(`raise-in`)。
   - I-8 の証明が見つけるもの: 世代の終了で理由を記録しない(`ended-last`)、watch していない相手の終了を通知する(`notify_one-told`)、再起動で世代番号を進めない(`start_worker-told`)、slot の上書きで古い世代と理由を残す(`notify_slot-told`)。
+  - ホスト操作の証明が見つけるもの: 停止後の TickBegin を Invalid にする(`tick_begin-begun`)、Stopping の間の TickEnd を受け取らない(`allowed-running`)、Outbox が満杯のときの emit を Invalid にする(`ctx_emit-mid`)、`shutdown` が停止理由を返さない(`shut_out-valid`)、`tick` が init を step の結果で終える(`init_result-is`)、`tick` が ctx 呼出しの前に TickEnd を送る(`body-taken`)。
+  - ホスト向け出力の評価が見つけるもの: 停止した `tick` が Progress を返す(`scenario-answers-is`)、何も実行しなかった `tick` が Progress を返す(`quiet-answers-is`)。
   - 補題が見つけるもの: キューに二重に入れる。
 
 ## 2. モデル化で決めたこと
@@ -188,12 +218,14 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 | 9 | 満杯の判定 | `|mailbox| < cap` のときだけ受理する。I-3 の下では `|mailbox| = cap` の判定と同じ |
 | 10 | StartInit | ワーカーと世代番号を運ぶ。runtime 識別子は Runtime のものなので省いた |
 | 11 | 数 | 標準ライブラリの単項の自然数。下記 §4 を参照 |
+| 12 | `tick` の中のアクター | `tick` が、その tick でのアクターの応答を引数に持つ。step の応答は、ctx 呼出しの列と結果である。呼出しの結果を見て次の呼出しを変える形にはしていない。遷移は決定的なので、ある状態から始まる tick でアクターが実際に行う呼出しの列は一つに決まり、その列を応答として与えれば同じ入力列になる。この対応は証明していない |
+| 13 | ホスト向け出力 | `tick` の結果(Progress、Idle、Stopped)を `HostOut` に加えた。操作の結果は `answer`、操作の列の結果は `answers` |
 
 ## 3. まだ無いもの
 
 - **証明。** I-1、I-2、I-3 の順序の部分、I-10、I-11、S-1〜S-11、BW-1〜BW-3。
 - **ツリーの整形式性の残り。** いまあるのは「どのワーカーも `workers` にちょうど1回現れる」と「祖先の列は、空であるか、親と親の祖先の列をつないだものである」の2つである。根が1つである、watches が自分自身を含まず重複しない、`cap ≥ 1`、`W ≥ 1` は、それを使う証明を書くときに `WellFormed` に加える。`Runtime::new` の検査(§2.2)に対応する。
-- **ホスト操作 `tick`。** いまあるのは入力1つごとの遷移である。TickBegin から TickEnd までをまとめた操作と、その結果(Progress、Idle、Stopped)は未定義である。整形式な入力列の定義(§3.3)もまだ無い。
+- **整形式性の逆向き。** Invalid と答えられない入力列が、必ず操作の列の展開であること(§1.1)。
 
 ## 4. 決める必要があること
 
@@ -201,8 +233,11 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 Rattle の契約からモデルを参照する(設計書 §14.1 の項目8)ときに、Rattle の整数がどちらの自然数に対応するかで、この選択は決まる可能性が高い。項目8の結果を見てから決める。算術を含まない不変条件(I-8、I-9)は済んだ。残る不変条件は、どれも数の順序か長さの比較を含む。
 
+項目8は Rattle のビルドを待つので、残りの証明をそれまで止めることはしない。順序についての事実を少数の補題(`Uar/Cases.antt` の `ltb-…` の形)にまとめ、不変条件の証明はその補題だけを使って書く。表現を変えることになった場合に書き直すのは、その補題である。この進め方で書けるかどうかは、最初の対象(世代番号が減らないこと)で確かめる。
+
 ## 5. 次の作業
 
-1. ホスト操作 `tick` と整形式な入力列を定義する。BW-1〜BW-3 の言明に要る。
-2. 数の表現を決めた後、I-1、I-2、I-3 の順序の部分、I-10、I-11 を証明する。
-3. S-1〜S-11、BW-1〜BW-3 に進む。
+1. 世代番号が減らないこと(S-1 の前半)と、「世代番号が同じで Live のままなら、その間に世代は終了していない」ことを証明する。BW-1 と、I-1、I-2 の両方で要る。
+2. BW-1 を、ホスト操作の列についての定理として述べ、証明する。
+3. I-1、I-2、I-3 の順序の部分、I-10、I-11 を証明する。
+4. 残りの S-1〜S-11、BW-2、BW-3 に進む。

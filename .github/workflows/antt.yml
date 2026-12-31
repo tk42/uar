@@ -113,6 +113,8 @@ jobs:
             uar.Uar.Mailbox.reachable-good \
             uar.Uar.Subtree.reachable-tidy \
             uar.Uar.Down.reachable-told \
+            uar.Uar.Host.reachable-taken \
+            uar.Uar.Example.scenario-answers-is \
             uar.Uar.Nested.nested-log-is
           do
             rattle/antt/target/release/antt-core --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
@@ -131,7 +133,7 @@ jobs:
           ANTT_CACHE_DIR: ${{ runner.temp }}/antt-cache
         run: |
           ../../rattle/antt/target/release/antt nf src/Spike.antt demo-events
-          for name in scenario-log scenario-phase scenario-drained; do
+          for name in scenario-log scenario-phase scenario-drained scenario-answers; do
             echo "== $name"
             ../../rattle/antt/target/release/antt nf src/Uar/Example.antt "$name"
           done

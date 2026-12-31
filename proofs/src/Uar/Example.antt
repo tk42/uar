@@ -5,14 +5,19 @@ from std.List use List, [], ◌∷◌
 from std.Logic use inl
 from std.Nat use ℕ
 from std.Option use Option, some
-from std.Path use ap, refl, subst, sym, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Io use
-    Input, Obs, a_worker, advance_in, ctx_emit_in, ctx_send_in, decided, down, drain_in,
-    ended_fail, ended_init_err, ended_init_ok, ended_next, exited, fail, init_err, init_ok,
-    inject_in, next, of_down, of_host, of_init, of_msg, of_step, restarted, runtime_stopped,
-    shutdown_in, start_step, step_began, step_ended, sup_exited, tick_begin_in, tick_end_in,
+    HostOut, Input, Obs, a_worker, accepted, adv_ok, advance_in, ctx_emit_in, ctx_send_in,
+    decided, down, drain_in, drained_out, ended_fail, ended_init_err, ended_init_ok, ended_next,
+    exited, fail, init_err, init_ok, inject_in, injected, next, of_down, of_host, of_init, of_msg,
+    of_step, restarted, runtime_stopped, shut_down, shutdown_in, start_step, step_began,
+    step_ended, sup_exited, tick_begin_in, tick_end_in, tick_idle, tick_progress, tick_stopped,
     to_addr
 from uar.Uar.Due use Queued, reachable-queued
+from uar.Uar.Host use
+    Actors, Call, Op, StepAnswer, Taken, answer_err, answer_fail, answer_next, answer_ok,
+    answer_stop, answers, call_emit, call_send, flatten, op_host, op_tick, play, play-run,
+    reachable-taken
 from uar.Uar.Model use model
 from uar.Uar.Queue use count
 from uar.Uar.Running use Halted, Inv, reachable-inv, stopped-halted
@@ -20,8 +25,8 @@ from uar.Uar.Step use Acc, fresh, run, step
 from uar.Uar.Subtree use Tidy, reachable-tidy
 from uar.Uar.Tree use WellFormed
 from uar.Uar.Types use
-    Phase, Spec, escalate, failed, front, init, is_stopped, permanent, pos, restart,
-    root_restart_limit, shutdown, stopped
+    Phase, Spec, escalate, failed, front, host_shutdown, init, is_stopped, permanent, pos,
+    restart, root_restart_limit, shutdown, stopped
 
 pub data W : Type 0 where
   wa wb : W
@@ -218,6 +223,99 @@ scenario-halted : Halted spec scenario-end.st
 unfolding is_stopped
 scenario-halted =
     (stopped-halted spec spec-wf scenario-end.st scenario-inv (ap is_stopped scenario-phase-is)).1
+
+-- ── The same run, as operations of the host ─────────────────────────────────
+-- The host calls tick, inject, advance, drain and shutdown. Each tick says
+-- what the actors do in it; which inputs it stands for is computed from the
+-- state. The inputs of these operations are the inputs of the run above.
+
+-- init ends with the state `n`
+starts : ℕ → Actors spec
+starts n = record { on_init = λ w g. answer_ok n; on_step = λ w st e. ([], answer_stop) }
+
+-- a step makes the calls `cs` and ends with `sa`
+does : List (Call spec) → StepAnswer ℕ ℕ → Actors spec
+does cs sa = record { on_init = λ w g. answer_err 0; on_step = λ w st e. (cs, sa) }
+
+pub scenario-ops : List (Op spec)
+scenario-ops = [
+  op_tick (starts 0),
+  op_tick (starts 0),
+  op_host (inject_in tt wb (job 7) refl),
+  op_tick (does [ call_emit 7, call_send (to_addr tt wa) ping refl ] (answer_fail 9)),
+  op_tick (does [] (answer_next 1)),
+  op_tick (starts 0),
+  op_tick (does [] (answer_next 2)),
+  op_host (advance_in 3),
+  op_host (inject_in tt wb (job 8) refl),
+  op_tick (does [] (answer_fail 4)),
+  op_host drain_in,
+  op_host shutdown_in
+]
+
+scenario-ops-inputs : flatten spec front scenario-ops (fresh spec (init spec)) ≡ scenario
+unfolding model scenario scenario-ops starts does
+scenario-ops-inputs = refl
+
+-- So the operations end where the run ends, with the same observations.
+scenario-ops-end : play spec front scenario-ops (fresh spec (init spec)) ≡ scenario-end
+unfolding scenario-end
+scenario-ops-end =
+    play-run spec front scenario-ops (fresh spec (init spec))
+    ∙ ap (λ (ins : List (Input spec)). run spec front ins (fresh spec (init spec)))
+        scenario-ops-inputs
+
+-- For `antt nf src/Uar/Example.antt NAME`.
+scenario-answers : List (HostOut M ℕ)
+unfolding model scenario-ops starts does
+scenario-answers = answers spec front scenario-ops (fresh spec (init spec))
+
+-- What the host is told (section 3.3). The tick in which the root gives up
+-- answers Stopped with that reason; the drain after it still hands out the
+-- output; the shutdown after it answers with the first reason.
+scenario-answers-is : answers spec front scenario-ops (fresh spec (init spec)) ≡ [
+    tick_progress,
+    tick_progress,
+    injected accepted,
+    tick_progress,
+    tick_progress,
+    tick_progress,
+    tick_progress,
+    adv_ok,
+    injected accepted,
+    tick_stopped root_restart_limit,
+    drained_out [ 7 ],
+    shut_down root_restart_limit
+  ]
+unfolding model scenario-ops starts does
+scenario-answers-is = refl
+
+-- No input of these operations is answered Invalid: the theorem for all rows
+-- of operations is used here, and the operations are not evaluated.
+scenario-ops-taken :
+    Taken spec front (flatten spec front scenario-ops (fresh spec (init spec)))
+      (fresh spec (init spec))
+scenario-ops-taken = reachable-taken spec spec-wf front scenario-ops
+
+-- With nothing due, a tick is idle. After the stop, a tick says so.
+quiet-ops : List (Op spec)
+quiet-ops = [
+  op_tick (starts 0),
+  op_tick (starts 0),
+  op_tick (starts 0),
+  op_host shutdown_in,
+  op_tick (starts 0)
+]
+
+quiet-answers-is : answers spec front quiet-ops (fresh spec (init spec)) ≡ [
+    tick_progress,
+    tick_progress,
+    tick_idle,
+    shut_down host_shutdown,
+    tick_stopped host_shutdown
+  ]
+unfolding model quiet-ops starts
+quiet-answers-is = refl
 
 -- ── A second run: two exits of one target, one Down ─────────────────────────
 -- The scheduler is a parameter of the transition function. This one takes `wb`

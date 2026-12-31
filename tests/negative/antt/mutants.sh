@@ -74,6 +74,16 @@ mutants=(
   "notify-unwatched|src/Uar/Step.antt|s/^        (cond (pos (count S.dec_worker x (S.watches v)))\$/        (cond true/|notify_one-told"
   "restart-same-generation|src/Uar/Step.antt|s/^                    gen = suc (σ.worker x).gen;\$/                    gen = (σ.worker x).gen;/|start_worker-told"
   "overwrite-keeps-old-exit|src/Uar/Step.antt|s/a = on_state (put_slot v x (pending s g r)) a/a = on_state (put_slot v x (pending s g' r')) a/|notify_slot-told"
+  # host operations: an input of an operation that is answered Invalid
+  "tick-refused-after-stop|src/Uar/Step.antt|s/(cond (is_stopped σ.phase) (idle no_step σ) (begin_pick σ (pick σ.queue)))/(cond (is_stopped σ.phase) (idle invalid σ) (begin_pick σ (pick σ.queue)))/|tick_begin-begun"
+  "no-end-while-stopping|src/Uar/Step.antt|s/allowed (stopping sr) stg r = fits_step stg r/allowed (stopping sr) stg r = false/|allowed-running"
+  "emit-refused-when-full|src/Uar/Step.antt|s/(idle (emit_result (emit_full o)) σ))/(idle invalid σ))/|ctx_emit-mid"
+  "shutdown-without-reason|src/Uar/Step.antt|s/shut_out (stopped r) = shut_down r/shut_out (stopped r) = host_invalid/|shut_out-valid"
+  "init-ends-as-step|src/Uar/Host.antt|s/init_result (answer_ok st) = init_ok st/init_result (answer_ok st) = next st/|init_result-is"
+  "end-before-calls|src/Uar/Host.antt|s/body (c ∷ cs) r = call_input c ∷ body cs r/body (c ∷ cs) r = of_step (tick_end_in r) ∷ call_input c ∷ body cs r/|body-taken"
+  # host operations: what the host is told
+  "stopped-tick-says-progress|src/Uar/Host.antt|s/tick_out ran (stopped r) = tick_stopped r/tick_out ran (stopped r) = cond ran tick_progress tick_idle/|scenario-answers-is"
+  "idle-tick-says-progress|src/Uar/Host.antt|s/tick_out ran active = cond ran tick_progress tick_idle/tick_out ran active = tick_progress/|quiet-answers-is"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

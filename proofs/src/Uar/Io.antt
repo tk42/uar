@@ -108,6 +108,9 @@ pub data Obs (Worker Sup Code : Type 0) : Type 0 where
   runtime_stopped : StopReason → Obs Worker Sup Code
 
 pub data HostOut (Msg Out : Type 0) : Type 0 where
+  tick_progress : HostOut Msg Out
+  tick_idle : HostOut Msg Out
+  tick_stopped : StopReason → HostOut Msg Out
   adv_ok : HostOut Msg Out
   adv_stopped : StopReason → HostOut Msg Out
   injected : SendResult Msg → HostOut Msg Out
