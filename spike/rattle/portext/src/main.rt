@@ -1,0 +1,38 @@
+//! Phase 0 の項目10: 形(b)に外部のクレートを足したもの。
+//!
+//! `main` と核は Rattle、枠の読み書きは外部の Rust(`../wire.rs`)で、その Rust が crates.io の
+//! クレートを使う。枠と終了コードは `../portd/src/main.rt` と同じである。
+
+use uar_port::{answer, Core};
+
+#[rust_path = "wire"]
+unsafe extern "Rust" {
+    #[rust_name = "fill"]
+    safe fn fill(buffer: &mut [u8]) -> bool;
+
+    #[rust_name = "length"]
+    safe fn length(header: &[u8]) -> u32;
+
+    #[rust_name = "emit"]
+    safe fn emit(reply: &[u8]) -> bool;
+}
+
+fn main() -> u8 {
+    let mut core = Core::new(16);
+    let mut header = [0u8; 4];
+    let mut request = [0u8; 9];
+    loop {
+        if !fill(&mut header) {
+            return 0;
+        }
+        if length(&header) != 9 {
+            return 2;
+        }
+        if !fill(&mut request) {
+            return 3;
+        }
+        if !emit(&answer(&mut core, request)) {
+            return 4;
+        }
+    }
+}

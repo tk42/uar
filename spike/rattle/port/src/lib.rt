@@ -1,0 +1,96 @@
+//! Phase 0 の項目10: プロセスの境界の内側に置く核。
+//!
+//! 別のプロセスが `inject`、`tick`、`drain` の順に呼ぶ形を、有界 FIFO 2つで最小に作った。
+//! `tick` は inbox の最古のメッセージを1つ取り出し、そのまま outbox に入れる。outbox が
+//! 満杯なら何もしない。I/O はしない。クレート全体が `#[total]` で、契約は項目3 のモデル関数
+//! `push` と `pop` で述べる。`answer` は要求の枠1つを核に渡して応答の枠を作る。これを標準
+//! 入出力につなぐ殻は `../portd` にある。
+
+#![total]
+
+use uar_fifo::Fifo;
+
+#[derive(Drop)]
+pub struct Core {
+    inbox: Fifo<u64>,
+    outbox: Fifo<u64>,
+}
+
+impl Core {
+    pub fn new(cap: usize) -> Core
+        ensures { (result.inbox ≡ ([], cap)) × (result.outbox ≡ ([], cap)) }
+    {
+        Core { inbox: Fifo::new(cap), outbox: Fifo::new(cap) }
+    }
+
+    /// メッセージを inbox に入れる。満杯なら何も変えず、メッセージを返す。
+    pub fn inject(&mut self, message: u64) -> Result<(), u64>
+        ensures moved { (result, self.new.inbox) ≡ specs.push self.old.inbox message }
+        ensures kept { self.new.outbox ≡ self.old.outbox }
+    {
+        self.inbox.push(message)
+    }
+
+    /// 1ステップ進める。メッセージを1つ運んだら true。
+    pub fn tick(&mut self) -> bool
+        ensures { (result, (self.new.inbox, self.new.outbox)) ≡ specs.tick self.old.inbox self.old.outbox }
+    {
+        if self.outbox.is_full() {
+            return false;
+        }
+        match self.inbox.pop() {
+            None => false,
+            Some(message) => {
+                match self.outbox.push(message) {
+                    Ok(()) => {}
+                    Err(_) => {}
+                }
+                true
+            }
+        }
+    }
+
+    /// outbox の最古の出力を取り出す。空なら `None`。
+    pub fn drain(&mut self) -> Option<u64>
+        ensures moved { (result, self.new.outbox) ≡ specs.pop self.old.outbox }
+        ensures kept { self.new.inbox ≡ self.old.inbox }
+    {
+        self.outbox.pop()
+    }
+}
+
+fn flag(done: bool) -> u8 {
+    if done { 0 } else { 1 }
+}
+
+fn shown(taken: Option<u64>) -> (u8, u64) {
+    match taken {
+        Some(value) => (0, value),
+        None => (1, 0),
+    }
+}
+
+/// 要求1つを核に渡し、応答の枠を作る。要求と応答の形は `../portd/src/main.rt` の先頭にある。
+pub fn answer(core: &mut Core, request: [u8; 9]) -> [u8; 13] {
+    let value = u64::from_be_bytes([
+        request[1], request[2], request[3], request[4], request[5], request[6], request[7], request[8],
+    ]);
+    let (status, output) = match request[0] {
+        1 => (flag(core.inject(value).is_ok()), 0),
+        2 => (flag(core.tick()), 0),
+        3 => shown(core.drain()),
+        4 => {
+            if core.inject(value).is_ok() {
+                core.tick();
+                shown(core.drain())
+            } else {
+                (1, 0)
+            }
+        }
+        _ => (255, 0),
+    };
+    let bytes = output.to_be_bytes();
+    [
+        0, 0, 0, 9, status, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]
+}

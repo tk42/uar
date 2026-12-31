@@ -1,0 +1,25 @@
+-- Phase 0 の項目10 の仕様。キューのモデル関数は項目3 のものを使う。
+--
+-- キューの値は、古い順の要素の列と容量の組である。
+pub mod Allows
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.uar_fifo.specs use pop, push
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use Option, none, some
+
+-- inbox から取り出したものを outbox へ運ぶ。取り出せなければ何も変わらない。
+abbrev pub moved :
+    Option ℕ → List ℕ × ℕ → List ℕ × ℕ → Bool × ((List ℕ × ℕ) × (List ℕ × ℕ))
+moved none inbox outbox = (false, (inbox, outbox))
+moved (some message) inbox outbox = (true, (inbox, (push outbox message).1))
+
+-- 1ステップ。outbox が満杯なら何も変わらない。
+abbrev pub tick : List ℕ × ℕ → List ℕ × ℕ → Bool × ((List ℕ × ℕ) × (List ℕ × ℕ))
+tick inbox outbox =
+    cond (ltb (length outbox.0) outbox.1)
+      (moved (pop inbox).0 (pop inbox).1 outbox)
+      (false, (inbox, outbox))

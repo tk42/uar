@@ -1,0 +1,9 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "byteorder",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    edition = "2021",
+    visibility = ["//visibility:public"],
+)

@@ -15,6 +15,7 @@
 | 7 | AnTT 単体で、遷移関数、不変条件1つ、有界待ちを証明できる | **合格** | 下記「項目7」 |
 | 8 | Rattle の契約から AnTT のモデル関数を参照できる | **合格** | 下記「項目8」 |
 | 9 | AnTT のモデルを具体的な入力で評価できる | **合格** | 下記「項目9」 |
+| 10 | 検証済みの核と入出力の殻を1つの実行ファイルにし、別のプロセスから枠付きの標準入出力で駆動できる | **合格** | 下記「項目10」 |
 
 ## 項目1: AnTT のビルドと証明検査
 
@@ -353,9 +354,204 @@ Phase 1 での扱いは、次のようにする。モデルの定義と定理の
 - 標準ライブラリの `ℕ` は単項表現で、出力も `suc (suc zero)` の形になる。差分テストで期待値として使うときは、この出力を読み取る処理が要る。大きな数(通し番号や時刻)を含む入力での評価時間は測っていない。
 - 出力には「キャッシュにある検査済みの項目を信頼している」という注記が付く。期待値の生成に使う場合、その実行の中で先に `antt check` を通しておく。
 
+## 項目10: プロセスの境界
+
+**結果: 合格**(2026-12-31)
+
+この項目は、項目1〜9 の後に足した。確かめたのは、Rattle で書いて証明した核と、証明の対象にならない入出力のコードを1つの実行ファイルにできるか、その実行ファイルを別のプロセス(例: Python)が駆動できるか、である。
+
+`spike/rattle/port`、`portd`、`porthost`、`portffi`、`portext` で確認した。VM、上流のコミット、ビルドの手順は項目3〜6、8 と同じである。
+
+### 核と枠
+
+核(`port/`)は、有界 FIFO(項目3)2つで作った最小のものである。クレート全体が `#![total]` で、入出力をしない。
+
+```rattle
+pub fn inject(&mut self, message: u64) -> Result<(), u64>
+    ensures moved { (result, self.new.inbox) ≡ specs.push self.old.inbox message }
+    ensures kept { self.new.outbox ≡ self.old.outbox }
+
+pub fn tick(&mut self) -> bool
+    ensures { (result, (self.new.inbox, self.new.outbox)) ≡ specs.tick self.old.inbox self.old.outbox }
+
+pub fn drain(&mut self) -> Option<u64>
+    ensures moved { (result, self.new.outbox) ≡ specs.pop self.old.outbox }
+    ensures kept { self.new.inbox ≡ self.old.inbox }
+
+pub fn answer(core: &mut Core, request: [u8; 9]) -> [u8; 13]
+```
+
+`tick` は inbox の最古のメッセージを1つ outbox へ運ぶ。`answer` は要求の枠1つを解釈して核を呼び、応答の枠を作る。`answer` に契約は付けていない。付いているのは `#[total]`(パニックしない、止まる、入出力をしない)だけである。手で書いた証明はない。
+
+枠は、4バイトの長さ(ビッグエンディアン)と、その長さの中身である。中身は要求も応答も9バイトで、要求は操作(1バイト。inject、tick、drain、3つを1往復で行う round)と値(8バイト)、応答は結果(1バイト)と値(8バイト)である。入力が終われば終了コード 0、長さが9でない枠には 2、中身の途中で入力が終われば 3 で終わる。
+
+### 1つの実行ファイルにする3つの形
+
+3つとも作ってビルドし、同じ駆動プログラム(`portd/drive.py`)で動かした。
+
+| 形 | クレート | `main` | 入出力 | 実行ファイル |
+| --- | --- | --- | --- | --- |
+| Rattle だけ | `portd/` | Rattle | Rattle の `std::io` | 129,272 バイト、静的リンク |
+| (a) Rust の `main` が Rattle のライブラリを呼ぶ | `porthost/` | Rust | Rust | 4,759,040 バイト、動的リンク |
+| (b) Rattle の `main` が外部の Rust を呼ぶ | `portffi/` | Rattle | Rust | 4,722,624 バイト、動的リンク |
+
+3つとも可能だった。契約と証明の扱いは形ごとに違う。
+
+**Rattle だけ。** 外部のコードが無いので、定理と verdict が実行ファイルまで届く。
+
+    $ spike/rattle/vm.sh build //uar/port:uar_port //uar/portd:uar_portd
+    INFO: Build completed successfully, 15 total actions
+
+- 枠を読み書きする `fill`、`emit`、`main` は `#[unconfined]` で書いた。何を読み何を書くかの契約は持たない。枠の読み書きが正しいことは証明していない。信頼する宣言は要らない。
+- 行う操作の上限は検査できた。`specs/Allows.antt` の表で、`fill` のシステムコールは read だけ、`emit` は write だけ、ほかの関数はシステムコールなしと決めた。呼ぶ側に表があると、呼ばれる側のクレートにも表が要る。そのため `port/` と `fifo/` に「システムコールなし」の表を足した。この表のゴールは既定のタクティクが解いた。
+- `main` の上限は `main` の `spec` に書く。これはプログラムの verdict に入る。
+
+      fn main() -> u8
+          spec {
+              λ run. limited_to
+                (λ _. call_named "read" ∪ call_named "write" ∪ maps_pages ∪ unmaps_pages ∪ futexes ∪ runs_out_of_heap ∪ panics)
+                this-clauses run
+          }
+
+  ランタイムのもの(終了など)を除けば、システムコールは read と write だけ、という主張である。`fill` と `emit` の上限が `main` の上限に収まるというゴール3つは、`proofs/Lib.antt` で名前を挙げて `grind_qf` に解かせた。
+- 上限にパニックが入っているのは、`fill` と `emit` がパニックしないことを証明していないからである。パニックを外すとビルドは拒否された。
+- この形では Rust のクレートを使えない。
+
+**形(a)。** 上流の規則 `rattle_exports`、`rust_binary`(`link_deps`)、`rattle_join` を使う(`porthost/BUILD.bazel`)。
+
+    $ bazel build //uar/porthost:uar_porthost          # ライブラリ。証明を検査する
+    INFO: Build completed successfully, 9 total actions
+    $ bazel build //uar/porthost:uar_porthost_rust     # Rust の main と結合した実行ファイル
+    INFO: Build completed successfully, 14 total actions
+
+- Rattle の側は、核を `#[unsafe(no_mangle)] pub extern "C" fn` で外に出すライブラリである(`porthost/src/lib.rt`、22行)。このライブラリは証明つきでビルドできた(`uar_porthost.theorem`、`uar_porthost.typing`)。信頼する宣言は要らない。`main` を持たないので、`#[global_allocator]` を自分で置く。
+- Rust の側は、同じ関数を `unsafe extern "C"` で宣言して呼ぶ(`porthost/host.rs`)。2つの宣言が合っていることは、どの検査も見ない。上流の文書によれば、外から渡された値が型の不変条件や `requires` を満たすことも検査されない。
+- **結合した実行ファイルに verdict は付かない。** 出力は `uar_porthost_rust.unproved` である。
+- **結合した実行ファイルだけをビルドしても、証明は検査されない。** 核の `tick` を誤った内容に書き換えた写しで確かめた。
+
+      $ bazel build //uar_mut/porthost:uar_porthost_rust      # 結合した実行ファイルだけ
+      INFO: Build completed successfully, 19 total actions
+      $ bazel build //uar_mut/porthost:uar_porthost           # ライブラリ
+      error: `impl-Core-tick` has goals that its tactic doesn't prove
+      ERROR: Build did NOT complete successfully
+
+  この形を使うなら、ライブラリのターゲットを必ず一緒にビルドする。
+
+**形(b)。** Rattle の `extern "Rust"` ブロックで外部の関数を宣言し、`rust_deps` で Rust のライブラリを渡す(`portffi/`)。
+
+    unsafe extern "Rust" {
+        #[rust_name = "fill"]
+        safe fn fill(buffer: &mut [u8]) -> bool;
+        #[rust_name = "emit"]
+        safe fn emit(reply: &[u8]) -> bool;
+    }
+
+- **信頼する宣言が要る。** `rattle_binary` に `axioms = ["uar_portffi"]` を書く。これは、このクレートの外部関数の契約を公理として受け入れるという宣言である。外すとビルドは拒否された(`uar_portffi calls foreign code, so it needs either foreign axioms or proved = False`)。
+- **verdict は条件付きになる。** ビルドは公理を並べて出力し、`uar_portffi.verdict.axioms` にも書く。
+
+      note: this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+      axiom uar_portffi::fill, of the symbol `rattle_shim_uar_5fportffi_3a_3afill_bae269c6bd014a08`
+      axiom uar_portffi::emit, of the symbol `rattle_shim_uar_5fportffi_3a_3aemit_0df92d4b6d74b81d`
+      Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+      No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.
+
+  ここでは外部関数に契約を書いていない。公理は「型に合う値を返す」と「プロセスを終了させない」だけである。契約を書けば、それも公理になる。
+- **核の証明はビルドの中で検査される。** 上と同じ誤った核の写しで `//uar_mut/portffi:uar_portffi` をビルドすると、`impl-Core-tick` のゴールで拒否された。
+- 宣言と Rust の関数の型が合うことは、上流の文書によれば、Rattle が生成する Rust の関数(`uar_portffi.shims.rs`)を rustc が検査する。型を誤らせて確かめてはいない。
+
+まとめると、証明がビルドで必ず検査されるのは「Rattle だけ」と形(b)である。形(a)は Rust の自由度が最も高いが、実行ファイルについての保証は無く、証明の検査はライブラリのターゲットをビルドするかどうかに掛かる。
+
+### 外部のクレートの取り込み
+
+上流のワークスペースに無い crates.io のクレートを1つ(`byteorder` 1.5.0、依存なし、ビルドスクリプトなし)取り込み、形(a)と形(b)の両方でビルドとリンクができた(`portext/`)。
+
+    http_archive(
+        name = "uar_byteorder",
+        build_file = "//uar/portext:byteorder.BUILD.bazel",
+        sha256 = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b",
+        strip_prefix = "byteorder-1.5.0",
+        type = "tar.gz",
+        urls = ["https://static.crates.io/crates/byteorder/byteorder-1.5.0.crate"],
+    )
+
+- 配布物を `http_archive` で取得し、チェックサムで固定する。ビルドの規則(`rust_library`)は `byteorder.BUILD.bazel` に手で書いた。
+- この宣言は `portext/external.MODULE.bazel` に置き、上流の `MODULE.bazel` の末尾から `include("//uar/portext:external.MODULE.bazel")` で読ませる。この1行は `vm.sh sync` が足し、ファイルが無くなれば外す。上流のファイルへの変更はこの1行だけである。測定の後、VM の `MODULE.bazel` は元に戻してある。
+- Rust の側は `deps = ["@uar_byteorder//:byteorder"]` と書く。形(b)では `rust_deps` に渡す `rust_library` の依存にすればよい。
+
+      $ bazel build //uar/portext:uar_portext //uar/portext:uar_portext_rust
+      INFO: Build completed successfully, 27 total actions
+
+  どちらの実行ファイルも、`drive.py` の確認をすべて通った(終了コード 0)。枠の長さの解釈に `byteorder` を使っている。
+- 上流の `.bazelrc` はアクションのネットワークを止めている(`--sandbox_default_allow_network=false`)。取得はリポジトリの規則の中で行われるので、これには掛からなかった。
+
+### 往復の遅延
+
+条件。VM `rattle-build`、`e2-standard-2`(2 vCPU、Intel Xeon 2.20 GHz、8 GiB)、Ubuntu 24.04.5、カーネル `7.0.0-1022-gcp`。駆動プログラムと実行ファイルは同じ VM で動かした。ほかに負荷は掛けていない。各 100,000 往復で、その前に 1,000 往復を捨てている。1往復は、13バイトの要求を書いてから13バイトの応答を読み終えるまでである。
+
+**標準入出力、Python から駆動**(`portd/drive.py`、Python 3.12.3、バッファなしのパイプ)。単位はマイクロ秒。
+
+| 形 | 1枠で inject、tick、drain(中央値 / p99 / p99.9 / 最大) | 3枠で inject、tick、drain の順(同) |
+| --- | --- | --- |
+| Rattle だけ(`uar_portd`) | 25.0 / 43.8 / 161.5 / 1186.0 | 73.8 / 113.2 / 262.7 / 1160.1 |
+| 形(a)(`uar_porthost_rust`) | 23.8 / 46.1 / 201.0 / 2428.3 | 71.0 / 172.7 / 323.6 / 1287.1 |
+| 形(b)(`uar_portffi`) | 24.4 / 48.5 / 184.5 / 708.0 | 72.1 / 150.1 / 303.1 / 654.1 |
+| 形(a)と外部のクレート(`uar_portext_rust`) | 24.3 / 48.2 / 180.5 / 469.5 | 71.6 / 143.8 / 291.6 / 883.5 |
+| 形(b)と外部のクレート(`uar_portext`) | 24.3 / 49.4 / 188.0 / 470.3 | 71.8 / 137.5 / 290.7 / 1159.9 |
+
+**標準入出力、C から駆動**(`portd/drive.c`、`gcc -O2`)。1枠の往復だけ。
+
+| 形 | 中央値 / p99 / p99.9 / 最大 |
+| --- | --- |
+| Rattle だけ | 22.0 / 45.2 / 183.2 / 584.4 |
+| 形(a) | 21.0 / 43.4 / 178.8 / 541.2 |
+| 形(b) | 21.3 / 50.9 / 199.5 / 528.4 |
+
+**127.0.0.1 のソケットと、プロセスの中の1周期**(`uar_portext_rust tcp 100000`、形(a))。同じプロセスの別スレッドが相手になり、届いた13バイトをそのまま返す。主スレッドは1周ごとに、枠を相手に送って返りを読み(ソケットの往復)、その枠を核に渡す(プロセスの中の1周期。inject、tick、drain)。`TCP_NODELAY` を付けた。3回の実行の値を並べる。
+
+| 測ったもの | 中央値 | p99 | p99.9 | 最大 |
+| --- | --- | --- | --- | --- |
+| ソケットの往復 | 35.99 / 36.09 / 35.89 | 65.97 / 63.30 / 63.99 | 211.06 / 204.78 / 211.66 | 511.93 / 1769.00 / 647.90 |
+| プロセスの中の1周期 | 0.29 / 0.30 / 0.23 | 0.70 / 0.67 / 0.64 | 5.27 / 3.73 / 3.48 | 174.48 / 163.73 / 125.58 |
+
+読み取れること。
+
+- 標準入出力の往復は、どの形でも中央値が約 21〜25 マイクロ秒、p99 が約 40〜50 マイクロ秒で、目安の1ミリ秒を大きく下回る。形による差は、実行ごとのばらつきより小さい。
+- Python と C の差は中央値で約3マイクロ秒である。時間の大半は、駆動の言語ではなく、パイプでの2つのプロセスの切り替えにある。
+- 最大値は実行ごとに大きく変わる。0.4〜2.4 ミリ秒の範囲で、形を変える前の実行では3枠の往復で約6ミリ秒が2回出た。1ミリ秒を保証できるとは言えない。
+- プロセスの中の1周期は中央値が約 0.3 マイクロ秒である。Rust から Rattle への呼出し1回と、時刻の取得2回を含む。ソケットの往復の約100分の1である。
+- 値は実行の時点でも変わる。殻を今の形にする前の「Rattle だけ」のバイナリでは、Python からの1枠の往復で中央値 14.8 マイクロ秒、p99 39.5 マイクロ秒だった。
+
+### 否定的な確認
+
+`mutants.sh` に13通りを足し、すべて拒否された。全体では44通りになった(`refused 44, accepted 0`、所要6分12秒)。
+
+- **核(7通り)。** outbox が満杯でも運ぶ、運んだものを inbox に戻す、運んだのに false を返す、inbox から取り出す、outbox に入れる、仕様で「運べなかった」を true にする、`answer` が未知の操作でパニックする。最後のものは `#[total]` が拒否した。
+- **操作の上限(5通り)。** `fill` が眠る(ゴール `sleep-effects`)、`emit` が標準入力を読む(`read-effects`)、表で `emit` を read だけにする(`write_all-effects`)、`main` が眠る(`sleep-allowed`)、`main` の上限からパニックを外す。
+- **信頼する宣言(1通り)。** 形(b)で `axioms` を外す。
+
+### 浮動小数点
+
+`f64` は Rattle のコードで使える。契約からは `Float` という値に見え、演算は `float_mul binary64` のような論理の関数になる。VM 上の使い捨てのクレートで確かめた(リポジトリには入れていない)。
+
+- `f64` の四則演算には「結果が NaN でない」というゴールが付く。引数が NaN でありうるので、`x * 0.5` や `a / b` のゴール(`NotNan (float_mul binary64 args.x …)`)は既定のタクティクでは解けず、ビルドは拒否された。
+- `std::num::MaybeNan<f64>` どうしの除算と、`f64` の比較は、証明なしでビルドできた。
+- 上流の文書によれば、このゴールが付くのは演算子と `f64::sqrt` だけである。NaN でないことの証明の例は上流の `tests/programs/quadratic/roots` にある。その証明を自分で書くことは試していない。
+
+### 確かめていないこと
+
+- 枠の読み書きの正しさの証明。上流の例 `tests/programs/cat` のような入出力の契約(`io` の節)は書いていない。殻の正しさは `drive.py` の18個の確認だけに拠っている。
+- `fill` と `emit` がパニックしないこと。`main` の上限から、ファイル記述子の番号までは絞っていない(`call_on "read" 0` の形)。
+- C で書いた殻。`extern "C"` の取り込みと `cc_deps`、C の `main` は、上流の文書と例(`tests/ffi/`)を読んだだけで、ビルドしていない。
+- 形(b)で外部関数に契約を書いた場合の公理の見え方と、形(b)での操作の上限。
+- 形(a)の `rattle_library` に付けた `cc_deps = []` が必要かどうか。上流の例に合わせただけである。
+- 依存を持つクレート、ビルドスクリプトや手続きマクロを使うクレート。`Cargo.lock` から依存をまとめて取り込む方法(rules_rust の crate_universe)は試していない。
+- Rattle の標準ライブラリのソケット(`std::net::TcpStream`)。ソケットは形(a)の Rust の側でだけ開いた。
+- 別のプロセスや別のマシンとのソケットの往復、負荷が掛かった状態での遅延、複数のスレッドから核を呼ぶ形。
+- 核は項目3 の FIFO 2つである。項目4 の Kernel を境界の内側に置くことは、まだしていない。
+
 ## 次に行う項目
 
-合否表の9項目はすべて合格した。§14.2 の縮退は、どれも発動していない。
+合否表の10項目はすべて合格した。§14.2 の縮退は、どれも発動していない。
 
 Rattle を使う項目で確かめていない点は、各節の末尾に書いた。まとめると次のとおり。
 
@@ -363,6 +559,7 @@ Rattle を使う項目で確かめていない点は、各節の末尾に書い�
 - 複数のワーカーを持つ Kernel、init、Drop の停止性(項目4)。
 - 子ごとの宣言から作るアドレス、`Pid<M>`、`Wire` から `M` への射影(項目5)。
 - Kernel の操作を Phase 1 のモデルの遷移関数に対して述べる証明と、その前提になる数の表現の選択(項目8)。
+- 枠の読み書きの正しさの証明、C で書いた殻、依存を持つ外部のクレートの取り込み、Kernel を境界の内側に置くこと(項目10)。
 
 VM `rattle-build` は、マシンタイプ `e2-standard-2` のまま停止してある。使い方は `infra/gcp/README.md` にある。
 

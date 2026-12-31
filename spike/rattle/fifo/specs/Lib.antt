@@ -1,6 +1,8 @@
 -- Phase 0 の項目3 の仕様。有界 FIFO のモデル関数。
 --
 -- 値は古い順の要素の列と容量の組である。
+pub mod Allows
+
 from Prim.Native.Nat use ℕ
 from RattleGenerated.Prelude use Err, Ok, Result
 from native.Bool use ltb

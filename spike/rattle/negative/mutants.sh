@@ -97,6 +97,25 @@ mutant model-wrong-element model src/lib.rt 's/Some\(items\[0\]\)/Some(items[ite
 mutant model-wrong-order model src/lib.rt 's/^    a < b$/    a <= b/'
 mutant model-other-function model specs/Lib.antt 's/model_ltb a b = model\.ltb \(to_unary a\) \(to_unary b\)/model_ltb a b = model.eqb (to_unary a) (to_unary b)/'
 
+# 項目10: プロセスの境界。核。
+mutant port-tick-ignores-full port src/lib.rt 's/if self\.outbox\.is_full\(\) \{/if false {/'
+mutant port-tick-requeues port src/lib.rt 's/match self\.outbox\.push\(message\)/match self.inbox.push(message)/'
+mutant port-tick-reports-idle port src/lib.rt 's/^                true$/                false/'
+mutant port-drain-from-inbox port src/lib.rt 's/^        self\.outbox\.pop\(\)$/        self.inbox.pop()/'
+mutant port-inject-to-outbox port src/lib.rt 's/^        self\.inbox\.push\(message\)$/        self.outbox.push(message)/'
+mutant port-wrong-spec port specs/Lib.antt 's/^moved none inbox outbox = \(false, /moved none inbox outbox = (true, /'
+mutant port-answer-panics port src/lib.rt 's/_ => \(255, 0\),/_ => panic!(),/'
+
+# 項目10: プロセスの境界。殻。操作の上限(specs/Allows.antt と main の spec)。
+mutant portd-fill-sleeps portd src/main.rt 's/^    let mut filled = 0;$/    std::thread::sleep(std::time::Duration::from_millis(1)); let mut filled = 0;/'
+mutant portd-emit-reads portd src/main.rt 's/^    io::write_all\(OUTPUT, &reply\)\.is_ok\(\)$/    let mut extra = [0u8; 1]; let _ = io::read(INPUT, \&mut extra); io::write_all(OUTPUT, \&reply).is_ok()/'
+mutant portd-emit-row-is-read portd specs/Allows.antt 's/\("emit", calls_named \[ "write" \]\)/("emit", calls_named [ "read" ])/'
+mutant portd-main-sleeps portd src/main.rt 's/^    let mut core = Core::new\(16\);$/    std::thread::sleep(std::time::Duration::from_millis(1)); let mut core = Core::new(16);/'
+mutant portd-main-cannot-panic portd src/main.rt 's/ ∪ runs_out_of_heap ∪ panics\)$/ ∪ runs_out_of_heap)/'
+
+# 項目10: 外部の Rust を呼ぶプログラムは、その契約を公理として受け入れる宣言が要る。
+mutant portffi-no-axioms portffi BUILD.bazel '/axioms = \["uar_portffi"\],/d'
+
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"
 [ "$accepted" = 0 ]

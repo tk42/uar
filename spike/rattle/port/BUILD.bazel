@@ -1,0 +1,10 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# Phase 0 の項目10。プロセスの境界の内側に置く核。I/O をしない。
+rattle_library(
+    name = "uar_port",
+    deps = [
+        "//library/std",
+        "//uar/fifo:uar_fifo",
+    ],
+)

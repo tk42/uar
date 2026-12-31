@@ -1,0 +1,15 @@
+-- `main` の上限についての義務。`main` が呼ぶ `fill` と `emit` の上限(`specs/Allows.antt`)が
+-- `main` の上限に収まることを示す。ほかの呼出しは既定のタクティクが片付ける。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.uar_portd.crate.needs use main-fill-allowed-goal, main-fill-2-allowed-goal, main-emit-allowed-goal
+
+pub main-fill-allowed {𝓁} : main-fill-allowed-goal {𝓁}
+main-fill-allowed known = grind_qf
+
+pub main-fill-2-allowed {𝓁} : main-fill-2-allowed-goal {𝓁}
+main-fill-2-allowed known = grind_qf
+
+pub main-emit-allowed {𝓁} : main-emit-allowed-goal {𝓁}
+main-emit-allowed known = grind_qf

@@ -1,6 +1,6 @@
 # Phase 0 の Rattle スパイク
 
-設計書 §14.1 の項目3、4、5、6、8 を確かめるための小さな Rattle のクレート。結果は [docs/phase0.md](../../docs/phase0.md) にある。製品のコードではない。
+設計書 §14.1 の項目3、4、5、6、8 と、プロセスの境界(項目10)を確かめるための小さな Rattle のクレート。結果は [docs/phase0.md](../../docs/phase0.md) にある。製品のコードではない。
 
 | ディレクトリ | 項目 | 内容 |
 | --- | --- | --- |
@@ -12,6 +12,11 @@
 | `counter/` | 6 | 折り返さないカウンタ |
 | `model/` | 8 | 契約から Phase 1 の AnTT モデルの関数を参照する |
 | `model_lib/` | 8 | Phase 1 のモデル(`proofs/src`)を Rattle の論理に加えるための Bazel パッケージ |
+| `port/` | 10 | 境界の内側に置く核。`inject`、`tick`、`drain` と、要求の枠から応答の枠を作る `answer` |
+| `portd/` | 10 | 核を標準入出力につなぐ殻を Rattle だけで書いた実行ファイル。駆動と測定の `drive.py`、`drive.c` |
+| `porthost/` | 10 | 形(a)。核を C の呼出し規約で外に出すライブラリと、それを呼ぶ Rust の `main` |
+| `portffi/` | 10 | 形(b)。Rattle の `main` が、Rust で書いた枠の読み書きを呼ぶ |
+| `portext/` | 10 | 形(a)と形(b)に crates.io のクレートを1つ足したもの。形(a)は 127.0.0.1 のソケットでの測定も持つ |
 | `negative/` | すべて | 誤った内容に書き換えたクレートが拒否されることの確認 |
 
 クレートの構成は上流の決まりに従う。`src/` がコードと契約、`specs/` が契約から参照する AnTT の定義、`proofs/` が AnTT の証明である。
@@ -36,5 +41,23 @@ spike/rattle/vm.sh sh 'bash uar/negative/mutants.sh'
 - `uar_demo` の終了コードは 2 になる(`main` の契約 `result ≡ 2`)。
 - `//uar/model:uar_model` の最初のビルドは、Bazel が AnTT 本体をビルドするので約30分かかる(2 vCPU)。2回目からは速い。
 - `mutants.sh` は、クレートを1か所ずつ誤った内容に書き換えてビルドし、すべて拒否されることを確かめる。1つでも受理されれば失敗する。ログは VM の `/tmp/uar-mutants/` に残る。
+
+## プロセスの境界(項目10)
+
+核と入出力の殻を1つの実行ファイルにする形を3つ作ってある。どれも、4バイトの長さ(ビッグエンディアン)を前に付けた枠を標準入力から読み、標準出力に返す。枠の中身は `portd/src/main.rt` の先頭にある。
+
+```sh
+spike/rattle/vm.sh sync
+spike/rattle/vm.sh build //uar/port:uar_port //uar/portd:uar_portd \
+    //uar/porthost:uar_porthost //uar/porthost:uar_porthost_rust \
+    //uar/portffi:uar_portffi //uar/portext:uar_portext //uar/portext:uar_portext_rust
+spike/rattle/vm.sh sh 'python3 uar/portd/drive.py bazel-bin/uar/portd/uar_portd 100000'
+spike/rattle/vm.sh sh 'gcc -O2 -o /tmp/uar-drive uar/portd/drive.c && /tmp/uar-drive bazel-bin/uar/portd/uar_portd 100000'
+spike/rattle/vm.sh sh 'bazel-bin/uar/portext/uar_portext_rust tcp 100000'
+```
+
+- `drive.py` は、実行ファイルを子プロセスとして起動し、応答と終了コードを確かめてから、往復の時間を測る。ほかの形の実行ファイルにもそのまま使える。
+- `//uar/porthost:uar_porthost_rust` と `//uar/portext:uar_portext_rust` は、Rust の `main` に Rattle のライブラリを結合した実行ファイルである。これだけをビルドしても証明は検査されない。ライブラリのターゲット(`//uar/porthost:uar_porthost`)を一緒にビルドする。
+- `portext/` は上流のワークスペースに無いクレートを使う。`vm.sh sync` が、`uar/*/NAME.MODULE.bazel` を上流の `MODULE.bazel` の末尾から `include` する行を足す。そのファイルが無くなれば、次の `sync` で行を外す。
 
 `vm.sh` は `gcloud compute ssh` を使い、VM の利用者 `builder` としてコマンドを実行する。

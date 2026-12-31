@@ -1,0 +1,86 @@
+//! Phase 0 の項目10: 核(`../port`)を標準入出力につなぐ殻。
+//!
+//! 別のプロセス(例: Python)が、このプログラムを子プロセスとして起動し、標準入力に要求を
+//! 書き、標準出力から応答を読む。枠は、4バイトの長さ(ビッグエンディアン)と、その長さの
+//! 中身である。
+//!
+//! 中身は要求も応答も9バイトである。
+//!
+//!   要求: 操作(1バイト)、値(8バイト、ビッグエンディアン)
+//!     1 inject  値を inbox に入れる
+//!     2 tick    1ステップ進める
+//!     3 drain   outbox から1つ取り出す
+//!     4 round   inject、tick、drain を1往復で行う
+//!   応答: 結果(1バイト)、値(8バイト)
+//!     結果は 0 が成功。1 は、満杯(inject)、進まなかった(tick)、空(drain)。255 は未知の操作
+//!
+//! 枠の境目か長さの途中で入力が終わると終了コード 0 で終わる。長さが9でない枠には 2、中身の
+//! 途中で入力が終われば 3、書けなければ 4 で終わる。
+//!
+//! 検証の境界。
+//!
+//! - `answer` より内側(要求の解釈、核の呼出し、応答の組立て)は `../port` にあり、`#[total]`
+//!   である。パニックせず、止まり、入出力をしない。核の契約もそこで証明してある。
+//! - `fill`、`emit`、`main` は `#[unconfined]` で、何を読み何を書くかの契約を持たない。枠の
+//!   読み書きが正しいことは証明していない。`drive.py` で動かして確かめるだけである。
+//! - 行う操作の上限は検査される。`specs/Allows.antt` の表で、`fill` のシステムコールは read
+//!   だけ、`emit` は write だけ、ほかの関数はシステムコールなしと決めてある。`main` の上限は
+//!   `main` の `spec` に書いてあり、プログラムの verdict に入る。
+//!
+//! `main` の上限にパニックが入っているのは、`fill` と `emit` がパニックしないことを証明して
+//! いないからである。
+
+use std::io;
+use uar_port::{answer, Core};
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+
+/// バッファを標準入力から埋める。埋まる前に入力が終わるか、読めなければ false。
+#[unconfined]
+fn fill(buffer: &mut [u8]) -> bool {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match io::read(INPUT, buffer.split_at_mut(filled).1) {
+            Ok(0) => return false,
+            Ok(count) => filled += count,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// 応答の枠を標準出力に書く。書けなければ false。
+#[unconfined]
+fn emit(reply: [u8; 13]) -> bool {
+    io::write_all(OUTPUT, &reply).is_ok()
+}
+
+/// ランタイムのもの(終了など)を除けば、システムコールは read と write だけである。ほかに行う
+/// のは、ページの確保と解放、待ち合わせ、ヒープ不足での中断、パニックだけである。
+#[unconfined]
+fn main() -> u8
+    spec {
+        λ run. limited_to
+          (λ _. call_named "read" ∪ call_named "write" ∪ maps_pages ∪ unmaps_pages ∪ futexes ∪ runs_out_of_heap ∪ panics)
+          this-clauses run
+    }
+{
+    let mut core = Core::new(16);
+    let mut header = [0u8; 4];
+    let mut request = [0u8; 9];
+    loop {
+        if !fill(&mut header) {
+            return 0;
+        }
+        if u32::from_be_bytes(header) != 9 {
+            return 2;
+        }
+        if !fill(&mut request) {
+            return 3;
+        }
+        if !emit(answer(&mut core, request)) {
+            return 4;
+        }
+    }
+}
