@@ -1,0 +1,185 @@
+-- I-10 (docs/semantics.md, section 7): the history of a supervisor holds at
+-- most R attempts, and none of them lies in the future.
+--
+-- An attempt is recorded only when the policy says restart, and the policy
+-- says restart only when fewer than R attempts lie in the window. The
+-- attempts outside the window are dropped as the new one is recorded.
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], length, ◌++◌, ◌∷◌
+from std.Nat use suc, ℕ, ◌+◌, ◌-◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use
+    clash, cond_holds, either, leb-plus, length-snoc, ltb-chain, ltb-self
+from uar.Uar.Io use Input
+from uar.Uar.Moves use Moves, OfState, reachable-moves
+from uar.Uar.Step use
+    NodeOf, Pick, covers, decision, fresh, lower, node_mode, put_life, put_slot, put_worker, raise,
+    run
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Class, Decision, Mode, Reason, SState, Spec, State, classify, escalate, init, ltb, policy,
+    recent, restart, stop, wants
+from uar.Uar.Update use upd, upd_cases
+
+-- Every time of the list is at most `n`.
+unfoldable pub AllLe : ℕ → List ℕ → Type 0
+AllLe n [] = Unit {0}
+AllLe n (t ∷ h) = (ltb t (suc n) ≡ true) × AllLe n h
+
+allle-recent : (n w : ℕ) (h : List ℕ) → AllLe n h → AllLe n (recent n w h)
+unfolding AllLe recent
+allle-recent n w [] a = tt
+allle-recent n w (t ∷ h) a =
+    cond_holds (λ (l : List ℕ). AllLe n l) (ltb (n - t) w)
+      (a.0, allle-recent n w h a.1)
+      (allle-recent n w h a.1)
+
+allle-snoc : (n : ℕ) (h : List ℕ) (t : ℕ) → AllLe n h → ltb t (suc n) ≡ true → AllLe n (h ++ [ t ])
+unfolding AllLe
+allle-snoc n [] t a lt = (lt, tt)
+allle-snoc n (x ∷ h) t a lt = (a.0, allle-snoc n h t a.1 lt)
+
+allle-up : (n m : ℕ) (h : List ℕ) → ltb n (suc m) ≡ true → AllLe n h → AllLe m h
+unfolding AllLe
+allle-up n m [] le a = tt
+allle-up n m (t ∷ h) le a = (ltb-chain t n (suc m) a.0 le, allle-up n m h le a.1)
+
+-- ── The policy says restart only within the budget ──────────────────────────
+
+is_restart : Decision → Bool
+is_restart stop = false
+is_restart restart = true
+is_restart escalate = false
+
+not-restart : (b : Bool) → is_restart (cond b escalate stop) ≡ false
+unfolding is_restart
+not-restart true = refl
+not-restart false = refl
+
+pub policy-restart : (mode : Mode) (c : Class) (h : List ℕ) (now r win : ℕ)
+    → policy mode c h now r win ≡ restart
+    → ltb (length (recent now win h)) r ≡ true
+unfolding policy is_restart
+policy-restart mode c h now r win e =
+    either (ltb (length (recent now win h)) r)
+      (λ lt. lt)
+      (λ nlt.
+        clash
+          (subst
+            (λ (b : Bool). is_restart (cond (wants mode c) (cond b restart escalate) stop) ≡ true)
+            nlt (ap is_restart e))
+          (not-restart (wants mode c)))
+
+-- ── I-10 ────────────────────────────────────────────────────────────────────
+
+-- `at most` is said as `less than the successor`.
+pub record Budget (S : Spec) (σ : State S) : Type 0 where
+  pub count_le : (s : S.Sup) → ltb (length (σ.sup s).history) (suc (S.max_restarts s)) ≡ true
+  pub past : (s : S.Sup) → AllLe σ.now (σ.sup s).history
+
+mod _ (S : Spec) where
+  -- The supervisors and the time are the same.
+  same : (σ τ : State S) → τ.sup ≡ σ.sup → τ.now ≡ σ.now → Budget S σ → Budget S τ
+  same σ τ ps pn h = record {
+    count_le = λ s.
+      ap (λ (f : S.Sup → SState). ltb (length (f s).history) (suc (S.max_restarts s))) ps
+      ∙ h.count_le s;
+    past = λ s.
+      subst (λ (n : ℕ). AllLe n (τ.sup s).history) (sym pn)
+        (subst (λ (f : S.Sup → SState). AllLe σ.now (f s).history) (sym ps) (h.past s))
+  }
+
+  -- The policy said restart: the attempt is recorded within the budget.
+  noted-budget : (s : S.Sup) (c : NodeOf S) (r : Reason S.Code) (σ : State S)
+      → decision S s c r σ ≡ restart
+      → Budget S σ
+      → Budget S (record σ {
+            sup = upd S.dec_sup σ.sup s (record (σ.sup s) {
+                history = recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+              })
+          })
+  unfolding decision ltb
+  noted-budget s c r σ e h = record {
+    count_le = λ t.
+      upd_cases S.dec_sup
+        (λ (y : SState). ltb (length y.history) (suc (S.max_restarts t)) ≡ true)
+        σ.sup s
+        (record (σ.sup s) {
+          history = recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+        })
+        t
+        (λ p.
+          subst
+            (λ (k : S.Sup).
+              ltb (length (recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]))
+                (suc (S.max_restarts k))
+              ≡ true)
+            p
+            (ap (λ (n : ℕ). ltb n (suc (S.max_restarts s)))
+               (length-snoc (recent σ.now (S.window s) (σ.sup s).history) σ.now)
+             ∙ policy-restart (node_mode S c) (classify r) (σ.sup s).history σ.now
+                 (S.max_restarts s) (S.window s) e))
+        (λ np. h.count_le t);
+    past = λ t.
+      upd_cases S.dec_sup (λ (y : SState). AllLe σ.now y.history) σ.sup s
+        (record (σ.sup s) {
+          history = recent σ.now (S.window s) (σ.sup s).history ++ [ σ.now ]
+        })
+        t
+        (λ p.
+          allle-snoc σ.now (recent σ.now (S.window s) (σ.sup s).history) σ.now
+            (allle-recent σ.now (S.window s) (σ.sup s).history (h.past s))
+            (ltb-self σ.now))
+        (λ np. h.past t)
+  }
+
+  pub budget-moves : (pick : Pick S) → Moves S pick (OfState S (Budget S))
+  unfolding put_life put_worker put_slot raise lower ltb AllLe
+  budget-moves pick = record {
+    accepted = λ w m stg mb sl σ lg ha pp pl lt ne h. same σ _ refl refl h;
+    exhausted = λ σ lg pp e h. same σ _ refl refl h;
+    ended = λ w r σ lg h. same σ _ refl refl h;
+    halted = λ r σ lg dead h. record { count_le = λ s. refl; past = λ s. tt };
+    slot_set = λ v x g r stg mb sl k σ lg ns px pl pn ne h. same σ _ refl refl h;
+    slot_kept = λ v x g r stg mb sl k s g' r' σ lg ns px pl pn h. same σ _ refl refl h;
+    started = λ x σ lg ns ne h. same σ _ refl refl h;
+    raised = λ s σ lg h. record {
+      count_le = λ t.
+        cond_holds (λ (y : SState). ltb (length y.history) (suc (S.max_restarts t)) ≡ true)
+          (covers S s t) (h.count_le t) (h.count_le t);
+      past = λ t.
+        cond_holds (λ (y : SState). AllLe σ.now y.history) (covers S s t) (h.past t) (h.past t)
+    };
+    sup_started = λ s σ lg ns h. h;
+    lowered = λ s σ lg ns h. record {
+      count_le = λ t.
+        cond_holds (λ (y : SState). ltb (length y.history) (suc (S.max_restarts t)) ≡ true)
+          (covers S s t) refl (h.count_le t);
+      past = λ t.
+        cond_holds (λ (y : SState). AllLe σ.now y.history) (covers S s t) tt (h.past t)
+    };
+    judged = λ s c r σ lg h. h;
+    noted = λ s c r σ lg e h. noted-budget s c r σ e h;
+    init_begun = λ w mb sl σ lg e ns pk pl h. same σ _ refl refl h;
+    msg_begun = λ w st mb sl s m σ lg e ns pk pl pe h. same σ _ refl refl h;
+    down_begun = λ w st mb sl x s g r σ lg e ns pk pl pe pn h. same σ _ refl refl h;
+    out_added = λ o σ lg g lt h. same σ _ refl refl h;
+    step_done = λ w r σ lg pr al h. same σ _ refl refl h;
+    settled = λ w st act stg mb sl σ lg pl h. same σ _ refl refl h;
+    advanced = λ dt σ lg e ns nlt h. record {
+      count_le = h.count_le;
+      past = λ s. allle-up σ.now (σ.now + dt) (σ.sup s).history (leb-plus σ.now dt) (h.past s)
+    };
+    out_drained = λ σ lg e h. same σ _ refl refl h
+  }
+
+  init-budget : Budget S (init S)
+  unfolding init ltb AllLe
+  init-budget = record { count_le = λ s. refl; past = λ s. tt }
+
+  -- I-10 holds in every state that the initial state reaches, by any inputs
+  -- and under any scheduler.
+  pub reachable-budget : (wf : WellFormed S) (pick : Pick S) (ins : List (Input S))
+      → Budget S (run S pick ins (fresh S (init S))).st
+  reachable-budget wf pick ins =
+      reachable-moves S wf pick (OfState S (Budget S)) (budget-moves pick) init-budget ins

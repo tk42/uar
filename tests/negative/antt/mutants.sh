@@ -10,6 +10,10 @@
 # refused ones, so the mutant shows that this particular proof notices the
 # change, not only that something in the project does.
 #
+# A mutant may name several files, separated by commas; the same change is
+# made in each. Uar/Moves.antt restates the changes of the model, so a mutant
+# of the model that is to reach a proof built on it changes both alike.
+#
 # usage: mutants.sh ANTT PROOFS_DIR
 #   ANTT        path of the antt binary
 #   PROOFS_DIR  the proofs directory; the copy is made beside it, because the
@@ -23,7 +27,7 @@ failed=0
 
 trap 'rm -rf "$work"' EXIT
 
-# name | file | sed expression | declaration that must be refused (optional)
+# name | file(s) | sed expression | declaration that must be refused (optional)
 mutants=(
   # the Phase 0 spike
   "wrong-evaluation|src/Spike.antt|s/ran wa 3, idle \]/ran wa 3, ran wb 2 ]/"
@@ -84,6 +88,16 @@ mutants=(
   # host operations: what the host is told
   "stopped-tick-says-progress|src/Uar/Host.antt|s/tick_out ran (stopped r) = tick_stopped r/tick_out ran (stopped r) = cond ran tick_progress tick_idle/|scenario-answers-is"
   "idle-tick-says-progress|src/Uar/Host.antt|s/tick_out ran active = cond ran tick_progress tick_idle/tick_out ran active = tick_progress/|quiet-answers-is"
+  # I-1 and I-11: a counter that counts past its limit, an outbox that takes one more
+  "seq-past-limit|src/Uar/Step.antt,src/Uar/Moves.antt|s/eqb σ.seq S.seq_max/eqb σ.seq (suc S.seq_max)/;s/eqb a.st.seq S.seq_max/eqb a.st.seq (suc S.seq_max)/|bounds-moves"
+  "gen-past-limit|src/Uar/Step.antt,src/Uar/Moves.antt|s/eqb (σ.worker x).gen S.gen_max/eqb (σ.worker x).gen (suc S.gen_max)/;s/eqb (a.st.worker x).gen S.gen_max/eqb (a.st.worker x).gen (suc S.gen_max)/|bounds-moves"
+  "advance-ignores-now|src/Uar/Step.antt,src/Uar/Moves.antt|s/ltb (S.time_max - σ.now) dt/ltb S.time_max dt/|bounds-moves"
+  "outbox-one-more|src/Uar/Step.antt,src/Uar/Moves.antt|s/ltb (length σ.outbox) S.k_out/ltb (length σ.outbox) (suc S.k_out)/|bounds-moves"
+  # S-1: a restart that keeps the generation number
+  "restart-keeps-number|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Later.antt,src/Uar/Bounds.antt|s/gen = suc (σ.worker x).gen;/gen = (σ.worker x).gen;/;s/gen = suc (a.st.worker x).gen;/gen = (a.st.worker x).gen;/|later-moves"
+  # I-10: a restart at the full budget, a history that keeps the attempts outside the window
+  "restart-at-budget|src/Uar/Types.antt|s/(cond (ltb (length (recent now win h)) r) restart escalate)/(cond (ltb (length (recent now win h)) (suc r)) restart escalate)/|policy-restart"
+  "history-keeps-old|src/Uar/Step.antt,src/Uar/Moves.antt,src/Uar/Budget.antt,src/Uar/Subtree.antt|s/history = recent σ.now (S.window s) (σ.sup s).history ++ \[ σ.now \]/history = (σ.sup s).history ++ [ σ.now ]/|noted-budget"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
@@ -109,15 +123,22 @@ if [ "$status" -ne 0 ]; then
 fi
 
 for entry in "${mutants[@]}"; do
-  IFS='|' read -r name file expr expect <<< "$entry"
+  IFS='|' read -r name files expr expect <<< "$entry"
   fresh
-  sed -i.orig -e "$expr" "$work/$file"
-  if cmp -s "$work/$file" "$work/$file.orig"; then
-    echo "FAIL: mutant $name changed nothing; update its pattern"
+  unchanged=""
+  IFS=',' read -r -a file_list <<< "$files"
+  for file in "${file_list[@]}"; do
+    sed -i.orig -e "$expr" "$work/$file"
+    if cmp -s "$work/$file" "$work/$file.orig"; then
+      unchanged="$unchanged $file"
+    fi
+    rm "$work/$file.orig"
+  done
+  if [ -n "$unchanged" ]; then
+    echo "FAIL: mutant $name changed nothing in$unchanged; update its pattern"
     failed=1
     continue
   fi
-  rm "$work/$file.orig"
   status=$(check)
   errors=$(grep -E '^src/[^ ]+\.antt:[0-9]+:[0-9]+: [A-Z]' "$work/check.log")
   if [ -n "$expect" ]; then
