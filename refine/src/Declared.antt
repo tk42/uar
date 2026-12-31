@@ -19,11 +19,13 @@ from std.List use List, [], reverse, reverse-cons, reverse-reverse, ◌++◌, �
 use std.Nat as M
 from std.Option use Option, none, some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
-from uar.Uar.Queue use count
+from uar.Uar.Host use play
+from uar.Uar.Queue use bump, count
 from uar.Uar.Step use Acc, Pick, fresh
 from uar.Uar.Tree use WellFormed
-from uar.Uar.Types use Mode, Spec, State, created, empty, init, live, temporary
-from uar_refine.Kernel use CState, CSup, CWorker, Config, c_dead, c_empty, c_live, c_sdead, countdown
+from uar.Uar.Types use Mode, Spec, State, active, created, empty, init, live, temporary
+from std.Logic use inl, inr, ◌⊎◌
+from uar_refine.Kernel use CSlot, CState, CSup, CWorker, Config, c_dead, c_empty, c_live, c_sdead, countdown
 from uar_refine.Notify use up-down
 from uar_refine.Numbers use unary
 from uar_refine.Operate use c_play
@@ -31,9 +33,10 @@ from uar_refine.Ops use c_fresh
 from uar_refine.Play use Twin, kernel_ops, model_ops, play-sim
 from uar_refine.Reached use KBounds, reached-bounds
 from uar_refine.Restart use c_empties
-from uar_refine.Sim use ASim, Frame, Sim, logs, mb_up, opt_ix, places, slot_up
+from uar_refine.Sim use ASim, Frame, LSim, SSim, Sim, WSim, logs, mb_up, opt_ix, places, slot_up, times_up
 from uar_refine.Started use empties-at, length-empties
-from uar_refine.TickBegin use PickSim
+from uar_refine.Tick use c_first
+from uar_refine.TickBegin use PickSim, first-pick, first_of
 from uar_refine.Watch use Shape, upto
 
 -- ── A declaration ───────────────────────────────────────────────────────────
@@ -72,12 +75,21 @@ chain_at an n (p ∷ rest) = ltb p n && list_eqb rest (get_or an p [])
 
 -- Every watched place is a worker's; every parent and every ancestor is a
 -- supervisor's; the ancestors of each supervisor form a chain.
-unfoldable pub d_valid : {Msg Out St Code : Type 0} → Decl Msg Out St Code → Bool
-d_valid d =
-    all_upto (λ v. all_below d.count (get_or d.shape.watches v [])) d.count
-    && (all_upto (λ w. ltb (get_or d.shape.parents w zero) d.nsups) d.count
-    && (all_upto (λ s. all_below d.nsups (get_or d.shape.ancestors s [])) d.nsups
-    && all_upto (λ s. chain_at d.shape.ancestors d.nsups (get_or d.shape.ancestors s [])) d.nsups))
+mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) where
+  abbrev pub v_watches : Bool
+  v_watches = all_upto (λ v. all_below d.count (get_or d.shape.watches v [])) d.count
+
+  abbrev pub v_parents : Bool
+  v_parents = all_upto (λ w. ltb (get_or d.shape.parents w zero) d.nsups) d.count
+
+  abbrev pub v_ancestors : Bool
+  v_ancestors = all_upto (λ s. all_below d.nsups (get_or d.shape.ancestors s [])) d.nsups
+
+  abbrev pub v_chain : Bool
+  v_chain = all_upto (λ s. chain_at d.shape.ancestors d.nsups (get_or d.shape.ancestors s [])) d.nsups
+
+  abbrev pub d_valid : Bool
+  d_valid = v_watches && (v_parents && (v_ancestors && v_chain))
 
 -- ── Truths of the checks ────────────────────────────────────────────────────
 
@@ -233,10 +245,10 @@ fin-or-val n i d h = fin-by-val n i d (ltb i n) refl h
 -- ── The specification ───────────────────────────────────────────────────────
 
 mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) where
-  unfoldable pub d_root : Fin d.nsups
+  abbrev pub d_root : Fin d.nsups
   d_root = mk d.root d.root_lt
 
-  unfoldable pub spec_of : Spec
+  abbrev pub spec_of : Spec
   spec_of = record {
     Worker = Fin d.count;
     Sup = Fin d.nsups;
@@ -266,3 +278,270 @@ mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) where
     seq_max = unary d.cfg.seq_max;
     time_max = unary d.cfg.time_max
   }
+
+-- ── Counting places ─────────────────────────────────────────────────────────
+
+-- how many times `i` stands in a list of numbers
+unfoldable pub ncount : ℕ → List ℕ → M.ℕ
+ncount i [] = M.zero
+ncount i (x ∷ l) = cond (eqb i x) (M.suc (ncount i l)) (ncount i l)
+
+bump-by : {n : ℕ} (v x : Fin n) (b : Bool) (e : eqb v.val x.val ≡ b) (k k' : M.ℕ)
+    → k ≡ k'
+    → bump (dec-by v x b e) k ≡ cond b (M.suc k') k'
+unfolding bump dec-by
+bump-by v x true e k k' h = ap M.suc h
+bump-by v x false e k k' h = h
+
+pub count-vals : (n : ℕ) (v : Fin n) (l : List (Fin n))
+    → count (dec_fin n) v l ≡ ncount v.val (places val l)
+unfolding count ncount places dec_fin
+count-vals n v [] = refl
+count-vals n v (x ∷ l) =
+    bump-by v x (eqb v.val x.val) refl (count (dec_fin n) v l) (ncount v.val (places val l))
+      (count-vals n v l)
+
+snoc-step : (b c : Bool) (x y : M.ℕ)
+    → x ≡ cond c (M.suc y) y
+    → cond b (M.suc x) x ≡ cond c (M.suc (cond b (M.suc y) y)) (cond b (M.suc y) y)
+snoc-step true true x y h = ap M.suc h
+snoc-step true false x y h = ap M.suc h
+snoc-step false true x y h = h
+snoc-step false false x y h = h
+
+pub ncount-snoc : (i : ℕ) (l : List ℕ) (x : ℕ)
+    → ncount i (l ++ [ x ]) ≡ cond (eqb i x) (M.suc (ncount i l)) (ncount i l)
+unfolding ncount
+ncount-snoc i [] x = refl
+ncount-snoc i (y ∷ l) x =
+    snoc-step (eqb i y) (eqb i x) (ncount i (l ++ [ x ])) (ncount i l) (ncount-snoc i l x)
+
+cond-no : (b : Bool) → b ≡ false → (x y : M.ℕ) → cond b x y ≡ y
+cond-no true e x y = absurd (true≢false e)
+cond-no false e x y = refl
+
+pub zero-below : (i k : ℕ) → k ≤ i → ncount i (upto k) ≡ M.zero
+unfolding upto ncount
+zero-below i zero h = refl
+zero-below i (suc k) h =
+    ncount-snoc i (upto k) k
+    ∙ cond-no (eqb i k) ((eqb-eq-false_iff i k).1 (λ e. omega))
+        (M.suc (ncount i (upto k))) (ncount i (upto k))
+    ∙ zero-below i k (le-down i k h)
+
+pub le-down : (i k : ℕ) → suc k ≤ i → k ≤ i
+le-down i k h = omega
+
+pub le-of-eq : (i k : ℕ) → i ≡ k → k ≤ i
+le-of-eq i k e = omega
+
+one-step : (i k : ℕ) (b : Bool)
+    → eqb i k ≡ b
+    → i < suc k
+    → (i < k → ncount i (upto k) ≡ M.suc M.zero)
+    → cond b (M.suc (ncount i (upto k))) (ncount i (upto k)) ≡ M.suc M.zero
+one-step i k true e h rec =
+    ap M.suc (zero-below i k (le-of-eq i k ((eqb-eq-true_iff i k).0 e)))
+one-step i k false e h rec = rec (lt-other i k ((eqb-eq-false_iff i k).0 e) h)
+
+pub one-below : (i n : ℕ) → i < n → ncount i (upto n) ≡ M.suc M.zero
+unfolding upto
+one-below i zero h = absurd omega
+one-below i (suc k) h =
+    ncount-snoc i (upto k) k
+    ∙ one-step i k (eqb i k) refl h (λ hk. one-below i k hk)
+
+-- ── The chain of ancestors ──────────────────────────────────────────────────
+
+fins-by-head : (n x : ℕ) (r : List (Fin n)) (b : Bool) (e : ltb x n ≡ b)
+    → b ≡ true
+    → (q : Fin n) × ((q.val ≡ x) × (fins-by n x r b e ≡ q ∷ r))
+unfolding fins-by
+fins-by-head n x r true e t = (mk x ((ltb-eq-true_iff x n).0 e), (refl, refl))
+fins-by-head n x r false e t = absurd (true≢false (sym t))
+
+chain-cons : (an : List (List ℕ)) (n x : ℕ) (rest : List ℕ)
+    → chain_at an n (x ∷ rest) ≡ true
+    → (p : Fin n) × (to_fins n (x ∷ rest) ≡ p ∷ to_fins n (get_or an p.val []))
+unfolding chain_at to_fins
+chain-cons an n x rest h =
+    let q = fins-by-head n x (to_fins n rest) (ltb x n) refl
+              (and-l (ltb x n) (list_eqb rest (get_or an x [])) h) in
+    (q.0,
+     q.1.1
+     ∙ ap (λ (t : List ℕ). q.0 ∷ to_fins n t)
+         (list-sound rest (get_or an x []) (and-r (ltb x n) (list_eqb rest (get_or an x [])) h)
+          ∙ ap (λ (y : ℕ). get_or an y []) (sym q.1.0)))
+
+pub chain-of : (an : List (List ℕ)) (n : ℕ) (l : List ℕ)
+    → chain_at an n l ≡ true
+    → (to_fins n l ≡ []) ⊎ ((p : Fin n) × (to_fins n l ≡ p ∷ to_fins n (get_or an p.val [])))
+unfolding to_fins
+chain-of an n [] h = inl refl
+chain-of an n (x ∷ rest) h = inr (chain-cons an n x rest h)
+
+-- ── The numbering, the well-formedness and the first state ──────────────────
+
+unfoldable pub c_copies : {A : Type 0} → ℕ → A → List A
+c_copies zero x = []
+c_copies (suc k) x = x ∷ c_copies k x
+
+pub copies-at : {A : Type 0} (n i : ℕ) (x d : A) → i < n → get_or (c_copies n x) i d ≡ x
+unfolding c_copies
+copies-at zero i x d h = absurd omega
+copies-at (suc k) zero x d h = refl
+copies-at (suc k) (suc i) x d h = copies-at k i x d omega
+
+pub length-copies : {A : Type 0} (n : ℕ) (x : A) → length (c_copies n x) ≡ n
+unfolding c_copies
+length-copies zero x = refl
+length-copies (suc k) x = ap suc (length-copies k x)
+
+mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) (ok : d_valid d ≡ true) where
+  pub watches-ok : (v : ℕ) → v < d.count → all_below d.count (get_or d.shape.watches v []) ≡ true
+  watches-ok v h =
+      upto-sound (λ (u : ℕ). all_below d.count (get_or d.shape.watches u [])) d.count
+        (and-l (v_watches d) (v_parents d && (v_ancestors d && v_chain d)) ok) v h
+
+  pub rest-ok : v_parents d && (v_ancestors d && v_chain d) ≡ true
+  rest-ok = and-r (v_watches d) (v_parents d && (v_ancestors d && v_chain d)) ok
+
+  pub parents-ok : (w : ℕ) → w < d.count → ltb (get_or d.shape.parents w zero) d.nsups ≡ true
+  parents-ok w h =
+      upto-sound (λ (u : ℕ). ltb (get_or d.shape.parents u zero) d.nsups) d.count
+        (and-l (v_parents d) (v_ancestors d && v_chain d) rest-ok) w h
+
+  pub ancestors-ok : (s : ℕ) → s < d.nsups → all_below d.nsups (get_or d.shape.ancestors s []) ≡ true
+  ancestors-ok s h =
+      upto-sound (λ (u : ℕ). all_below d.nsups (get_or d.shape.ancestors u [])) d.nsups
+        (and-l (v_ancestors d) (v_chain d) (and-r (v_parents d) (v_ancestors d && v_chain d) rest-ok)) s h
+
+  pub chain-ok : (s : ℕ) → s < d.nsups
+      → chain_at d.shape.ancestors d.nsups (get_or d.shape.ancestors s []) ≡ true
+  chain-ok s h =
+      upto-sound (λ (u : ℕ). chain_at d.shape.ancestors d.nsups (get_or d.shape.ancestors u [])) d.nsups
+        (and-r (v_ancestors d) (v_chain d) (and-r (v_parents d) (v_ancestors d && v_chain d) rest-ok)) s h
+
+  -- the numbering: a worker and a supervisor are their places
+  abbrev pub frame_of : Frame (spec_of d)
+  frame_of = record {
+    cfg = d.cfg;
+    ix = val;
+    sx = val;
+    rx = λ r. r;
+    count = d.count;
+    apart = λ v w e. val_path e;
+    sup_apart = λ s t e. val_path e;
+    rid_apart = λ a b e. e;
+    order = fins-order d.count;
+    same_rid = refl;
+    same_cap = λ w. refl;
+    same_seq_max = refl;
+    same_time_max = refl;
+    shape = d.shape;
+    same_watches = λ v. to-fins-places d.count (get_or d.shape.watches v.val []) (watches-ok v.val (is_lt v));
+    same_gen_max = refl;
+    same_parent = λ w.
+        fin-or-val d.nsups (get_or d.shape.parents w.val zero) (d_root d) (parents-ok w.val (is_lt w));
+    same_ancestors = λ t.
+        to-fins-places d.nsups (get_or d.shape.ancestors t.val []) (ancestors-ok t.val (is_lt t));
+    same_worker_mode = λ w. refl;
+    same_sup_mode = λ t. refl;
+    same_max_restarts = λ t. refl;
+    same_window = λ t. refl;
+    same_k_out = refl
+  }
+
+  pub wf_of : WellFormed (spec_of d)
+  wf_of = record {
+    every_worker = λ w.
+        count-vals d.count w (fins d.count)
+        ∙ ap (λ (l : List ℕ). ncount w.val l) (fins-places d.count)
+        ∙ one-below w.val d.count (is_lt w);
+    chain = λ s.
+        chain-of d.shape.ancestors d.nsups (get_or d.shape.ancestors s.val []) (chain-ok s.val (is_lt s))
+  }
+
+-- the first state of the kernel: every worker created, in the queue in the
+-- order of the declaration; every supervisor up
+mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) where
+  abbrev pub c_new_worker : CWorker Msg St Code
+  c_new_worker = record { gen = zero; life = c_live created [] (c_empties d.count) }
+
+  abbrev pub c_new_sup : CSup
+  c_new_sup = record { up = true; history = [] }
+
+  abbrev pub c_init : CState Msg Out St Code
+  c_init = record {
+    phase = active;
+    now = zero;
+    seq = zero;
+    workers = c_copies d.count c_new_worker;
+    sups = c_copies d.nsups c_new_sup;
+    queue = upto d.count;
+    running = none;
+    outbox = []
+  }
+
+mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) (ok : d_valid d ≡ true) where
+  new-wsim : (w : Fin d.count)
+      → WSim (spec_of d) (frame_of d ok) w (c_new_worker d) ((init (spec_of d)).worker w)
+  unfolding init LSim mb_up slot_up
+  new-wsim w =
+      (refl,
+       (refl,
+        (refl,
+         (λ y. ap (λ (t : CSlot Code). slot_up (spec_of d) t) (sym (empties-at d.count y.val)),
+          length-empties d.count))))
+
+  new-ssim : (t : Fin d.nsups) → SSim (c_new_sup) ((init (spec_of d)).sup t)
+  unfolding init times_up
+  new-ssim t = (refl, refl)
+
+  -- the first state stands for the model's initial state
+  pub init-sim : Sim (spec_of d) (frame_of d ok) (c_init d) (init (spec_of d))
+  unfolding init opt_ix
+  init-sim = record {
+    phase = refl;
+    now = refl;
+    seq = refl;
+    worker = λ w.
+        subst (λ (cw : CWorker Msg St Code). WSim (spec_of d) (frame_of d ok) w cw ((init (spec_of d)).worker w))
+          (sym (copies-at d.count w.val (c_new_worker d) c_dead (is_lt w)))
+          (new-wsim w);
+    inside = λ w.
+        subst (λ (m : ℕ). w.val < m) (sym (length-copies d.count (c_new_worker d))) (is_lt w);
+    size = length-copies d.count (c_new_worker d);
+    sup = λ t.
+        subst (λ (cs : CSup). SSim cs ((init (spec_of d)).sup t))
+          (sym (copies-at d.nsups t.val (c_new_sup) c_sdead (is_lt t)))
+          (new-ssim t);
+    sup_inside = λ t.
+        subst (λ (m : ℕ). t.val < m) (sym (length-copies d.nsups (c_new_sup))) (is_lt t);
+    queue = fins-places d.count;
+    running = refl;
+    outbox = refl
+  }
+
+  -- What the model does, the kernel does, from the first state of a declared
+  -- tree, along every row of operations.
+  pub declared-play : (cp : List ℕ → Option ℕ) (pick : Pick (spec_of d))
+      (hp : PickSim (spec_of d) (frame_of d ok) cp pick)
+      (ts : List (Twin (spec_of d) (frame_of d ok)))
+      → ASim (spec_of d) (frame_of d ok)
+          (c_play d.cfg d.shape cp (kernel_ops (spec_of d) (frame_of d ok) ts) (c_fresh (c_init d)))
+          (play (spec_of d) pick (model_ops (spec_of d) (frame_of d ok) ts) (fresh (spec_of d) (init (spec_of d))))
+  unfolding c_fresh fresh logs
+  declared-play cp pick hp ts =
+      play-sim (spec_of d) (frame_of d ok) cp pick hp ts (c_fresh (c_init d)) (fresh (spec_of d) (init (spec_of d)))
+        (init-sim, refl)
+
+  -- Every state that the kernel reaches from the first state of a declared
+  -- tree is within the bounds, between steps and not stopping.
+  pub declared-bounds : (ts : List (Twin (spec_of d) (frame_of d ok)))
+      → KBounds d.cfg d.shape
+          (c_play d.cfg d.shape c_first (kernel_ops (spec_of d) (frame_of d ok) ts) (c_fresh (c_init d))).st
+  declared-bounds ts =
+      reached-bounds (spec_of d) (frame_of d ok) (wf_of d ok) c_first
+        (first_of (spec_of d) (frame_of d ok)) (first-pick (spec_of d) (frame_of d ok))
+        (c_init d) init-sim ts
