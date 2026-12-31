@@ -8,7 +8,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from native.List use get_or, length
 from native.Nat use suc-ne-zero
 from std.Bool use true
-from std.List use [], reverse, ◌∷◌
+from std.List use List, [], reverse, ◌∷◌
 from std.Option use none
 from std.Path use refl, sym, ◌≡◌
 use std.Nat as M
@@ -17,7 +17,7 @@ from uar_refine.Watch use
     upto
 use uar.Uar.Example as E
 from uar.Uar.Io use
-    accepted, adv_stopped, drained_out, fits, init_ok, inject_in, injected, is_init_result,
+    accepted, adv_stopped, drain_in, drained_out, fits, init_ok, inject_in, injected, is_init_result,
     ended_init_ok, outcome, shut_down, tick_progress, to_addr
 from uar.Uar.Step use deliver, fresh, host, notify, start_subtree, terminate, tick_begin, tick_end
 from uar.Uar.Types use
@@ -49,7 +49,9 @@ from uar_refine.TickEnd use tick-end-sim
 from uar_refine.Actors use
     CActors, c_apply, c_begins, c_init_result, c_reply, c_run, c_tick, c_tick_inputs, c_tick_out
 from uar_refine.HostTick use ActSim, calls_down, tick-sim
-from uar.Uar.Host use Actors, answer, answer_next, answer_ok, op_tick, perform
+from uar_refine.Operate use c_after, c_answers, c_operate, c_perform, c_play
+from uar_refine.Play use Twin, answers-sim, host_down, kernel_op, kernel_ops, model_ops, play-sim, twin_host, twin_tick
+from uar.Uar.Host use Actors, answer, answer_next, answer_ok, answers, op_tick, perform, play
 from uar_refine.Numbers use unary
 from uar_refine.Ops use
     c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_inject, c_injected,
@@ -508,3 +510,40 @@ unfolding
     c_tick_end_at c_allowed_life c_allowed fits is_init_result c_end_phase c_end_active c_settle
     c_settle_life c_has_pending c_least_slot c_better c_fresh c_begins c_tick_out c_sidle outcome
 sample-tick-log = refl
+
+-- ── A row of host operations ────────────────────────────────────────────────
+
+-- Two ticks and a drain.
+abbrev pub sample-ops : List (Twin E.spec frame)
+sample-ops = [ twin_tick c_quiet quiet quiet-same, twin_tick c_quiet quiet quiet-same, twin_host drain_in ]
+
+-- From the first state, the kernel and the model stay together along the row,
+pub sample-play-agrees :
+    ASim E.spec frame
+      (c_play frame.cfg frame.shape c_first (kernel_ops E.spec frame sample-ops) (record { st = first; log = [] }))
+      (play E.spec (first_of E.spec frame) (model_ops E.spec frame sample-ops) (record { st = init E.spec; log = [] }))
+unfolding logs
+sample-play-agrees =
+    play-sim E.spec frame c_first (first_of E.spec frame) (first-pick E.spec frame) sample-ops
+      (record { st = first; log = [] }) (record { st = init E.spec; log = [] }) (first-sim, refl)
+
+-- and the host is told the same:
+pub sample-answers-agree :
+    answers E.spec (first_of E.spec frame) (model_ops E.spec frame sample-ops) (record { st = init E.spec; log = [] })
+    ≡ c_answers frame.cfg frame.shape c_first (kernel_ops E.spec frame sample-ops) (record { st = first; log = [] })
+unfolding logs
+sample-answers-agree =
+    answers-sim E.spec frame c_first (first_of E.spec frame) (first-pick E.spec frame) sample-ops
+      (record { st = first; log = [] }) (record { st = init E.spec; log = [] }) (first-sim, refl)
+
+-- the first tick inits `wa`, the second inits `wb`, and the outbox is empty.
+sample-answers :
+    c_answers frame.cfg frame.shape c_first (kernel_ops E.spec frame sample-ops) (record { st = first; log = [] })
+    ≡ [ tick_progress, tick_progress, drained_out [] ]
+unfolding
+    c_answers c_operate c_perform kernel_ops kernel_op host_down c_drain c_after
+    c_tick c_run c_apply c_tick_inputs c_reply c_init_result c_step c_tick_begin c_begin_pick
+    c_begin_life c_first is_none is_stopped c_remove c_put_life c_tick_end c_tick_end_of
+    c_tick_end_at c_allowed_life c_allowed fits is_init_result c_end_phase c_end_active c_settle
+    c_settle_life c_has_pending c_least_slot c_better c_fresh c_begins c_tick_out c_sidle outcome
+sample-answers = refl

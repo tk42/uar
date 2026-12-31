@@ -110,3 +110,9 @@ run-stops-early|src/Actors.antt|s/^  c_run (i ∷ ins) a = c_run ins (c_apply i 
 stopped-is-progress|src/Actors.antt|s/^c_tick_out ran (stopped r) = tick_stopped r$/c_tick_out ran (stopped r) = tick_progress/|out-same
 step-not-counted|src/Actors.antt|s/^  c_begins (c_start_step w st e) = true$/  c_begins (c_start_step w st e) = false/|begins-same
 tick-skips-begin|src/Actors.antt|s/^  c_tick_inputs act c = c_tick_begin_in ∷ c_reply act (c_tick_begin sh cp c)\.out$/  c_tick_inputs act c = c_reply act (c_tick_begin sh cp c).out/|inputs-sim
+
+# a row of host operations
+operation-drops-observations|src/Operate.antt|s/^  c_after r a = record { st = r\.state; log = a\.log ++ r\.obs }$/  c_after r a = record { st = r.state; log = a.log }/|after-op-sim
+play-skips-operation|src/Operate.antt|s/^  c_play (op ∷ ops) a = c_play ops (c_perform op a)$/  c_play (op ∷ ops) a = c_play ops a/|play-sim
+answers-from-the-start|src/Operate.antt|s/(c_operate op a\.st)\.out ∷ c_answers ops (c_perform op a)$/(c_operate op a.st).out ∷ c_answers ops a/|answers-sim
+drain-shuts-down|src/Operate.antt|s/^  c_perform c_op_drain a = c_after (c_drain a\.st) a$/  c_perform c_op_drain a = c_after (c_shutdown a.st) a/|host-perform-sim
