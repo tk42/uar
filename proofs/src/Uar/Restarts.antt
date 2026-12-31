@@ -130,7 +130,7 @@ mod _ (S : Spec) where
       → ((x : S.Worker) → AskedOf S o x → ⊥)
       → Fair S [] lg
       → Fair S [] (lg ++ [ o ])
-  said lg o no n = fair-snoc [] lg o n (λ x d. absurd (no x d))
+  said lg o f n = fair-snoc [] lg o n (λ x d. absurd (f x d))
 
   -- The policy is asked about a worker: the state records its last exit,
   -- whose reason is not Shutdown.
