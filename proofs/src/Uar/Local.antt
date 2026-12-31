@@ -17,7 +17,7 @@ from uar.Uar.Io use
     dest_worker, drain_in, fail, init_err, init_ok, inject_in, next, of_host, of_step, outcome,
     shutdown_in, step_ended, stop_self, sup_exited, sup_restarted, tick_begin_in, tick_end_in,
     to_addr
-from uar.Uar.Queue use count, remove
+from uar.Uar.Queue use count, enqueue, remove
 from uar.Uar.Step use
     Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Out, Pick, Result, ResultOf, Send,
     Slots, WS, adv_result, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot,
@@ -233,11 +233,11 @@ mod _ (S : Spec) (G : S.Worker → LifeOf S → Type 0) (lc : Local S G) where
   started-each : (x : S.Worker) (ws : WS S) (σ : State S)
       → G x ws.life
       → Each S G σ
-      → Each S G (record (put_worker S x ws σ) { queue = uar.Uar.Queue.enqueue S.dec_worker x σ.queue })
+      → Each S G (record (put_worker S x ws σ) { queue = enqueue S.dec_worker x σ.queue })
   unfolding put_worker
   started-each x ws σ hx h =
       each-point x ws σ
-        (record (put_worker S x ws σ) { queue = uar.Uar.Queue.enqueue S.dec_worker x σ.queue })
+        (record (put_worker S x ws σ) { queue = enqueue S.dec_worker x σ.queue })
         refl h hx
 
   start_worker-each : (x : S.Worker) (a : Acc S) → Each S G a.st → Each S G (start_worker S x a).st

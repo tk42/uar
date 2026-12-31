@@ -5,16 +5,15 @@
 -- Both speak of one worker at a time, so they are an instance of
 -- Uar/Local.antt. I-4 rests on the inputs: a send is an input only with a
 -- proof that the target accepts the message (Uar/Io.antt).
-from std.Bool use Bool, false, true
+from std.Bool use true
 from std.List use List, [], length, tail, ◌++◌, ◌∷◌
 from std.Nat use suc, zero, ℕ
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 from uar.Uar.Cases use never
 from uar.Uar.Io use Input
 from uar.Uar.Local use Each, Local, reachable-each
-from uar.Uar.Step use LifeOf, Mailbox, Pick, fresh, run
-from uar.Uar.Types use
-    Spec, State, created, init, initializing, live, ltb, no_gen, ready, running
+from uar.Uar.Step use LifeOf, Mailbox, Pick, Slots, fresh, run
+from uar.Uar.Types use Spec, Stage, State, init, live, ltb, no_gen
 
 -- One more on the right keeps `less than`.
 ltb-step : (n c : ℕ) → ltb n c ≡ true → ltb n (suc c) ≡ true
@@ -89,16 +88,16 @@ mod _ (S : Spec) where
 
   pub mailbox-fits : (σ : State S)
       → Each S Good σ
-      → (w : S.Worker) (stg : uar.Uar.Types.Stage S.St) (mb : Mailbox S) (sl : uar.Uar.Step.Slots S)
+      → (w : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
       → (σ.worker w).life ≡ live stg mb sl
       → Fits w mb
   unfolding Good
-  mailbox-fits σ h w stg mb sl e = (std.Path.subst (λ (l : LifeOf S). Good w l) e (h w)).0
+  mailbox-fits σ h w stg mb sl e = (subst (λ (l : LifeOf S). Good w l) e (h w)).0
 
   pub mailbox-bounded : (σ : State S)
       → Each S Good σ
-      → (w : S.Worker) (stg : uar.Uar.Types.Stage S.St) (mb : Mailbox S) (sl : uar.Uar.Step.Slots S)
+      → (w : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
       → (σ.worker w).life ≡ live stg mb sl
       → Bounded w mb
   unfolding Good
-  mailbox-bounded σ h w stg mb sl e = (std.Path.subst (λ (l : LifeOf S). Good w l) e (h w)).1
+  mailbox-bounded σ h w stg mb sl e = (subst (λ (l : LifeOf S). Good w l) e (h w)).1
