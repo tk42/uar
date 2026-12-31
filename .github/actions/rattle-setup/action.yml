@@ -1,0 +1,81 @@
+name: Set up the Rattle workspace
+description: >
+  Frees disk space on the runner, adds swap, checks out upstream at the
+  pinned commit as rattle/, and records the environment in the job summary.
+  UAR has to be checked out as uar/ first.
+
+inputs:
+  sha:
+    description: The pinned upstream commit.
+    required: true
+  swap-gib:
+    description: Size of the swap file to add, in GiB.
+    default: "16"
+
+runs:
+  using: composite
+  steps:
+    # The runner's image comes with toolchains that these jobs do not use.
+    # Removing them leaves room for upstream, its build/ folder and Bazel.
+    - name: Free disk space
+      shell: bash
+      run: |
+        df -h / /mnt 2>/dev/null || df -h /
+        sudo rm -rf \
+          /usr/share/dotnet \
+          /usr/local/lib/android \
+          /opt/ghc /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL \
+          /usr/local/share/boost \
+          /usr/share/swift \
+          /usr/local/share/powershell \
+          /usr/local/share/chromium \
+          /usr/local/lib/heroku
+        sudo docker image prune --all --force > /dev/null || true
+        df -h / /mnt 2>/dev/null || df -h /
+
+    # Upstream asks for 16 GiB of memory to build and 32 GiB to bootstrap;
+    # the runner has 16 GiB.
+    - name: Add swap
+      shell: bash
+      env:
+        SWAP_GIB: ${{ inputs.swap-gib }}
+      run: |
+        file=/uar-swap
+        if [ -d /mnt ]; then file=/mnt/uar-swap; fi
+        sudo fallocate -l "${SWAP_GIB}G" "$file"
+        sudo chmod 600 "$file"
+        sudo mkswap "$file" > /dev/null
+        sudo swapon "$file"
+        swapon --show
+        free -h
+
+    - name: Check out Rattle at the pinned commit
+      uses: actions/checkout@v7
+      with:
+        repository: anthropics/rattle
+        ref: ${{ inputs.sha }}
+        path: rattle
+        persist-credentials: false
+
+    - name: Record environment
+      shell: bash
+      env:
+        RATTLE_SHA: ${{ inputs.sha }}
+      run: |
+        {
+          echo "## Environment"
+          echo
+          echo "| Item | Value |"
+          echo "| --- | --- |"
+          echo "| Rattle commit | \`${RATTLE_SHA}\` |"
+          echo "| Runner image | \`${ImageOS:-unknown} ${ImageVersion:-unknown}\` |"
+          echo "| Kernel | \`$(uname -r)\` |"
+          echo "| Architecture | \`$(uname -m)\` |"
+          echo "| CPU | $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //') |"
+          echo "| Logical CPUs | $(nproc) |"
+          echo "| AVX2 | $(grep -qw avx2 /proc/cpuinfo && echo yes || echo no) |"
+          echo "| Memory | $(awk '/MemTotal/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo) |"
+          echo "| Swap | $(awk '/SwapTotal/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo) |"
+          echo "| Free disk on / | $(df -h --output=avail / | tail -n 1 | tr -d ' ') |"
+        } | tee -a "$GITHUB_STEP_SUMMARY"

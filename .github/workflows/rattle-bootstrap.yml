@@ -1,0 +1,139 @@
+name: rattle-bootstrap
+
+# One part of the bootstrap of the Rattle compiler. rattle.yml calls this
+# several times in a row: upstream's bootstrap takes four to six hours on 12
+# cores, and a job on a standard runner stops after six hours. Each part goes
+# on from the build/ folder that the one before it left
+# (infra/ci/rattle-bootstrap.sh). The part that ends puts build/rattle in the
+# cache, under a key that names the pinned commit.
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: The pinned upstream commit.
+        required: true
+        type: string
+      first:
+        description: This part starts the bootstrap.
+        type: boolean
+        default: false
+      last:
+        description: This part has to end the bootstrap.
+        type: boolean
+        default: false
+    outputs:
+      done:
+        description: "'true' once build/rattle is in the cache."
+        value: ${{ jobs.part.outputs.done }}
+
+permissions:
+  contents: read
+
+jobs:
+  part:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.run.outputs.done }}
+    env:
+      RATTLE_SHA: ${{ inputs.sha }}
+    steps:
+      - name: Note the start
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Check out UAR
+        uses: actions/checkout@v7
+        with:
+          path: uar
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./uar/.github/actions/rattle-setup
+        with:
+          sha: ${{ inputs.sha }}
+
+      # Cargo runs in antt's folder, which chooses the toolchain. The image
+      # of stage 2 is built offline, so the crates are fetched here, in every
+      # part.
+      - name: Install the Rust toolchain for AnTT
+        working-directory: rattle/antt
+        run: |
+          rustup toolchain install || true
+          rustup target add x86_64-unknown-linux-musl
+          rustc --version
+          cargo fetch --locked
+
+      - name: Download the state of the part before
+        if: ${{ !inputs.first }}
+        uses: actions/download-artifact@v8
+        with:
+          name: rattle-bootstrap
+          path: ${{ runner.temp }}/state
+
+      - name: Unpack the state
+        if: ${{ !inputs.first }}
+        run: |
+          ls -l "$RUNNER_TEMP/state"
+          tar -I zstd -xf "$RUNNER_TEMP/state/build.tar.zst" -C rattle/rattle
+          rm -rf "$RUNNER_TEMP/state"
+          ls rattle/rattle/build/ci
+          df -h /
+
+      # The job stops at 355 minutes. Leave 25 for packing and uploading.
+      - name: Bootstrap
+        id: run
+        run: |
+          set -o pipefail
+          budget=$((JOB_START + 330 * 60 - $(date +%s)))
+          echo "Budget: ${budget}s"
+          uar/infra/ci/rattle-bootstrap.sh rattle/rattle "$budget" | tee "$RUNNER_TEMP/result"
+          result=$(tail -n 1 "$RUNNER_TEMP/result")
+          if [ "$result" = done ]; then echo "done=true" >> "$GITHUB_OUTPUT"; else echo "done=false" >> "$GITHUB_OUTPUT"; fi
+          ls rattle/rattle/build/ci
+          du -sh rattle/rattle/build
+          df -h /
+
+      - name: Pack the state for the next part
+        if: ${{ steps.run.outputs.done == 'false' && !inputs.last }}
+        run: |
+          tar -C rattle/rattle -cf - build | zstd -T0 -3 > "$RUNNER_TEMP/build.tar.zst"
+          ls -l "$RUNNER_TEMP/build.tar.zst"
+
+      - name: Upload the state for the next part
+        if: ${{ steps.run.outputs.done == 'false' && !inputs.last }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: rattle-bootstrap
+          path: ${{ runner.temp }}/build.tar.zst
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+      - name: Fail if the last part did not end the bootstrap
+        if: ${{ steps.run.outputs.done == 'false' && inputs.last }}
+        run: |
+          echo "The bootstrap did not end within its parts" >&2
+          exit 1
+
+      - name: Save the compiler
+        if: ${{ steps.run.outputs.done == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: rattle/rattle/build/rattle
+          key: rattle-compiler-${{ inputs.sha }}
+
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "## Bootstrap part"
+            echo
+            echo "Stages that have ended: $(ls rattle/rattle/build/ci 2>/dev/null | tr '\n' ' ')"
+            echo
+            echo "Time in this job: $(( ($(date +%s) - JOB_START) / 60 )) minutes"
+            if [ -e rattle/rattle/build/rattle ]; then
+              echo
+              echo "Compiler: \`$(sha256sum rattle/rattle/build/rattle | cut -d' ' -f1)\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

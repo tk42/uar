@@ -1,0 +1,317 @@
+name: rattle
+
+# Builds the Rattle crate uar_kernel (runtime/kernel) in the upstream Bazel
+# workspace at a pinned commit, as the VM does (spike/rattle/vm.sh). The build
+# checks the contracts, the theorem and the typing of the crate; a proof that
+# does not go through fails it.
+#
+# The compiler comes from upstream's bootstrap. No release has a binary, and
+# the bootstrap takes many hours, so it runs only when the cache has no
+# compiler for the pin, in parts (rattle-bootstrap.yml). A weekly run keeps
+# that cache entry from being evicted.
+#
+# The mutants (runtime/negative/mutants.sh) take over an hour, so they run
+# only when asked for, from the Actions tab.
+
+on:
+  push:
+    paths:
+      - "runtime/**"
+      - "refine/**"
+      - "proofs/**"
+      - "spike/rattle/**"
+      - "infra/ci/**"
+      - ".github/actions/rattle-setup/**"
+      - ".github/workflows/rattle.yml"
+      - ".github/workflows/rattle-bootstrap.yml"
+  pull_request:
+    paths:
+      - "runtime/**"
+      - "refine/**"
+      - "proofs/**"
+      - "spike/rattle/**"
+      - "infra/ci/**"
+      - ".github/actions/rattle-setup/**"
+      - ".github/workflows/rattle.yml"
+      - ".github/workflows/rattle-bootstrap.yml"
+  workflow_dispatch:
+    inputs:
+      mutants:
+        description: Also run runtime/negative/mutants.sh (over an hour)
+        type: boolean
+        default: false
+      names:
+        description: Only the mutants with these names (separated by spaces; empty for all)
+        type: string
+        default: ""
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  # Upstream is unmaintained; main is pinned by commit, never tracked.
+  RATTLE_SHA: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+
+# A bootstrap takes many hours. A newer run waits for it, and then finds the
+# compiler in the cache, rather than starting another.
+concurrency:
+  group: rattle-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+      hit: ${{ steps.cache.outputs.cache-hit }}
+    steps:
+      - name: Pin
+        id: pin
+        run: echo "sha=$RATTLE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the compiler in the cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: rattle/rattle/build/rattle
+          key: rattle-compiler-${{ env.RATTLE_SHA }}
+          lookup-only: true
+
+  bootstrap-1:
+    needs: compiler
+    if: ${{ needs.compiler.outputs.hit != 'true' }}
+    uses: ./.github/workflows/rattle-bootstrap.yml
+    with:
+      sha: ${{ needs.compiler.outputs.sha }}
+      first: true
+
+  bootstrap-2:
+    needs: [compiler, bootstrap-1]
+    if: ${{ !cancelled() && needs.bootstrap-1.outputs.done == 'false' }}
+    uses: ./.github/workflows/rattle-bootstrap.yml
+    with:
+      sha: ${{ needs.compiler.outputs.sha }}
+
+  bootstrap-3:
+    needs: [compiler, bootstrap-2]
+    if: ${{ !cancelled() && needs.bootstrap-2.outputs.done == 'false' }}
+    uses: ./.github/workflows/rattle-bootstrap.yml
+    with:
+      sha: ${{ needs.compiler.outputs.sha }}
+
+  bootstrap-4:
+    needs: [compiler, bootstrap-3]
+    if: ${{ !cancelled() && needs.bootstrap-3.outputs.done == 'false' }}
+    uses: ./.github/workflows/rattle-bootstrap.yml
+    with:
+      sha: ${{ needs.compiler.outputs.sha }}
+      last: true
+
+  build:
+    needs: [compiler, bootstrap-1, bootstrap-2, bootstrap-3, bootstrap-4]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Check out UAR
+        uses: actions/checkout@v7
+        with:
+          path: uar
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./uar/.github/actions/rattle-setup
+        with:
+          sha: ${{ env.RATTLE_SHA }}
+
+      - name: Restore the compiler
+        uses: actions/cache/restore@v6
+        with:
+          path: rattle/rattle/build/rattle
+          key: rattle-compiler-${{ env.RATTLE_SHA }}
+          fail-on-cache-miss: true
+
+      - name: Lay out the workspace
+        run: |
+          sha256sum rattle/rattle/build/rattle
+          uar/infra/ci/rattle-layout.sh uar rattle/rattle
+
+      # The repository cache holds what Bazel downloads; it changes only with
+      # the pin and the modules that uar/ adds. The disk cache holds the
+      # results of actions, AnTT's build and the checks among them.
+      - name: Restore the repository cache
+        id: repo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/uar-bazel/repo
+          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}
+          restore-keys: |
+            rattle-bazel-repo-${{ env.RATTLE_SHA }}-
+
+      - name: Restore the disk cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/uar-bazel/disk
+          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-
+            rattle-bazel-disk-${{ env.RATTLE_SHA }}-
+
+      # Upstream's .bazelrc reads user.bazelrc, which its .gitignore leaves
+      # out. mutants.sh runs plain `bazel build`, so the caches go here.
+      - name: Point Bazel at the caches
+        run: |
+          mkdir -p ~/.cache/uar-bazel/repo ~/.cache/uar-bazel/disk
+          {
+            echo "common --repository_cache=$HOME/.cache/uar-bazel/repo"
+            echo "build --disk_cache=$HOME/.cache/uar-bazel/disk"
+            echo "build --curses=no --color=no"
+          } > rattle/rattle/user.bazelrc
+          cat rattle/rattle/user.bazelrc
+
+      - name: Build uar_kernel
+        id: build
+        working-directory: rattle/rattle
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          bazel build \
+            --execution_log_json_file="$RUNNER_TEMP/exec.json" --execution_log_sort=false \
+            //uar/runtime/kernel:uar_kernel 2>&1 | tee "$RUNNER_TEMP/build.log"
+          echo "seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
+          grep -q "Build completed successfully" "$RUNNER_TEMP/build.log"
+
+      - name: Save the repository cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' && steps.repo-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/uar-bazel/repo
+          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}
+
+      - name: Save the disk cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/uar-bazel/disk
+          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Summarize
+        if: ${{ always() && steps.build.outcome != 'skipped' }}
+        env:
+          SECONDS_TAKEN: ${{ steps.build.outputs.seconds }}
+        run: |
+          log=$RUNNER_TEMP/build.log
+          {
+            echo "## uar_kernel"
+            echo
+            if grep -q "Build completed successfully" "$log" 2>/dev/null; then
+              echo "Build completed successfully in ${SECONDS_TAKEN:-?} s."
+            else
+              echo "The build failed."
+            fi
+            echo
+            echo "Rattle's steps for uar/ (\"ran\": executed here; \"cache\": taken from the disk cache):"
+            echo
+            echo "| Step | How | Count |"
+            echo "| --- | --- | --- |"
+            if [ -s "$RUNNER_TEMP/exec.json" ]; then
+              jq -r 'select((.mnemonic // "") | startswith("Rattle")) | select((.targetLabel // "") | startswith("//uar/")) | [.mnemonic, (if .remoteCacheHit then "cache" else "ran" end)] | @tsv' "$RUNNER_TEMP/exec.json" |
+                sort | uniq -c | awk '{ printf "| %s | %s | %d |\n", $2, $3, $1 }'
+            fi
+            echo
+            echo "Disk cache: $(du -sh ~/.cache/uar-bazel/disk 2>/dev/null | cut -f1); repository cache: $(du -sh ~/.cache/uar-bazel/repo 2>/dev/null | cut -f1)"
+            echo
+            echo '```'
+            grep -E "^(INFO: [0-9]+ process|INFO: Elapsed|INFO: Build|ERROR)" "$log" 2>/dev/null | tail -n 20 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -l rattle/rattle/bazel-bin/uar/runtime/kernel/ || true
+
+  mutants:
+    needs: build
+    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' && inputs.mutants }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: Check out UAR
+        uses: actions/checkout@v7
+        with:
+          path: uar
+          persist-credentials: false
+
+      - name: Set up
+        uses: ./uar/.github/actions/rattle-setup
+        with:
+          sha: ${{ env.RATTLE_SHA }}
+
+      - name: Restore the compiler
+        uses: actions/cache/restore@v6
+        with:
+          path: rattle/rattle/build/rattle
+          key: rattle-compiler-${{ env.RATTLE_SHA }}
+          fail-on-cache-miss: true
+
+      - name: Lay out the workspace
+        run: uar/infra/ci/rattle-layout.sh uar rattle/rattle
+
+      - name: Restore the repository cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/uar-bazel/repo
+          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}
+          restore-keys: |
+            rattle-bazel-repo-${{ env.RATTLE_SHA }}-
+
+      - name: Restore the disk cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/uar-bazel/disk
+          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-
+            rattle-bazel-disk-${{ env.RATTLE_SHA }}-
+
+      - name: Point Bazel at the caches
+        run: |
+          mkdir -p ~/.cache/uar-bazel/repo ~/.cache/uar-bazel/disk
+          {
+            echo "common --repository_cache=$HOME/.cache/uar-bazel/repo"
+            echo "build --disk_cache=$HOME/.cache/uar-bazel/disk"
+            echo "build --curses=no --color=no"
+          } > rattle/rattle/user.bazelrc
+
+      # mutants.sh fails if any mutant is accepted, or if an edit changes
+      # nothing.
+      - name: Run the mutants
+        working-directory: rattle/rattle
+        env:
+          UAR_MUTANT_LOGS: ${{ runner.temp }}/mutants
+          NAMES: ${{ inputs.names }}
+        run: |
+          set -o pipefail
+          # NAMES is split into words on purpose.
+          # shellcheck disable=SC2086
+          bash uar/runtime/negative/mutants.sh $NAMES 2>&1 | tee "$RUNNER_TEMP/mutants.txt"
+
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "## Mutants"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/mutants.txt" 2>/dev/null || echo "no output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the logs of the mutants
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutant-logs
+          path: ${{ runner.temp }}/mutants
+          retention-days: 7
+          if-no-files-found: ignore
