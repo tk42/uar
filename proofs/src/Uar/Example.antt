@@ -1,0 +1,78 @@
+-- A small tree on which the model is evaluated: one supervisor, two workers.
+-- The worker `wa` accepts `ping` and watches `wb`; `wb` accepts `job`.
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Nat use ℕ
+from std.Path use refl, subst, sym, ◌≡◌
+from uar.Uar.Types use Spec, State, init, permanent, transient
+
+pub data W : Type 0 where
+  wa wb : W
+
+pub data M : Type 0 where
+  ping : M
+  job : ℕ → M
+
+IsWa : W → Type 0
+IsWa wa = Unit {0}
+IsWa wb = ⊥
+
+wa≢wb : ¬ (wa ≡ wb)
+unfolding IsWa
+wa≢wb p = subst IsWa p tt
+
+abbrev pub dec_w : (x y : W) → Dec (x ≡ y)
+dec_w wa wa = yes refl
+dec_w wa wb = no wa≢wb
+dec_w wb wa = no λ p. wa≢wb (sym p)
+dec_w wb wb = yes refl
+
+abbrev pub dec_unit : (x y : Unit {0}) → Dec (x ≡ y)
+dec_unit x y = yes refl
+
+abbrev pub accepts : W → M → Bool
+accepts wa ping = true
+accepts wa (job n) = false
+accepts wb ping = false
+accepts wb (job n) = true
+
+abbrev pub watches : W → List W
+watches wa = [ wb ]
+watches wb = []
+
+-- State and outputs are numbers; failure codes too.
+abbrev pub spec : Spec
+spec = record {
+  Worker = W;
+  Sup = Unit {0};
+  Msg = M;
+  Out = ℕ;
+  St = ℕ;
+  Code = ℕ;
+  Rid = Unit {0};
+  dec_worker = dec_w;
+  dec_sup = dec_unit;
+  dec_rid = dec_unit;
+  workers = [ wa, wb ];
+  sups = [ tt ];
+  root = tt;
+  parent = λ w. tt;
+  ancestors = λ s. [];
+  worker_mode = λ w. permanent;
+  sup_mode = λ s. permanent;
+  cap = λ w. 2;
+  watches = watches;
+  max_restarts = λ s. 1;
+  window = λ s. 5;
+  accepts = accepts;
+  rid = tt;
+  k_out = 2;
+  gen_max = 3;
+  seq_max = 8;
+  time_max = 20;
+}
+
+-- The initial state: both workers are due, in declaration order.
+init-queue : (init spec).queue ≡ [ wa, wb ]
+unfolding init
+init-queue = refl

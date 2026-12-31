@@ -1,0 +1,16 @@
+-- A function changed at one argument: how the model writes the state of one
+-- worker or one supervisor.
+from std.Logic use if_neg, if_pos, ite
+from std.Path use refl, ◌≡◌
+
+mod _ {ℓ} {K : Type 0} {A : Type ℓ} (dec : (x y : K) → Dec (x ≡ y)) where
+  pub upd : (K → A) → K → A → K → A
+  upd f k a x = ite (dec k x) a (f x)
+
+  pub upd-same : (f : K → A) (k : K) (a : A) → upd f k a k ≡ a
+  unfolding upd
+  upd-same f k a = if_pos (dec k k) refl a (f k)
+
+  pub upd-other : (f : K → A) (k : K) (a : A) (x : K) → ¬ (k ≡ x) → upd f k a x ≡ f x
+  unfolding upd
+  upd-other f k a x h = if_neg (dec k x) h a (f x)

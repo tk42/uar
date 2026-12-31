@@ -1,3 +1,6 @@
 -- The UAR model (docs/semantics.md).
 
+pub mod Example
 pub mod Queue
+pub mod Types
+pub mod Update
