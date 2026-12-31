@@ -1,0 +1,167 @@
+-- What TickBegin does, given I-6 (docs/semantics.md, section 5.1).
+--
+-- If the scheduler takes a worker that stands in the queue, TickBegin begins
+-- its init or a step of it. The worker is due (I-6): it is in Created, or it
+-- is Ready and has a pending event, and the event that nextEvent finds is
+-- there to take. So the cases in which the model answers NoStep for a worker
+-- that the scheduler took are not reached.
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Nat use suc, suc-ne-zero, ℕ
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use clash, cond_cases, cond_holds, never
+from uar.Uar.Due use Queued, due, flag, is_pending
+from uar.Uar.Io use
+    Internal, done, emit_result, invalid, no_step, send_result, start_init, start_step
+from uar.Uar.Queue use bump-yes, count
+from uar.Uar.Step use
+    LifeOf, Mailbox, Next, Out, Pick, Result, Slots, begin_life, begin_pick, begin_ready,
+    begin_slot, better, has_pending, idle, least_slot, next_event, tick_begin
+from uar.Uar.Types use
+    Slot, Spec, State, created, empty, front, initializing, is_none, is_stopped, live, ltb, no_gen,
+    pending, ready, running
+
+-- TickBegin began init or a step.
+unfoldable pub begins : {Worker Msg Out St Code : Type 0} → Internal Worker Msg Out St Code → Bool
+begins (start_init w g) = true
+begins (start_step w st e) = true
+begins no_step = false
+begins (send_result r) = false
+begins (emit_result r) = false
+begins done = false
+begins invalid = false
+
+flag-yes : (b : Bool) (k : ℕ) → flag b ≡ suc k → b ≡ true
+unfolding flag
+flag-yes true k h = refl
+flag-yes false k h = absurd (suc-ne-zero k (sym h))
+
+mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
+  -- The head of a list stands in it.
+  pub front-counted : (q : List W) (w : W) → front q ≡ some w → (k : ℕ) × (count dec w q ≡ suc k)
+  unfolding front count
+  front-counted [] w h = absurd (none-ne-some w h)
+  front-counted (x ∷ q) w h =
+      (count dec w q, bump-yes (dec w x) (sym (some-injective x w h)) (count dec w q))
+
+mod _ (S : Spec) where
+  -- ── The slot that nextEvent finds is pending ──────────────────────────────
+
+  picked : (sl : Slots S) (y : S.Worker) (s : ℕ) (t' t : S.Worker × ℕ) (b : Bool)
+      → is_pending (sl y) ≡ true
+      → is_pending (sl t'.0) ≡ true
+      → cond b (some (y, s)) (some t') ≡ some t
+      → is_pending (sl t.0) ≡ true
+  picked sl y s t' t true hy ht h =
+      subst (λ (u : S.Worker × ℕ). is_pending (sl u.0) ≡ true) (some-injective (y, s) t h) hy
+  picked sl y s t' t false hy ht h =
+      subst (λ (u : S.Worker × ℕ). is_pending (sl u.0) ≡ true) (some-injective t' t h) ht
+
+  better-found :
+      (sl : Slots S) (y : S.Worker) (n : Slot S.Code) (o : Option (S.Worker × ℕ))
+      (t : S.Worker × ℕ)
+      → sl y ≡ n
+      → ((t' : S.Worker × ℕ) → o ≡ some t' → is_pending (sl t'.0) ≡ true)
+      → better S y n o ≡ some t
+      → is_pending (sl t.0) ≡ true
+  unfolding better is_pending
+  better-found sl y empty o t pn ih h = ih t h
+  better-found sl y (pending s g r) none t pn ih h =
+      subst (λ (u : S.Worker × ℕ). is_pending (sl u.0) ≡ true) (some-injective (y, s) t h)
+        (ap (λ (n : Slot S.Code). is_pending n) pn)
+  better-found sl y (pending s g r) (some t') t pn ih h =
+      picked sl y s t' t (ltb s t'.1) (ap (λ (n : Slot S.Code). is_pending n) pn) (ih t' refl) h
+
+  least_slot-found : (xs : List S.Worker) (sl : Slots S) (t : S.Worker × ℕ)
+      → least_slot S xs sl ≡ some t
+      → is_pending (sl t.0) ≡ true
+  unfolding least_slot
+  least_slot-found [] sl t h = absurd (none-ne-some t h)
+  least_slot-found (y ∷ ys) sl t h =
+      better-found sl y (sl y) (least_slot S ys sl) t refl
+        (λ t' e. least_slot-found ys sl t' e) h
+
+  -- ── TickBegin for a worker that is due ────────────────────────────────────
+
+  begin_slot-begins :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S) (x : S.Worker)
+      (n : Slot S.Code)
+      → is_pending n ≡ true
+      → begins (begin_slot S w st mb sl σ x n).out ≡ true
+  unfolding begin_slot idle begins is_pending
+  begin_slot-begins w st mb sl σ x empty h = never h
+  begin_slot-begins w st mb sl σ x (pending s g r) h = refl
+
+  begin_next-begins :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
+      (o : Option (S.Worker × ℕ))
+      → least_slot S (S.watches w) sl ≡ o
+      → has_pending S mb o ≡ true
+      → begins (begin_ready S w st mb sl σ (next_event S mb o)).out ≡ true
+  unfolding begin_ready next_event has_pending idle begins
+  begin_next-begins w st [] sl σ none e h = never h
+  begin_next-begins w st [] sl σ (some t) e h =
+      begin_slot-begins w st [] sl σ t.0 (sl t.0) (least_slot-found (S.watches w) sl t e)
+  begin_next-begins w st (m ∷ mb) sl σ none e h = refl
+  begin_next-begins w st (m ∷ mb) sl σ (some t) e h =
+      cond_holds
+        (λ (n : Next S.Worker S.Msg). begins (begin_ready S w st (m ∷ mb) sl σ n).out ≡ true)
+        (ltb m.0 t.1) refl
+        (begin_slot-begins w st (m ∷ mb) sl σ t.0 (sl t.0)
+          (least_slot-found (S.watches w) sl t e))
+
+  begin_life-begins : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → due S w l ≡ true
+      → begins (begin_life S w σ l).out ≡ true
+  unfolding begin_life due idle begins
+  begin_life-begins w σ no_gen h = never h
+  begin_life-begins w σ (live created mb sl) h = refl
+  begin_life-begins w σ (live initializing mb sl) h = never h
+  begin_life-begins w σ (live (ready st) mb sl) h =
+      begin_next-begins w st mb sl σ (least_slot S (S.watches w) sl) refl h
+  begin_life-begins w σ (live running mb sl) h = never h
+
+  -- Between steps and before the stop: if the scheduler takes a worker of
+  -- the queue, TickBegin begins its init or a step of it.
+  pub tick_begin-begins : (pick : Pick S) (σ : State S) (w : S.Worker) (k : ℕ)
+      → Queued S σ
+      → σ.running ≡ none
+      → is_stopped σ.phase ≡ false
+      → pick σ.queue ≡ some w
+      → count S.dec_worker w σ.queue ≡ suc k
+      → begins (tick_begin S pick σ).out ≡ true
+  unfolding tick_begin begin_pick is_none
+  tick_begin-begins pick σ w k h pr ns pk ck =
+      cond_cases (λ (x : Result S (Out S)). begins x.out ≡ true) (is_none σ.running)
+        (λ e.
+          cond_cases (λ (x : Result S (Out S)). begins x.out ≡ true) (is_stopped σ.phase)
+            (λ sp. clash sp ns)
+            (λ e'.
+              subst (λ (o : Option S.Worker). begins (begin_pick S σ o).out ≡ true) (sym pk)
+                (begin_life-begins w σ (σ.worker w).life
+                  (flag-yes (due S w (σ.worker w).life) k (sym (h w) ∙ ck)))))
+        (λ e. clash (ap (λ (o : Option S.Worker). is_none o) pr) e)
+
+  -- Round robin takes the head of the queue, and the head stands in it.
+  pub round_robin-begins : (σ : State S) (w : S.Worker)
+      → Queued S σ
+      → σ.running ≡ none
+      → is_stopped σ.phase ≡ false
+      → front σ.queue ≡ some w
+      → begins (tick_begin S front σ).out ≡ true
+  round_robin-begins σ w h pr ns pk =
+      tick_begin-begins front σ w (front-counted S.dec_worker σ.queue w pk).0 h pr ns pk
+        (front-counted S.dec_worker σ.queue w pk).1
+
+  -- If the scheduler takes nothing, TickBegin leaves the state as it is.
+  pub tick_begin-idle : (pick : Pick S) (σ : State S)
+      → pick σ.queue ≡ none
+      → (tick_begin S pick σ).state ≡ σ
+  unfolding tick_begin begin_pick idle
+  tick_begin-idle pick σ pk =
+      cond_holds (λ (x : Result S (Out S)). x.state ≡ σ) (is_none σ.running)
+        (cond_holds (λ (x : Result S (Out S)). x.state ≡ σ) (is_stopped σ.phase)
+          refl
+          (subst (λ (o : Option S.Worker). (begin_pick S σ o).state ≡ σ) (sym pk) refl))
+        refl

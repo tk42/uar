@@ -2,11 +2,11 @@
 
 Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、その上で不変条件と性質を証明する段階である。本書は、何をモデルにしたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。証明したのは、実行キューの補題と、不変条件 I-5、I-6、I-7、I-12 である。残りの不変条件(I-1〜I-4、I-8〜I-11)、S-1〜S-11、BW-1〜BW-3 は未証明である。
+**状態(2026-12-31):** モデルの定義は §1〜§5 を一通り書き終えた。証明したのは、実行キューの補題、不変条件 I-5、I-6、I-7、I-12、そして I-6 から出る TickBegin の性質である。残りの不変条件(I-1〜I-4、I-8〜I-11)、S-1〜S-11、BW-1〜BW-3 は未証明である。
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52878504408](https://github.com/tk42/uar/actions/runs/52878504408) で、`proofs/` の 505 宣言がすべて受理された。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52879196241](https://github.com/tk42/uar/actions/runs/52879196241) で、`proofs/` の 517 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -20,6 +20,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 | `Uar/Outputs.antt` | I-12 の証明 | §7 |
 | `Uar/Running.antt` | I-5 と I-7 の証明 | §7 |
 | `Uar/Due.antt` | I-6 の証明 | §7 |
+| `Uar/Progress.antt` | TickBegin が step を始めることの証明 | §5.1 |
 | `Uar/Example.antt` | 小さなツリーと、その上での実行 | — |
 
 ### 1.1 証明したもの
@@ -55,6 +56,10 @@ Core Semantics §7 の文言に合わせた形は、ここから導いて別の�
 - Pending の slot を上書きするとき、監視者はすでにキューにある。キューを触らないのは正しい。
 - Stopping の間の TickEnd は、ワーカーを Ready に戻してもキューに入れない。この時点で I-6 は一度崩れるが、同じ遷移の中の halt がキューを空にし、すべての世代を終了させるので、遷移の後では成り立つ。
 
+**TickBegin の性質(`Uar/Progress.antt` の `tick_begin-begins`)。** I-6 が成り立ち、step の間にあり、Stopped でない状態で、スケジューラがキューにあるワーカーを返すなら、TickBegin は必ずそのワーカーの init か step を始める。Round Robin(キューの先頭を返す)はこの条件を満たす(`round_robin-begins`)。スケジューラが何も返さなければ、状態は変わらない(`tick_begin-idle`)。
+
+モデルは、スケジューラが選んだワーカーが Live でない、すでに実行中である、Ready だが保留イベントが無い、という場合に NoStep を返す(§2 の表の8)。この定理は、スケジューラがキューから選ぶかぎり、それらの場合に到達しないことを示す。証明には「`nextEvent` が選んだ slot は Pending である」が要り、これも示した。
+
 **実行キューの補題(`Uar/Queue.antt`)。** 判定可能な等号を持つ任意のワーカー型について証明した。Phase 0 の項目7で未確認として残した「ワーカーを固定しない証明の書きやすさ」は、この範囲では問題がなかった。
 
 - `enqueue` は、キューに無かったワーカーをちょうど1回入れ、すでにあるワーカーの回数を変えず、他のワーカーの回数も変えない。
@@ -80,12 +85,13 @@ Core Semantics §7 の文言に合わせた形は、ここから導いて別の�
 
 ### 1.3 成功が空虚でないことの確認
 
-- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`reachable-balanced`(I-12)、`Queue` の補題2つ、`scenario-log-is`、`coalesce-down` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
-- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は18通りで、すべて拒否された。
+- **遅いカーネルでの再検査。** `reachable-inv`(I-5 と I-7)、`reachable-queued`(I-6)、`tick_begin-begins`、`reachable-balanced`(I-12)、`Queue` の補題2つ、`scenario-log-is`、`coalesce-down` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
+- **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は19通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
   - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-outs`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
   - I-5 と I-7 の証明が見つけるもの: halt がキューを空にしない(`halt-calm`)、Inject がカウンタ枯渇の後に halt しない(`do_inject-inv`)、TickBegin が `running` を設定しない(`begin_life-inv`)、TickEnd が stage を Ready に戻さない(`settle_life-quiet`)。
   - I-6 の証明が見つけるもの: 世代の終了でキューから除かない(`end_generation-queued`)、TickBegin でキューから除かない(`begin_life-queued`)、メッセージの受理で起こさない(`deliver_live-queued`)、Down の通知で起こさない(`notify_slot-queued`)、保留イベントが無いのにキューへ戻す(`settle_life-queued`)。
+  - TickBegin の性質の証明が見つけるもの: mailbox が空のとき、Pending の Down を取り出さない(`begin_next-begins`)。
   - 補題が見つけるもの: キューに二重に入れる。
 
 ## 2. モデル化で決めたこと
@@ -117,11 +123,11 @@ Core Semantics の擬似コードを関数として書くにあたり、次の�
 
 **数の表現。** いまは標準ライブラリの単項の自然数を使っている。計算でき、ネイティブコードに依存しない。一方、算術の自動証明(`omega`)は AnTT のネイティブな自然数にしか使えず、`nat` 拡張が要る。I-1、I-2、I-3、I-10、S-3、S-8 は順序と加減算の証明を含む。
 
-Rattle の契約からモデルを参照する(設計書 §14.1 の項目8)ときに、Rattle の整数がどちらの自然数に対応するかで、この選択は決まる可能性が高い。項目8の結果を見てから決める。それまでは、算術を含まない不変条件(I-9)と、I-6 から出る TickBegin の性質を進める。I-11 は長さの比較を含むので、数の表現を決めた後にする。
+Rattle の契約からモデルを参照する(設計書 §14.1 の項目8)ときに、Rattle の整数がどちらの自然数に対応するかで、この選択は決まる可能性が高い。項目8の結果を見てから決める。それまでは、算術を含まない不変条件(I-9)を進める。I-11 は長さの比較を含むので、数の表現を決めた後にする。
 
 ## 5. 次の作業
 
-1. I-6 から、TickBegin の性質を導く。スケジューラがキューの要素を返すなら、TickBegin は必ず init か step を始める。モデルが NoStep を返す「到達不能な場合」(§2 の表の8)が、実際に到達不能であることの証明になる。
-2. I-9 を証明する。`ancestors` についての整形式性が要る。
+1. I-9 を証明する。`ancestors` についての整形式性が要る。
+2. ホスト操作 `tick` と整形式な入力列を定義する。BW-1〜BW-3 の言明に要る。
 3. 数の表現を決めた後、I-1〜I-4、I-8、I-10、I-11 を証明する。
 4. S-1〜S-11、BW-1〜BW-3 に進む。

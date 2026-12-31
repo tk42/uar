@@ -53,6 +53,8 @@ mutants=(
   "deliver-no-wake|src/Uar/Step.antt|s/queue = wake_stage stg w σ.queue/queue = σ.queue/|deliver_live-queued"
   "notify-no-wake|src/Uar/Step.antt|s/queue = wake_stage stg v σ.queue/queue = σ.queue/|notify_slot-queued"
   "settle-always-requeue|src/Uar/Step.antt|s/cond (act && has_pending mb (least_slot (S.watches w) sl))/cond act/|settle_life-queued"
+  # TickBegin begins a step for a due worker: a pending Down that is never taken
+  "down-never-taken|src/Uar/Step.antt|s/next_event \[\] (some t) = take_slot t.0/next_event [] (some t) = nothing/|begin_next-begins"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
