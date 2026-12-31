@@ -16,11 +16,13 @@ from uar_refine.Watch use
     c_notify, c_notify_each, c_notify_life, c_notify_one, c_notify_slot, c_put_slot, c_with_slot,
     upto
 use uar.Uar.Example as E
-from uar.Uar.Io use accepted, adv_stopped, drained_out, inject_in, injected, shut_down, to_addr
-from uar.Uar.Step use deliver, host, notify, start_subtree, terminate
+from uar.Uar.Io use
+    accepted, adv_stopped, drained_out, fits, init_ok, inject_in, injected, is_init_result,
+    shut_down, to_addr
+from uar.Uar.Step use deliver, host, notify, start_subtree, terminate, tick_begin, tick_end
 from uar.Uar.Types use
     Reason, active, choose, classify, empty, failed, permanent, restart, root_restart_limit,
-    temporary, wants, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
+    temporary, wants, ready, counter_exhausted, created, host_shutdown, init, is_none, is_stopped, shutdown, stopped
 from uar_refine.Deliver use Agree, deliver-sim
 from uar_refine.Host use RSim, inject-sim
 from uar_refine.Kernel use
@@ -38,6 +40,12 @@ from uar_refine.Restart use
     c_empties, c_raise, c_raise_from, c_say_sup_restarted, c_start_below, c_start_subtree,
     c_start_worker, c_unless_stopped
 from uar_refine.Started use subtree-sim
+from uar_refine.Tick use
+    c_allowed, c_allowed_life, c_begin_life, c_begin_pick, c_better, c_end_active, c_end_phase,
+    c_first, c_has_pending, c_least_slot, c_put_life, c_settle, c_settle_life, c_start_init,
+    c_tick_begin, c_tick_end, c_tick_end_at, c_tick_end_of
+from uar_refine.TickBegin use TSim, first-pick, first_of, tick-begin-sim
+from uar_refine.TickEnd use tick-end-sim
 from uar_refine.Numbers use unary
 from uar_refine.Ops use
     c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_inject, c_injected,
@@ -395,3 +403,57 @@ unfolding
     c_live_below c_notify_all c_say_sup_exited c_lower c_lower_from c_end_list c_end_if_live
     c_is_live c_halt c_stop c_end_down c_downs countdown
 sample-escalate-phase = refl
+
+-- ── A tick ──────────────────────────────────────────────────────────────────
+
+-- The first state begins a tick, the head of the queue first: the kernel and
+-- the model stay together, answer the same, and observe the same.
+pub sample-begin-agrees :
+    TSim E.spec frame (c_tick_begin frame.shape c_first first)
+      (tick_begin E.spec (first_of E.spec frame) (init E.spec))
+sample-begin-agrees =
+    tick-begin-sim E.spec frame c_first (first_of E.spec frame) (first-pick E.spec frame) first
+      (init E.spec) first-sim
+
+-- What the kernel computes: `wa` (the place 0) begins its init, in its
+-- generation 0, and leaves the queue;
+sample-begin-out : (c_tick_begin frame.shape c_first first).out ≡ c_start_init zero zero
+unfolding c_tick_begin c_begin_pick c_begin_life c_first is_none is_stopped
+sample-begin-out = refl
+
+sample-begin-queue : (c_tick_begin frame.shape c_first first).state.queue ≡ [ suc zero ]
+unfolding c_tick_begin c_begin_pick c_begin_life c_first is_none is_stopped c_remove
+sample-begin-queue = refl
+
+-- the init ends well: the kernel and the model stay together again,
+pub sample-end-agrees :
+    TSim E.spec frame
+      (c_tick_end frame.cfg frame.shape (init_ok M.zero) (c_tick_begin frame.shape c_first first).state)
+      (tick_end E.spec (init_ok M.zero)
+        (tick_begin E.spec (first_of E.spec frame) (init E.spec)).state)
+sample-end-agrees =
+    tick-end-sim E.spec frame (init_ok M.zero) (c_tick_begin frame.shape c_first first).state
+      (tick_begin E.spec (first_of E.spec frame) (init E.spec)).state sample-begin-agrees.0
+
+-- and `wa` is ready, out of the queue, as it has nothing to take.
+sample-end-life :
+    (get_or
+      (c_tick_end frame.cfg frame.shape (init_ok M.zero)
+        (c_tick_begin frame.shape c_first first).state).state.workers
+      zero c_dead).life
+    ≡ c_live (ready M.zero) [] [ c_empty, c_empty ]
+unfolding
+    c_tick_begin c_begin_pick c_begin_life c_first is_none is_stopped c_remove c_put_life
+    c_tick_end c_tick_end_of c_tick_end_at c_allowed_life c_allowed fits is_init_result
+    c_end_phase c_end_active c_settle c_settle_life c_has_pending c_least_slot c_better
+sample-end-life = refl
+
+sample-end-queue :
+    (c_tick_end frame.cfg frame.shape (init_ok M.zero)
+      (c_tick_begin frame.shape c_first first).state).state.queue
+    ≡ [ suc zero ]
+unfolding
+    c_tick_begin c_begin_pick c_begin_life c_first is_none is_stopped c_remove c_put_life
+    c_tick_end c_tick_end_of c_tick_end_at c_allowed_life c_allowed fits is_init_result
+    c_end_phase c_end_active c_settle c_settle_life c_has_pending c_least_slot c_better
+sample-end-queue = refl

@@ -39,7 +39,7 @@ from uar_refine.Tick use
     CEvent, CInternal, CNext, CStep, c_begin_life, c_begin_pick, c_begin_ready, c_begin_slot,
     c_better, c_down, c_done, c_emit_result, c_invalid, c_least_slot, c_message, c_next_event,
     c_no_step, c_nothing, c_put_life, c_send_result, c_sidle, c_start_init, c_start_step,
-    c_take_msg, c_take_slot, c_tick_begin
+    c_first, c_take_msg, c_take_slot, c_tick_begin
 
 mod _ (S : Spec) (F : Frame S) where
   abbrev pub KT : Type 0
@@ -353,6 +353,16 @@ mod _ (S : Spec) (F : Frame S) where
   -- The kernel chooses the place of the worker that the model chooses.
   abbrev pub PickSim : (List ℕ → Option ℕ) → Pick S → Type 0
   PickSim cp pick = (q : List S.Worker) → cp (places F.ix q) ≡ opt_ix S F (pick q)
+
+  -- The head of the queue is chosen alike.
+  unfoldable pub first_of : List S.Worker → Option S.Worker
+  first_of [] = none
+  first_of (w ∷ q) = some w
+
+  pub first-pick : PickSim c_first first_of
+  unfolding c_first first_of places opt_ix
+  first-pick [] = refl
+  first-pick (w ∷ q) = refl
 
   -- TickBegin: the kernel and the model stay together, answer the same, and
   -- observe the same.

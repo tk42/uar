@@ -120,6 +120,11 @@ mod _ {Msg Out St Code : Type 0} where
   }
   c_begin_ready w st mb sl c (c_take_slot x) = c_begin_slot w st mb sl c x (get_or sl x c_empty)
 
+-- the head of the queue: the worker that has waited the longest
+unfoldable pub c_first : List ℕ → Option ℕ
+c_first [] = none
+c_first (w ∷ q) = some w
+
 mod _ {Msg Out St Code : Type 0} (sh : Shape) where
   -- the invariants rule out the cases that answer c_no_step here (I-6)
   unfoldable pub c_begin_life : ℕ → CState Msg Out St Code → CLife Msg St Code → CStep Msg Out St Code
