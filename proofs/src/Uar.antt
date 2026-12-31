@@ -1,6 +1,7 @@
 -- The UAR model (docs/semantics.md).
 
 pub mod Cases
+pub mod Due
 pub mod Example
 pub mod Io
 pub mod Model

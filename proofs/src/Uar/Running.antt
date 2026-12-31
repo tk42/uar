@@ -309,7 +309,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
   -- ── Section 4.7: halt ─────────────────────────────────────────────────────
 
   -- Every worker is declared, so halt ends every live generation.
-  halt-dead : (a : Acc S) (v : S.Worker)
+  pub halt-dead : (a : Acc S) (v : S.Worker)
       → is_live ((end_each S (reverse S.workers) shutdown a).st.worker v).life ≡ false
   halt-dead a v =
       end_each-dead (reverse S.workers) shutdown a v
@@ -977,7 +977,7 @@ mod _ (S : Spec) (wf : WellFormed S) where
   host-inv drain_in σ h = do_drain-inv σ h
   host-inv shutdown_in σ h = do_shutdown-inv σ h
 
-  apply-inv : (pick : Pick S) (inp : Input S) (a : Acc S) → Inv S a.st → Inv S (apply S pick inp a).st
+  pub apply-inv : (pick : Pick S) (inp : Input S) (a : Acc S) → Inv S a.st → Inv S (apply S pick inp a).st
   unfolding apply
   apply-inv pick (of_step inp) a h = step-inv pick inp a.st h
   apply-inv pick (of_host inp) a h = host-inv inp a.st h
@@ -998,12 +998,15 @@ mod _ (S : Spec) (wf : WellFormed S) where
     if_stopped = λ sp. never sp
   }
 
+  pub init-inv : Inv S (init S)
+  init-inv = resting init-calm
+
   -- The invariant holds in every state that the initial state reaches, by
   -- any inputs and under any scheduler.
   pub reachable-inv : (pick : Pick S) (ins : List (Input S))
       → Inv S (run S pick ins (fresh S (init S))).st
   unfolding fresh
-  reachable-inv pick ins = run-inv pick ins (fresh S (init S)) (resting init-calm)
+  reachable-inv pick ins = run-inv pick ins (fresh S (init S)) init-inv
 
   -- ── I-5 and I-7, as the document states them ──────────────────────────────
 

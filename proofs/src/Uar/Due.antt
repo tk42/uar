@@ -1,0 +1,884 @@
+-- I-6 (docs/semantics.md, section 7): the run queue holds the workers that
+-- are due, each once.
+--
+-- A worker is due if its generation is live and has not begun init, or is
+-- ready and has a pending event. `Queued` says that a due worker stands in
+-- the queue once, and any other worker not at all. It holds of the initial
+-- state, and every transition keeps it. TickEnd keeps it because the worker
+-- that ends its step was not in the queue: this is I-5 (Uar/Running.antt).
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], length, reverse, tail, ◌++◌, ◌∷◌
+from std.Logic use dite
+from std.Nat use suc, suc-ne-zero, zero, ℕ, ◌+◌, ◌-◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use choose_holds, clash, cond_cases, cond_holds, ite_holds, never
+from uar.Uar.Io use
+    HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, dest_rid,
+    dest_worker, drain_in, fail, init_err, init_ok, inject_in, next, of_host, of_step, outcome,
+    shutdown_in, step_ended, stop_self, sup_exited, sup_restarted, tick_begin_in, tick_end_in,
+    to_addr
+from uar.Uar.Queue use
+    bump-no, count, count-enqueue-new, count-enqueue-old, count-enqueue-other, count-remove-other,
+    count-remove-self, enqueue, remove
+from uar.Uar.Running use Inv, apply-inv, busy_stage, halt-dead, init-inv, resting, sees, stepping
+from uar.Uar.Step use
+    Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Out, Pick, Result, ResultOf, Send,
+    Slots, WS, adv_result, allowed_life, apply, begin_life, begin_pick, begin_ready, begin_slot,
+    below, better, climb, ctx_emit, ctx_send, decide, decision, deliver, deliver_life,
+    deliver_live, deliver_phase, do_advance, do_drain, do_inject, do_restart, do_shutdown,
+    end_active, end_each, end_generation, end_if_live, end_phase, end_stopping, fresh, gen_ok,
+    halt, halt_if_stopping, has_pending, host, idle, in_step_of, kill_subtree, least_slot,
+    live_below, lower, next_event, notify, notify_all, notify_each, notify_life, notify_one,
+    notify_slot, nothing, on_state, put_life, put_slot, put_worker, raise, run, say, settle,
+    settle_life, shut_result, start_below, start_node, start_subtree, start_worker, step,
+    take_msg, take_slot, terminate, tick_begin, tick_end, tick_end_at, tick_end_of,
+    unless_stopped, wake_stage, with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Phase, Reason, Slot, Spec, Stage, State, StopReason, active, counter_exhausted, created, empty,
+    eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_stopped, live, ltb,
+    no_gen, normal, pending, pos, ready, restart_limit, root_restart_limit, running, shutdown,
+    stopped, stopping
+from uar.Uar.Update use upd, upd-same, upd_cases
+
+-- One if the answer is yes.
+unfoldable pub flag : Bool → ℕ
+flag true = suc zero
+flag false = zero
+
+unfoldable pub is_pending : {Code : Type 0} → Slot Code → Bool
+is_pending empty = false
+is_pending (pending s g r) = true
+
+pos-suc : (n : ℕ) → pos n ≡ true → (k : ℕ) × (n ≡ suc k)
+unfolding pos
+pos-suc zero h = never h
+pos-suc (suc k) h = (k, refl)
+
+mod _ (S : Spec) where
+  -- The generation has not begun init, or is ready and has a pending event.
+  unfoldable pub due : S.Worker → LifeOf S → Bool
+  due w no_gen = false
+  due w (live created mb sl) = true
+  due w (live initializing mb sl) = false
+  due w (live (ready st) mb sl) = has_pending S mb (least_slot S (S.watches w) sl)
+  due w (live running mb sl) = false
+
+  -- I-6: a due worker stands in the queue once, another worker not at all.
+  abbrev pub Queued : State S → Type 0
+  Queued σ = (v : S.Worker) → count S.dec_worker v σ.queue ≡ flag (due v (σ.worker v).life)
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- ── When a worker is due ──────────────────────────────────────────────────
+
+  dead-not-due : (w : S.Worker) (l : LifeOf S) → is_live l ≡ false → due S w l ≡ false
+  unfolding due is_live
+  dead-not-due w no_gen h = refl
+  dead-not-due w (live stg mb sl) h = clash refl h
+
+  busy-not-due : (w : S.Worker) (l : LifeOf S) → sees busy_stage l ≡ true → due S w l ≡ false
+  unfolding due sees busy_stage
+  busy-not-due w no_gen h = never h
+  busy-not-due w (live created mb sl) h = never h
+  busy-not-due w (live initializing mb sl) h = refl
+  busy-not-due w (live (ready st) mb sl) h = never h
+  busy-not-due w (live running mb sl) h = refl
+
+  better-pending : (x : S.Worker) (n : Slot S.Code) (o : Option (S.Worker × ℕ))
+      → is_pending n ≡ true
+      → is_none (better S x n o) ≡ false
+  unfolding better is_pending is_none
+  better-pending x empty o h = never h
+  better-pending x (pending s g r) none h = refl
+  better-pending x (pending s g r) (some t) h =
+      cond_holds (λ (y : Option (S.Worker × ℕ)). is_none y ≡ false) (ltb s t.1) refl refl
+
+  better-keeps : (x : S.Worker) (n : Slot S.Code) (o : Option (S.Worker × ℕ))
+      → is_none o ≡ false
+      → is_none (better S x n o) ≡ false
+  unfolding better is_none
+  better-keeps x empty o h = h
+  better-keeps x (pending s g r) none h = refl
+  better-keeps x (pending s g r) (some t) h =
+      cond_holds (λ (y : Option (S.Worker × ℕ)). is_none y ≡ false) (ltb s t.1) refl refl
+
+  -- A pending slot of a listed worker is found.
+  least_slot-some : (xs : List S.Worker) (sl : Slots S) (x : S.Worker) (k : ℕ)
+      → count S.dec_worker x xs ≡ suc k
+      → is_pending (sl x) ≡ true
+      → is_none (least_slot S xs sl) ≡ false
+  unfolding least_slot count
+  least_slot-some [] sl x k h hp = absurd (suc-ne-zero k (sym h))
+  least_slot-some (y ∷ ys) sl x k h hp =
+      dite (S.dec_worker x y)
+        (λ p.
+          better-pending y (sl y) (least_slot S ys sl)
+            (subst (λ (u : S.Worker). is_pending (sl u) ≡ true) p hp))
+        (λ np.
+          better-keeps y (sl y) (least_slot S ys sl)
+            (least_slot-some ys sl x k
+              (sym (bump-no (S.dec_worker x y) np (count S.dec_worker x ys)) ∙ h) hp))
+
+  has_pending-slot : (mb : Mailbox S) (o : Option (S.Worker × ℕ))
+      → is_none o ≡ false
+      → has_pending S mb o ≡ true
+  unfolding has_pending is_none
+  has_pending-slot [] none h = clash refl h
+  has_pending-slot [] (some t) h = refl
+  has_pending-slot (e ∷ mb) o h = refl
+
+  has_pending-snoc : (mb : Mailbox S) (e : ℕ × S.Msg) (o : Option (S.Worker × ℕ))
+      → has_pending S (mb ++ [ e ]) o ≡ true
+  unfolding has_pending
+  has_pending-snoc [] e o = refl
+  has_pending-snoc (x ∷ mb) e o = refl
+
+  -- A pending slot for a watched worker is a pending event.
+  slot-due : (v : S.Worker) (mb : Mailbox S) (sl : Slots S) (x : S.Worker) (k : ℕ)
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → is_pending (sl x) ≡ true
+      → has_pending S mb (least_slot S (S.watches v) sl) ≡ true
+  slot-due v mb sl x k h hp =
+      has_pending-slot mb (least_slot S (S.watches v) sl) (least_slot-some (S.watches v) sl x k h hp)
+
+  -- Other slots do not change whether a worker is due, if it has a pending
+  -- event before and after.
+  overwrite-due : (v : S.Worker) (stg : Stage S.St) (mb : Mailbox S) (sl sl' : Slots S)
+      → ((st : S.St) → due S v (live (ready st) mb sl) ≡ true)
+      → ((st : S.St) → due S v (live (ready st) mb sl') ≡ true)
+      → due S v (live stg mb sl) ≡ due S v (live stg mb sl')
+  unfolding due
+  overwrite-due v created mb sl sl' h k = refl
+  overwrite-due v initializing mb sl sl' h k = refl
+  overwrite-due v (ready st) mb sl sl' h k = h st ∙ sym (k st)
+  overwrite-due v running mb sl sl' h k = refl
+
+  -- ── The queue ─────────────────────────────────────────────────────────────
+
+  enqueue-flag : (w : S.Worker) (q : List S.Worker) (b : Bool)
+      → count S.dec_worker w q ≡ flag b
+      → count S.dec_worker w (enqueue S.dec_worker w q) ≡ suc zero
+  unfolding flag
+  enqueue-flag w q true h = count-enqueue-old S.dec_worker w q zero h
+  enqueue-flag w q false h = count-enqueue-new S.dec_worker w q h
+
+  -- enqueue of section 4.1, for a worker with a new event
+  woken-self :
+      (w : S.Worker) (stg : Stage S.St) (mb mb' : Mailbox S) (sl sl' : Slots S) (q : List S.Worker)
+      → count S.dec_worker w q ≡ flag (due S w (live stg mb sl))
+      → ((st : S.St) → due S w (live (ready st) mb' sl') ≡ true)
+      → count S.dec_worker w (wake_stage S stg w q) ≡ flag (due S w (live stg mb' sl'))
+  unfolding wake_stage due flag
+  woken-self w created mb mb' sl sl' q h hp = h
+  woken-self w initializing mb mb' sl sl' q h hp = h
+  woken-self w (ready st) mb mb' sl sl' q h hp =
+      enqueue-flag w q (due S w (live (ready st) mb sl)) h ∙ sym (ap flag (hp st))
+  woken-self w running mb mb' sl sl' q h hp = h
+
+  woken-other : (w v : S.Worker) (stg : Stage S.St) (q : List S.Worker)
+      → ¬ (w ≡ v)
+      → count S.dec_worker v (wake_stage S stg w q) ≡ count S.dec_worker v q
+  unfolding wake_stage
+  woken-other w v created q ne = refl
+  woken-other w v initializing q ne = refl
+  woken-other w v (ready st) q ne = count-enqueue-other S.dec_worker v w q (λ e. ne (sym e))
+  woken-other w v running q ne = refl
+
+  -- ── A state with the same workers and queue, or with one worker changed ───
+
+  queued-same : (σ τ : State S)
+      → τ.worker ≡ σ.worker
+      → τ.queue ≡ σ.queue
+      → Queued S σ
+      → Queued S τ
+  queued-same σ τ pw pq h = λ v.
+      ap (λ (q : List S.Worker). count S.dec_worker v q) pq
+      ∙ h v
+      ∙ sym (ap (λ (f : S.Worker → WS S). flag (due S v (f v).life)) pw)
+
+  queued-point : (w : S.Worker) (ws : WS S) (σ τ : State S)
+      → τ.worker ≡ upd S.dec_worker σ.worker w ws
+      → Queued S σ
+      → count S.dec_worker w τ.queue ≡ flag (due S w ws.life)
+      → ((v : S.Worker) → ¬ (w ≡ v) → count S.dec_worker v τ.queue ≡ count S.dec_worker v σ.queue)
+      → Queued S τ
+  queued-point w ws σ τ pw h hw ho = λ v.
+      subst (λ (f : S.Worker → WS S). count S.dec_worker v τ.queue ≡ flag (due S v (f v).life))
+        (sym pw)
+        (upd_cases S.dec_worker
+          (λ (y : WS S). count S.dec_worker v τ.queue ≡ flag (due S v y.life)) σ.worker w ws v
+          (λ e.
+            subst (λ (k : S.Worker). count S.dec_worker k τ.queue ≡ flag (due S k ws.life)) e hw)
+          (λ ne. ho v ne ∙ h v))
+
+  on_state-queued : (f : State S → State S)
+      → ((σ : State S) → (f σ).worker ≡ σ.worker)
+      → ((σ : State S) → (f σ).queue ≡ σ.queue)
+      → (a : Acc S)
+      → Queued S a.st
+      → Queued S (on_state S f a).st
+  unfolding on_state
+  on_state-queued f pw pq a h = queued-same a.st (f a.st) (pw a.st) (pq a.st) h
+
+  unless_stopped-queued : (f : Acc S → Acc S)
+      → ((b : Acc S) → Queued S b.st → Queued S (f b).st)
+      → (a : Acc S)
+      → Queued S a.st
+      → Queued S (unless_stopped S f a).st
+  unfolding unless_stopped
+  unless_stopped-queued f g a h =
+      cond_holds (λ (y : Acc S). Queued S y.st) (is_stopped a.st.phase) h (g a h)
+
+  -- ── Section 4.3: endGeneration ────────────────────────────────────────────
+
+  end_generation-queued : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Queued S a.st
+      → Queued S (end_generation S w r a).st
+  unfolding end_generation say on_state put_worker due flag
+  end_generation-queued w r a h =
+      queued-point w (record (a.st.worker w) { life = no_gen; last_reason = some r }) a.st
+        (end_generation S w r a).st refl h
+        (count-remove-self S.dec_worker w a.st.queue)
+        (λ v ne. count-remove-other S.dec_worker v w a.st.queue (λ e. ne (sym e)))
+
+  end_if_live-queued : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Queued S a.st
+      → Queued S (end_if_live S w r a).st
+  unfolding end_if_live
+  end_if_live-queued w r a h =
+      cond_holds (λ (y : Acc S). Queued S y.st) (is_live (a.st.worker w).life)
+        (end_generation-queued w r a h) h
+
+  end_each-queued : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Queued S a.st
+      → Queued S (end_each S xs r a).st
+  unfolding end_each
+  end_each-queued [] r a h = h
+  end_each-queued (x ∷ xs) r a h =
+      end_each-queued xs r (end_if_live S x r a) (end_if_live-queued x r a h)
+
+  -- ── Section 4.7: halt ─────────────────────────────────────────────────────
+
+  -- After halt the queue is empty and no worker is live, whatever was before.
+  halt-queued : (r : StopReason) (a : Acc S) → Queued S (halt S r a).st
+  unfolding halt say on_state count flag
+  halt-queued r a = λ v.
+      sym
+        (ap flag
+          (dead-not-due v ((end_each S (reverse S.workers) shutdown a).st.worker v).life
+            (halt-dead S wf a v)))
+
+  -- ── Section 4.4: notify ───────────────────────────────────────────────────
+
+  -- An empty slot becomes pending: the watcher has a new event.
+  slot-set-queued :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      (k : ℕ) (σ : State S)
+      → (σ.worker v).life ≡ live stg mb sl
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → Queued S σ
+      → Queued S (record (put_slot S v x (pending σ.seq g r) σ) {
+            seq = suc σ.seq;
+            queue = wake_stage S stg v σ.queue
+          })
+  unfolding put_slot put_life put_worker with_slot due is_pending
+  slot-set-queued v x g r stg mb sl k σ pl px h =
+      queued-point v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending σ.seq g r) }) σ
+        (record (put_slot S v x (pending σ.seq g r) σ) {
+          seq = suc σ.seq;
+          queue = wake_stage S stg v σ.queue
+        })
+        refl h
+        (woken-self v stg mb mb sl (upd S.dec_worker sl x (pending σ.seq g r)) σ.queue
+          (h v ∙ ap (λ (l : LifeOf S). flag (due S v l)) pl)
+          (λ st.
+            slot-due v mb (upd S.dec_worker sl x (pending σ.seq g r)) x k px
+              (ap (λ (n : Slot S.Code). is_pending n)
+                (upd-same S.dec_worker sl x (pending σ.seq g r))))
+         ∙ sym
+             (ap (λ (l : LifeOf S). flag (due S v (with_slot S l x (pending σ.seq g r)))) pl))
+        (λ u ne. woken-other v u stg σ.queue ne)
+
+  -- A pending slot is overwritten: the watcher had an event, and has one.
+  slot-overwrite-queued :
+      (v x : S.Worker) (s g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (mb : Mailbox S)
+      (sl : Slots S) (k : ℕ) (σ : State S)
+      → (σ.worker v).life ≡ live stg mb sl
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → is_pending (sl x) ≡ true
+      → Queued S σ
+      → Queued S (put_slot S v x (pending s g r) σ)
+  unfolding put_slot put_life put_worker with_slot due is_pending
+  slot-overwrite-queued v x s g r stg mb sl k σ pl px hp h =
+      queued-point v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x (pending s g r) }) σ
+        (put_slot S v x (pending s g r) σ)
+        refl h
+        (h v
+         ∙ ap (λ (l : LifeOf S). flag (due S v l)) pl
+         ∙ ap flag
+             (overwrite-due v stg mb sl (upd S.dec_worker sl x (pending s g r))
+               (λ st. slot-due v mb sl x k px hp)
+               (λ st.
+                 slot-due v mb (upd S.dec_worker sl x (pending s g r)) x k px
+                   (ap (λ (n : Slot S.Code). is_pending n)
+                     (upd-same S.dec_worker sl x (pending s g r)))))
+         ∙ sym (ap (λ (l : LifeOf S). flag (due S v (with_slot S l x (pending s g r)))) pl))
+        (λ u ne. refl)
+
+  notify_slot-queued :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      (n : Slot S.Code) (k : ℕ) (a : Acc S)
+      → (a.st.worker v).life ≡ live stg mb sl
+      → sl x ≡ n
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → Queued S a.st
+      → Queued S (notify_slot S v x g r stg n a).st
+  unfolding notify_slot on_state is_pending
+  notify_slot-queued v x g r stg mb sl empty k a pl pn px h =
+      cond_holds (λ (y : Acc S). Queued S y.st) (eqb a.st.seq S.seq_max)
+        (halt-queued counter_exhausted a)
+        (slot-set-queued v x g r stg mb sl k a.st pl px h)
+  notify_slot-queued v x g r stg mb sl (pending s g' r') k a pl pn px h =
+      slot-overwrite-queued v x s g r stg mb sl k a.st pl px
+        (ap (λ (n : Slot S.Code). is_pending n) pn) h
+
+  notify_life-queued :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (k : ℕ) (a : Acc S)
+      → (a.st.worker v).life ≡ l
+      → count S.dec_worker x (S.watches v) ≡ suc k
+      → Queued S a.st
+      → Queued S (notify_life S v x g r l a).st
+  unfolding notify_life
+  notify_life-queued v x g r no_gen k a pl px h = h
+  notify_life-queued v x g r (live stg mb sl) k a pl px h =
+      notify_slot-queued v x g r stg mb sl (sl x) k a pl refl px h
+
+  notify_one-queued : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Queued S a.st
+      → Queued S (notify_one S v x g r a).st
+  unfolding notify_one
+  notify_one-queued v x g r a h =
+      cond_holds (λ (y : Acc S). Queued S y.st) (is_stopped a.st.phase) h
+        (cond_cases (λ (y : Acc S). Queued S y.st) (pos (count S.dec_worker x (S.watches v)))
+          (λ e.
+            notify_life-queued v x g r (a.st.worker v).life
+              (pos-suc (count S.dec_worker x (S.watches v)) e).0 a refl
+              (pos-suc (count S.dec_worker x (S.watches v)) e).1 h)
+          (λ e. h))
+
+  notify_each-queued : (vs : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Queued S a.st
+      → Queued S (notify_each S vs x g r a).st
+  unfolding notify_each
+  notify_each-queued [] x g r a h = h
+  notify_each-queued (v ∷ vs) x g r a h =
+      notify_each-queued vs x g r (notify_one S v x g r a) (notify_one-queued v x g r a h)
+
+  notify-queued : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Queued S a.st
+      → Queued S (notify S x g r a).st
+  unfolding notify
+  notify-queued x g r a h = notify_each-queued S.workers x g r a h
+
+  -- ── Section 4.5: startWorker and startSubtree ─────────────────────────────
+
+  started-queued : (x : S.Worker) (ws : WS S) (σ : State S)
+      → due S x ws.life ≡ true
+      → Queued S σ
+      → Queued S (record (put_worker S x ws σ) { queue = enqueue S.dec_worker x σ.queue })
+  unfolding put_worker flag
+  started-queued x ws σ hd h =
+      queued-point x ws σ (record (put_worker S x ws σ) { queue = enqueue S.dec_worker x σ.queue })
+        refl h
+        (enqueue-flag x σ.queue (due S x (σ.worker x).life) (h x) ∙ sym (ap flag hd))
+        (λ v ne. count-enqueue-other S.dec_worker v x σ.queue (λ e. ne (sym e)))
+
+  start_worker-queued : (x : S.Worker) (a : Acc S)
+      → Queued S a.st
+      → Queued S (start_worker S x a).st
+  unfolding start_worker say on_state due
+  start_worker-queued x a h =
+      cond_holds (λ (y : Acc S). Queued S y.st) (is_stopped a.st.phase) h
+        (cond_holds (λ (y : Acc S). Queued S y.st) (eqb (a.st.worker x).gen S.gen_max)
+          (halt-queued counter_exhausted a)
+          (started-queued x
+            (record {
+              gen = suc (a.st.worker x).gen;
+              life = live created [] (λ y. empty);
+              last_reason = (a.st.worker x).last_reason
+            })
+            a.st refl h))
+
+  start_below-queued : (s : S.Sup) (xs : List S.Worker) (a : Acc S)
+      → Queued S a.st
+      → Queued S (start_below S s xs a).st
+  unfolding start_below
+  start_below-queued s [] a h = h
+  start_below-queued s (x ∷ xs) a h =
+      start_below-queued s xs (cond (below S s x) (start_worker S x a) a)
+        (cond_holds (λ (y : Acc S). Queued S y.st) (below S s x) (start_worker-queued x a h) h)
+
+  raised-queued : (s : S.Sup) (a : Acc S) → Queued S a.st → Queued S (on_state S (raise S s) a).st
+  unfolding raise
+  raised-queued s a h = on_state-queued (raise S s) (λ σ. refl) (λ σ. refl) a h
+
+  start_subtree-queued : (s : S.Sup) (a : Acc S)
+      → Queued S a.st
+      → Queued S (start_subtree S s a).st
+  unfolding start_subtree say
+  start_subtree-queued s a h =
+      unless_stopped-queued (say S (sup_restarted s)) (λ b hb. hb)
+        (start_below S s S.workers (on_state S (raise S s) a))
+        (start_below-queued s S.workers (on_state S (raise S s) a) (raised-queued s a h))
+
+  -- ── Section 4.6: decide and escalate ──────────────────────────────────────
+
+  start_node-queued : (nd : NodeOf S) (a : Acc S)
+      → Queued S a.st
+      → Queued S (start_node S nd a).st
+  unfolding start_node
+  start_node-queued (a_worker w) a h = start_worker-queued w a h
+  start_node-queued (a_sup t) a h = start_subtree-queued t a h
+
+  do_restart-queued : (s : S.Sup) (nd : NodeOf S) (a : Acc S)
+      → Queued S a.st
+      → Queued S (do_restart S s nd a).st
+  unfolding do_restart
+  do_restart-queued s nd a h =
+      start_node-queued nd _ (on_state-queued _ (λ σ. refl) (λ σ. refl) a h)
+
+  notify_all-queued : (xs : List S.Worker) (a : Acc S)
+      → Queued S a.st
+      → Queued S (notify_all S xs a).st
+  unfolding notify_all
+  notify_all-queued [] a h = h
+  notify_all-queued (x ∷ xs) a h =
+      notify_all-queued xs (notify S x (a.st.worker x).gen shutdown a)
+        (notify-queued x (a.st.worker x).gen shutdown a h)
+
+  lowered-queued : (s : S.Sup) (b : Acc S)
+      → Queued S b.st
+      → Queued S (say S (sup_exited s) (on_state S (lower S s) b)).st
+  unfolding say lower
+  lowered-queued s b h = on_state-queued (lower S s) (λ σ. refl) (λ σ. refl) b h
+
+  kill_subtree-queued : (s : S.Sup) (a : Acc S)
+      → Queued S a.st
+      → Queued S (kill_subtree S s a).st
+  unfolding kill_subtree
+  kill_subtree-queued s a h =
+      unless_stopped-queued (λ b. say S (sup_exited s) (on_state S (lower S s) b))
+        (lowered-queued s)
+        (notify_all S (live_below S s a.st (reverse S.workers))
+          (end_each S (live_below S s a.st (reverse S.workers)) shutdown a))
+        (notify_all-queued (live_below S s a.st (reverse S.workers))
+          (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
+          (end_each-queued (live_below S s a.st (reverse S.workers)) shutdown a h))
+
+  climb-queued : (s : S.Sup) (ps : List S.Sup) (a : Acc S)
+      → Queued S a.st
+      → Queued S (climb S s ps a).st
+  unfolding climb say
+  climb-queued s [] a h =
+      unless_stopped-queued (halt S root_restart_limit) (λ b hb. halt-queued root_restart_limit b)
+        (kill_subtree S s a) (kill_subtree-queued s a h)
+  climb-queued s (p ∷ ps) a h =
+      cond_holds (λ (y : Acc S). Queued S y.st) (is_stopped (kill_subtree S s a).st.phase)
+        (kill_subtree-queued s a h)
+        (choose_holds (λ (y : Acc S). Queued S y.st)
+          (decision S p (a_sup s) restart_limit (kill_subtree S s a).st)
+          (kill_subtree-queued s a h)
+          (do_restart-queued p (a_sup s) _ (kill_subtree-queued s a h))
+          (climb-queued p ps _ (kill_subtree-queued s a h)))
+
+  decide-queued : (s : S.Sup) (nd : NodeOf S) (r : Reason S.Code) (a : Acc S)
+      → Queued S a.st
+      → Queued S (decide S s nd r a).st
+  unfolding decide say
+  decide-queued s nd r a h =
+      choose_holds (λ (y : Acc S). Queued S y.st) (decision S s nd r a.st)
+        h
+        (do_restart-queued s nd _ h)
+        (climb-queued s (S.ancestors s) _ h)
+
+  terminate-queued : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Queued S a.st
+      → Queued S (terminate S w r a).st
+  unfolding terminate
+  terminate-queued w r a h =
+      unless_stopped-queued (decide S (S.parent w) (a_worker w) r)
+        (decide-queued (S.parent w) (a_worker w) r)
+        (notify S w (a.st.worker w).gen r (end_generation S w r a))
+        (notify-queued w (a.st.worker w).gen r (end_generation S w r a)
+          (end_generation-queued w r a h))
+
+  -- ── Section 4.2: deliver ──────────────────────────────────────────────────
+
+  accepted-queued :
+      (w : S.Worker) (m : S.Msg) (σ : State S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      → (σ.worker w).life ≡ live stg mb sl
+      → Queued S σ
+      → Queued S (record (put_life S w (live stg (mb ++ [ (σ.seq, m) ]) sl) σ) {
+            seq = suc σ.seq;
+            queue = wake_stage S stg w σ.queue
+          })
+  unfolding put_life put_worker due
+  accepted-queued w m σ stg mb sl pl h =
+      queued-point w (record (σ.worker w) { life = live stg (mb ++ [ (σ.seq, m) ]) sl }) σ
+        (record (put_life S w (live stg (mb ++ [ (σ.seq, m) ]) sl) σ) {
+          seq = suc σ.seq;
+          queue = wake_stage S stg w σ.queue
+        })
+        refl h
+        (woken-self w stg mb (mb ++ [ (σ.seq, m) ]) sl sl σ.queue
+          (h w ∙ ap (λ (l : LifeOf S). flag (due S w l)) pl)
+          (λ st. has_pending-snoc mb (σ.seq, m) (least_slot S (S.watches w) sl)))
+        (λ v ne. woken-other w v stg σ.queue ne)
+
+  deliver_live-queued :
+      (w : S.Worker) (m : S.Msg) (σ : State S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      → (σ.worker w).life ≡ live stg mb sl
+      → Queued S σ
+      → Queued S (deliver_live S w m σ stg mb sl).0
+  unfolding deliver_live
+  deliver_live-queued w m σ stg mb sl pl h =
+      cond_holds (λ (p : State S × Send S). Queued S p.0) (ltb (length mb) (S.cap w))
+        (cond_holds (λ (p : State S × Send S). Queued S p.0) (eqb σ.seq S.seq_max)
+          (queued-same σ (record σ { phase = stopping counter_exhausted }) refl refl h)
+          (accepted-queued w m σ stg mb sl pl h))
+        h
+
+  deliver_life-queued : (d : DestOf S) (w : S.Worker) (m : S.Msg) (σ : State S) (l : LifeOf S)
+      → (σ.worker w).life ≡ l
+      → Queued S σ
+      → Queued S (deliver_life S d w m σ l).0
+  unfolding deliver_life
+  deliver_life-queued d w m σ no_gen pl h = h
+  deliver_life-queued d w m σ (live stg mb sl) pl h =
+      cond_holds (λ (p : State S × Send S). Queued S p.0) (gen_ok S d (σ.worker w).gen)
+        (deliver_live-queued w m σ stg mb sl pl h) h
+
+  deliver_phase-queued : (d : DestOf S) (m : S.Msg) (σ : State S) (ph : Phase)
+      → Queued S σ
+      → Queued S (deliver_phase S d m σ ph).0
+  unfolding deliver_phase
+  deliver_phase-queued d m σ active h =
+      deliver_life-queued d (dest_worker d) m σ (σ.worker (dest_worker d)).life refl h
+  deliver_phase-queued d m σ (stopping r) h = h
+  deliver_phase-queued d m σ (stopped r) h = h
+
+  deliver-queued : (d : DestOf S) (m : S.Msg) (σ : State S)
+      → Queued S σ
+      → Queued S (deliver S d m σ).0
+  unfolding deliver
+  deliver-queued d m σ h =
+      ite_holds (λ (p : State S × Send S). Queued S p.0) (S.dec_rid (dest_rid d) S.rid)
+        (deliver_phase-queued d m σ σ.phase h) h
+
+  -- ── Section 5.1: TickBegin ────────────────────────────────────────────────
+
+  -- The worker that begins leaves the queue, and is not due while it runs.
+  begun-queued : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → due S w l ≡ false
+      → Queued S σ
+      → Queued S (record (put_life S w l σ) {
+            running = some w;
+            queue = remove S.dec_worker w σ.queue
+          })
+  unfolding put_life put_worker flag
+  begun-queued w σ l hd h =
+      queued-point w (record (σ.worker w) { life = l }) σ
+        (record (put_life S w l σ) { running = some w; queue = remove S.dec_worker w σ.queue })
+        refl h
+        (count-remove-self S.dec_worker w σ.queue ∙ sym (ap flag hd))
+        (λ v ne. count-remove-other S.dec_worker v w σ.queue (λ e. ne (sym e)))
+
+  begin_slot-queued :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S) (x : S.Worker)
+      (n : Slot S.Code)
+      → Queued S σ
+      → Queued S (begin_slot S w st mb sl σ x n).state
+  unfolding begin_slot idle due
+  begin_slot-queued w st mb sl σ x empty h = h
+  begin_slot-queued w st mb sl σ x (pending s g r) h =
+      begun-queued w σ (live running mb (upd S.dec_worker sl x empty)) refl h
+
+  begin_ready-queued :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
+      (n : Next S.Worker S.Msg)
+      → Queued S σ
+      → Queued S (begin_ready S w st mb sl σ n).state
+  unfolding begin_ready idle due
+  begin_ready-queued w st mb sl σ nothing h = h
+  begin_ready-queued w st mb sl σ (take_msg s m) h =
+      begun-queued w σ (live running (tail mb) sl) refl h
+  begin_ready-queued w st mb sl σ (take_slot x) h = begin_slot-queued w st mb sl σ x (sl x) h
+
+  begin_life-queued : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → Queued S σ
+      → Queued S (begin_life S w σ l).state
+  unfolding begin_life idle due
+  begin_life-queued w σ no_gen h = h
+  begin_life-queued w σ (live created mb sl) h =
+      begun-queued w σ (live initializing mb sl) refl h
+  begin_life-queued w σ (live initializing mb sl) h = h
+  begin_life-queued w σ (live (ready st) mb sl) h =
+      begin_ready-queued w st mb sl σ (next_event S mb (least_slot S (S.watches w) sl)) h
+  begin_life-queued w σ (live running mb sl) h = h
+
+  begin_pick-queued : (σ : State S) (o : Option S.Worker)
+      → Queued S σ
+      → Queued S (begin_pick S σ o).state
+  unfolding begin_pick idle
+  begin_pick-queued σ none h = h
+  begin_pick-queued σ (some w) h = begin_life-queued w σ (σ.worker w).life h
+
+  tick_begin-queued : (pick : Pick S) (σ : State S)
+      → Queued S σ
+      → Queued S (tick_begin S pick σ).state
+  unfolding tick_begin idle
+  tick_begin-queued pick σ h =
+      cond_holds (λ (x : Result S (Out S)). Queued S x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Queued S x.state) (is_stopped σ.phase)
+          h (begin_pick-queued σ (pick σ.queue) h))
+        h
+
+  -- ── Section 5.2: CtxSend and CtxEmit ──────────────────────────────────────
+
+  ctx_send-queued : (d : DestOf S) (m : S.Msg) (σ : State S)
+      → Queued S σ
+      → Queued S (ctx_send S d m σ).state
+  unfolding ctx_send idle
+  ctx_send-queued d m σ h =
+      cond_holds (λ (x : Result S (Out S)). Queued S x.state) (in_step_of S σ σ.running)
+        (deliver-queued d m σ h) h
+
+  ctx_emit-queued : (o : S.Out) (σ : State S) → Queued S σ → Queued S (ctx_emit S o σ).state
+  unfolding ctx_emit idle
+  ctx_emit-queued o σ h =
+      cond_holds (λ (x : Result S (Out S)). Queued S x.state) (in_step_of S σ σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Queued S x.state) (ltb (length σ.outbox) S.k_out)
+          (queued-same σ
+            (record σ { outbox = σ.outbox ++ [ o ]; emitted = σ.emitted ++ [ o ] }) refl refl h)
+          h)
+        h
+
+  -- ── Section 5.3: TickEnd ──────────────────────────────────────────────────
+
+  settled-self : (w : S.Worker) (q : List S.Worker) (b : Bool)
+      → count S.dec_worker w q ≡ zero
+      → count S.dec_worker w (cond (true && b) (enqueue S.dec_worker w q) q) ≡ flag b
+  unfolding flag
+  settled-self w q true hz = count-enqueue-new S.dec_worker w q hz
+  settled-self w q false hz = hz
+
+  settled-other : (w v : S.Worker) (q : List S.Worker) (b : Bool)
+      → ¬ (w ≡ v)
+      → count S.dec_worker v (cond (true && b) (enqueue S.dec_worker w q) q) ≡ count S.dec_worker v q
+  settled-other w v q b ne =
+      cond_holds (λ (y : List S.Worker). count S.dec_worker v y ≡ count S.dec_worker v q)
+        (true && b)
+        (count-enqueue-other S.dec_worker v w q (λ e. ne (sym e))) refl
+
+  -- The worker was in a step, so it was not in the queue (I-5). It is
+  -- ready now, and is due if it has a pending event.
+  settle_life-queued : (w : S.Worker) (st : S.St) (l : LifeOf S) (σ : State S)
+      → (σ.worker w).life ≡ l
+      → sees busy_stage l ≡ true
+      → Queued S σ
+      → Queued S (settle_life S w st true l σ)
+  unfolding settle_life put_life put_worker due flag
+  settle_life-queued w st no_gen σ pl hb h = h
+  settle_life-queued w st (live stg mb sl) σ pl hb h =
+      queued-point w (record (σ.worker w) { life = live (ready st) mb sl }) σ
+        (settle_life S w st true (live stg mb sl) σ)
+        refl h
+        (settled-self w σ.queue (has_pending S mb (least_slot S (S.watches w) sl))
+          (h w
+           ∙ ap (λ (l : LifeOf S). flag (due S w l)) pl
+           ∙ ap flag (busy-not-due w (live stg mb sl) hb)))
+        (λ v ne.
+          settled-other w v σ.queue (has_pending S mb (least_slot S (S.watches w) sl)) ne)
+
+  settle-queued : (w : S.Worker) (st : S.St) (a : Acc S)
+      → sees busy_stage (a.st.worker w).life ≡ true
+      → Queued S a.st
+      → Queued S (settle S w st true a).st
+  unfolding settle on_state
+  settle-queued w st a hb h = settle_life-queued w st (a.st.worker w).life a.st refl hb h
+
+  end_active-queued : (w : S.Worker) (r : ResultOf S) (a : Acc S)
+      → sees busy_stage (a.st.worker w).life ≡ true
+      → Queued S a.st
+      → Queued S (end_active S w r a).st
+  unfolding end_active
+  end_active-queued w (init_ok st) a hb h = settle-queued w st a hb h
+  end_active-queued w (init_err c) a hb h = terminate-queued w (failed c) a h
+  end_active-queued w (next st) a hb h = settle-queued w st a hb h
+  end_active-queued w stop_self a hb h = terminate-queued w normal a h
+  end_active-queued w (fail c) a hb h = terminate-queued w (failed c) a h
+
+  end_stopping-queued : (w : S.Worker) (sr : StopReason) (r : ResultOf S) (a : Acc S)
+      → Queued S a.st
+      → Queued S (end_stopping S w sr r a).st
+  unfolding end_stopping
+  end_stopping-queued w sr (init_ok st) a h = h
+  end_stopping-queued w sr (init_err c) a h = h
+  end_stopping-queued w sr (next st) a h = halt-queued sr (settle S w st false a)
+  end_stopping-queued w sr stop_self a h = halt-queued sr (end_generation S w normal a)
+  end_stopping-queued w sr (fail c) a h = halt-queued sr (end_generation S w (failed c) a)
+
+  end_phase-queued : (w : S.Worker) (r : ResultOf S) (ph : Phase) (a : Acc S)
+      → sees busy_stage (a.st.worker w).life ≡ true
+      → Queued S a.st
+      → Queued S (end_phase S w r ph a).st
+  unfolding end_phase
+  end_phase-queued w r active a hb h = end_active-queued w r a hb h
+  end_phase-queued w r (stopping sr) a hb h = end_stopping-queued w sr r a h
+  end_phase-queued w r (stopped sr) a hb h = h
+
+  tick_end_at-queued : (w : S.Worker) (r : ResultOf S) (σ : State S)
+      → sees busy_stage (σ.worker w).life ≡ true
+      → Queued S σ
+      → Queued S (tick_end_at S w r σ).state
+  unfolding tick_end_at idle
+  tick_end_at-queued w r σ hb h =
+      cond_holds (λ (x : Result S (Out S)). Queued S x.state)
+        (allowed_life S σ.phase (σ.worker w).life r)
+        (end_phase-queued w r σ.phase
+          (record {
+            st = record σ { running = none };
+            log = [ step_ended w (σ.worker w).gen (outcome r) ]
+          })
+          hb
+          (queued-same σ (record σ { running = none }) refl refl h))
+        h
+
+  tick_end-queued : (r : ResultOf S) (σ : State S)
+      → Inv S σ
+      → Queued S σ
+      → Queued S (tick_end S r σ).state
+  unfolding tick_end tick_end_of idle
+  tick_end-queued r σ (resting cm) h =
+      subst (λ (o : Option S.Worker). Queued S (tick_end_of S r σ o).state) (sym cm.at_rest) h
+  tick_end-queued r σ (stepping w i) h =
+      subst (λ (o : Option S.Worker). Queued S (tick_end_of S r σ o).state) (sym i.current)
+        (tick_end_at-queued w r σ i.busy h)
+
+  -- ── Sections 5.4 to 5.7: the host's inputs ────────────────────────────────
+
+  do_advance-queued : (dt : ℕ) (σ : State S) → Queued S σ → Queued S (do_advance S dt σ).state
+  unfolding do_advance adv_result fresh idle
+  do_advance-queued dt σ h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Queued S x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Queued S x.state) (is_stopped σ.phase)
+          h
+          (cond_holds (λ (x : Result S (HostOutOf S)). Queued S x.state)
+            (ltb (S.time_max - σ.now) dt)
+            (halt-queued counter_exhausted (fresh S σ))
+            (queued-same σ (record σ { now = σ.now + dt }) refl refl h)))
+        h
+
+  halt_if_stopping-queued : (ph : Phase) (a : Acc S)
+      → Queued S a.st
+      → Queued S (halt_if_stopping S ph a).st
+  unfolding halt_if_stopping
+  halt_if_stopping-queued active a h = h
+  halt_if_stopping-queued (stopping sr) a h = halt-queued sr a
+  halt_if_stopping-queued (stopped sr) a h = h
+
+  do_inject-queued : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → Queued S σ
+      → Queued S (do_inject S r w m σ).state
+  unfolding do_inject fresh idle
+  do_inject-queued r w m σ h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Queued S x.state) (is_none σ.running)
+        (halt_if_stopping-queued (deliver S (to_addr r w) m σ).0.phase
+          (fresh S (deliver S (to_addr r w) m σ).0)
+          (deliver-queued (to_addr r w) m σ h))
+        h
+
+  do_drain-queued : (σ : State S) → Queued S σ → Queued S (do_drain S σ).state
+  unfolding do_drain idle
+  do_drain-queued σ h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Queued S x.state) (is_none σ.running)
+        (queued-same σ (record σ { drained = σ.drained ++ σ.outbox; outbox = [] }) refl refl h)
+        h
+
+  do_shutdown-queued : (σ : State S) → Queued S σ → Queued S (do_shutdown S σ).state
+  unfolding do_shutdown shut_result fresh idle
+  do_shutdown-queued σ h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Queued S x.state) (is_none σ.running)
+        (cond_holds (λ (x : Result S (HostOutOf S)). Queued S x.state) (is_stopped σ.phase)
+          h (halt-queued host_shutdown (fresh S σ)))
+        h
+
+  -- ── Every transition keeps I-6 ────────────────────────────────────────────
+
+  step-queued : (pick : Pick S) (inp : StepInput S) (σ : State S)
+      → Inv S σ
+      → Queued S σ
+      → Queued S (step S pick inp σ).state
+  unfolding step
+  step-queued pick tick_begin_in σ iv h = tick_begin-queued pick σ h
+  step-queued pick (ctx_send_in d m e) σ iv h = ctx_send-queued d m σ h
+  step-queued pick (ctx_emit_in o) σ iv h = ctx_emit-queued o σ h
+  step-queued pick (tick_end_in r) σ iv h = tick_end-queued r σ iv h
+
+  host-queued : (inp : HostInput S) (σ : State S) → Queued S σ → Queued S (host S inp σ).state
+  unfolding host
+  host-queued (advance_in dt) σ h = do_advance-queued dt σ h
+  host-queued (inject_in r w m e) σ h = do_inject-queued r w m σ h
+  host-queued drain_in σ h = do_drain-queued σ h
+  host-queued shutdown_in σ h = do_shutdown-queued σ h
+
+  apply-queued : (pick : Pick S) (inp : Input S) (a : Acc S)
+      → Inv S a.st
+      → Queued S a.st
+      → Queued S (apply S pick inp a).st
+  unfolding apply
+  apply-queued pick (of_step inp) a iv h = step-queued pick inp a.st iv h
+  apply-queued pick (of_host inp) a iv h = host-queued inp a.st h
+
+  run-queued : (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+      → Inv S a.st
+      → Queued S a.st
+      → Queued S (run S pick ins a).st
+  unfolding run
+  run-queued pick [] a iv h = h
+  run-queued pick (inp ∷ ins) a iv h =
+      run-queued pick ins (apply S pick inp a) (apply-inv S wf pick inp a iv)
+        (apply-queued pick inp a iv h)
+
+  -- Initially every worker is due, and stands in the queue once.
+  init-queued : Queued S (init S)
+  unfolding init due flag
+  init-queued = wf.every_worker
+
+  -- I-6 holds in every state that the initial state reaches, by any inputs
+  -- and under any scheduler.
+  pub reachable-queued : (pick : Pick S) (ins : List (Input S))
+      → Queued S (run S pick ins (fresh S (init S))).st
+  unfolding fresh
+  reachable-queued pick ins = run-queued pick ins (fresh S (init S)) (init-inv S wf) init-queued
+
+  -- ── I-6, as the document states it ────────────────────────────────────────
+
+  pub due-once : (σ : State S)
+      → Queued S σ
+      → (v : S.Worker)
+      → due S v (σ.worker v).life ≡ true
+      → count S.dec_worker v σ.queue ≡ suc zero
+  unfolding flag
+  due-once σ h v e = h v ∙ ap flag e
+
+  pub idle-absent : (σ : State S)
+      → Queued S σ
+      → (v : S.Worker)
+      → due S v (σ.worker v).life ≡ false
+      → count S.dec_worker v σ.queue ≡ zero
+  unfolding flag
+  idle-absent σ h v e = h v ∙ ap flag e

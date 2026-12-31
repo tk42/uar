@@ -11,6 +11,7 @@ from uar.Uar.Io use
     inject_in, next, of_down, of_host, of_init, of_msg, of_step, restarted, runtime_stopped,
     shutdown_in, start_step, step_began, step_ended, sup_exited, tick_begin_in, tick_end_in,
     to_addr
+from uar.Uar.Due use Queued, reachable-queued
 from uar.Uar.Model use model
 from uar.Uar.Queue use count
 from uar.Uar.Running use Halted, Inv, reachable-inv, stopped-halted
@@ -197,6 +198,11 @@ scenario-outbox-is = refl
 scenario-inv : Inv spec scenario-end.st
 unfolding scenario-end
 scenario-inv = reachable-inv spec spec-wf front scenario
+
+-- I-6 at the end of this run, from the theorem for all runs.
+scenario-queued : Queued spec scenario-end.st
+unfolding scenario-end
+scenario-queued = reachable-queued spec spec-wf front scenario
 
 -- The run ends stopped. So no worker is live, no supervisor is up, and the
 -- queue is empty: this is I-7, and the state is not looked at.

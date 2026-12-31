@@ -47,6 +47,12 @@ mutants=(
   "inject-keeps-stopping|src/Uar/Step.antt|s/let a = halt_if_stopping p.0.phase (fresh p.0) in/let a = fresh p.0 in/|do_inject-inv"
   "begin-forgets-running|src/Uar/Step.antt|s/running = some w;/running = none;/|begin_life-inv"
   "settle-keeps-stage|src/Uar/Step.antt|s/record (put_life w (live (ready st) mb sl) σ) {/record (put_life w (live stg mb sl) σ) {/|settle_life-quiet"
+  # I-6: each leaves a due worker out of the queue, or keeps one that is not due
+  "end-keeps-queue|src/Uar/Step.antt|s/^ \{14\}queue = remove S.dec_worker w σ.queue\$/              queue = σ.queue/|end_generation-queued"
+  "begin-keeps-queue|src/Uar/Step.antt|s/^ \{8\}queue = remove S.dec_worker w σ.queue\$/        queue = σ.queue/|begin_life-queued"
+  "deliver-no-wake|src/Uar/Step.antt|s/queue = wake_stage stg w σ.queue/queue = σ.queue/|deliver_live-queued"
+  "notify-no-wake|src/Uar/Step.antt|s/queue = wake_stage stg v σ.queue/queue = σ.queue/|notify_slot-queued"
+  "settle-always-requeue|src/Uar/Step.antt|s/cond (act && has_pending mb (least_slot (S.watches w) sl))/cond act/|settle_life-queued"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )
