@@ -17,7 +17,7 @@ IsWa : W → Type 0
 IsWa wa = Unit {0}
 IsWa wb = ⊥
 
-wa≢wb : ¬ (wa ≡ wb)
+pub wa≢wb : ¬ (wa ≡ wb)
 unfolding IsWa
 wa≢wb p = subst IsWa p tt
 

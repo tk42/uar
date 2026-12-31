@@ -20,14 +20,14 @@ pub data Reason (Code : Type 0) : Type 0 where
 pub data Class : Type 0 where
   ends_normal ends_abnormal ends_planned : Class
 
-pub classify : {Code : Type 0} → Reason Code → Class
+unfoldable pub classify : {Code : Type 0} → Reason Code → Class
 classify normal = ends_normal
 classify (failed c) = ends_abnormal
 classify shutdown = ends_planned
 classify restart_limit = ends_abnormal
 classify resource_exceeded = ends_abnormal
 
-pub wants : Mode → Class → Bool
+unfoldable pub wants : Mode → Class → Bool
 wants permanent ends_normal = true
 wants permanent ends_abnormal = true
 wants permanent ends_planned = false
@@ -39,18 +39,18 @@ wants temporary c = false
 pub data Decision : Type 0 where
   stop restart escalate : Decision
 
-pub ltb : ℕ → ℕ → Bool
+unfoldable pub ltb : ℕ → ℕ → Bool
 ltb n zero = false
 ltb zero (suc m) = true
 ltb (suc n) (suc m) = ltb n m
 
 -- The attempts of `history` that lie in the window: now − t < win.
-pub recent : ℕ → ℕ → List ℕ → List ℕ
+unfoldable pub recent : ℕ → ℕ → List ℕ → List ℕ
 recent now win [] = []
 recent now win (t ∷ h) = cond (ltb (now - t) win) (t ∷ recent now win h) (recent now win h)
 
 -- policy(mode, class, history, now, R, W)
-pub policy : Mode → Class → List ℕ → ℕ → ℕ → ℕ → Decision
+unfoldable pub policy : Mode → Class → List ℕ → ℕ → ℕ → ℕ → Decision
 policy mode c h now r win =
     cond (wants mode c) (cond (ltb (length (recent now win h)) r) restart escalate) stop
 
@@ -138,7 +138,7 @@ pub record State (S : Spec) : Type 0 where
   pub drained : List S.Out
 
 -- Section 2.2: the initial state.
-pub init : (S : Spec) → State S
+unfoldable pub init : (S : Spec) → State S
 init S = record {
   phase = active;
   now = zero;

@@ -11,7 +11,7 @@ from std.Nat use suc, zero, ℕ
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- One more if the decision is yes.
-pub bump {ℓ} : {P : Type ℓ} → Dec P → ℕ → ℕ
+unfoldable pub bump {ℓ} : {P : Type ℓ} → Dec P → ℕ → ℕ
 bump (yes p) n = suc n
 bump (no np) n = n
 
@@ -35,12 +35,12 @@ bump_comm (no np) (no nq) n = refl
 
 mod _ {W : Type 0} where
   -- `q` with `w` at the tail, if `k` is zero. `k` is the count of `w` in `q`.
-  add_if : ℕ → W → List W → List W
+  unfoldable pub add_if : ℕ → W → List W → List W
   add_if zero w q = q ++ [ w ]
   add_if (suc k) w q = q
 
   -- `x` before `r`, unless the decision is yes.
-  drop_if {ℓ} : {P : Type ℓ} → Dec P → W → List W → List W
+  unfoldable pub drop_if {ℓ} : {P : Type ℓ} → Dec P → W → List W → List W
   drop_if (yes p) x r = r
   drop_if (no np) x r = x ∷ r
 
@@ -51,7 +51,7 @@ mod _ {W : Type 0} where
   add_if-ahead (suc k) w pre x post = (post, refl)
 
 mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
-  pub count : W → List W → ℕ
+  unfoldable pub count : W → List W → ℕ
   count v [] = zero
   count v (x ∷ q) = bump (dec v x) (count v q)
 
@@ -71,7 +71,7 @@ mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
       ap (bump (dec v y)) (count-snoc v q x) ∙ bump_comm (dec v y) (dec v x) (count v q)
 
   -- enqueue (section 4.1): at the tail, unless it is in the queue already.
-  pub enqueue : W → List W → List W
+  unfoldable pub enqueue : W → List W → List W
   enqueue w q = add_if (count w q) w q
 
   pub enqueue-new : (w : W) (q : List W) → count w q ≡ zero → enqueue w q ≡ q ++ [ w ]
@@ -119,7 +119,7 @@ mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
   enqueue-ahead w pre x post = add_if-ahead (count w (pre ++ x ∷ post)) w pre x post
 
   -- remove (endGeneration, section 4.3): every occurrence.
-  pub remove : W → List W → List W
+  unfoldable pub remove : W → List W → List W
   remove w [] = []
   remove w (x ∷ q) = drop_if (dec w x) x (remove w q)
 

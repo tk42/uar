@@ -4,7 +4,7 @@ from std.Logic use if_neg, if_pos, ite
 from std.Path use refl, ◌≡◌
 
 mod _ {ℓ} {K : Type 0} {A : Type ℓ} (dec : (x y : K) → Dec (x ≡ y)) where
-  pub upd : (K → A) → K → A → K → A
+  unfoldable pub upd : (K → A) → K → A → K → A
   upd f k a x = ite (dec k x) a (f x)
 
   pub upd-same : (f : K → A) (k : K) (a : A) → upd f k a k ≡ a
