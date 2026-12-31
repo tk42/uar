@@ -1,0 +1,259 @@
+-- startWorker and startSubtree (docs/semantics.md, section 4.5): the kernel
+-- over native numbers does what the model does, and observes the same.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Bridge use from_ℕ
+from native.List use get_or, length, length-set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+use std.Nat as M
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use restarted, sup_restarted
+from uar.Uar.Queue use bump, count
+from uar.Uar.Step use
+    Acc, below, covers, on_state, put_worker, raise, say, start_below, start_subtree, start_worker,
+    unless_stopped
+from uar.Uar.Types use
+    Phase, SState, Spec, State, counter_exhausted, created, empty, eqb as model_eqb, is_stopped,
+    live, pos
+from uar_refine.Halt use halt-sim
+from uar_refine.Kernel use
+    CObs, CSlot, CSup, c_dead, c_empty, c_enqueue, c_has, c_live, c_restarted, c_sdead,
+    c_sup_restarted
+from uar_refine.Notify use forward
+from uar_refine.Numbers use eqb-agrees, from-unary
+from uar_refine.Restart use
+    c_below, c_covers, c_empties, c_raise, c_raise_from, c_say_sup_restarted, c_start_below,
+    c_start_subtree, c_start_worker, c_unless_stopped
+from uar_refine.Sim use
+    ASim, Frame, KA, KS, LSim, SSim, Sim, SlotSim, cond-sim, enqueue-sim, logs-snoc, mb_up, obs_down,
+    places, slot_up, written
+from uar_refine.Watch use Shape, upto
+
+-- ── The kernel alone ────────────────────────────────────────────────────────
+
+pub empties-at : {Code : Type 0} (n i : ℕ) → get_or (c_empties {Code = Code} n) i c_empty ≡ c_empty
+unfolding c_empties
+empties-at zero i = refl
+empties-at (suc k) zero = refl
+empties-at (suc k) (suc i) = empties-at k i
+
+pub length-empties : {Code : Type 0} (n : ℕ) → length (c_empties {Code = Code} n) ≡ n
+unfolding c_empties
+length-empties zero = refl
+length-empties (suc k) = ap suc (length-empties k)
+
+-- ── With the model ──────────────────────────────────────────────────────────
+
+mod _ (S : Spec) (F : Frame S) where
+  -- the slots of a new generation stand for the model's, all empty
+  pub empties-sim : (n : ℕ) → n ≡ F.count
+      → SlotSim S F (c_empties n) (λ (y : S.Worker). empty)
+  unfolding slot_up
+  empties-sim n e =
+      (λ y. ap (λ (t : CSlot S.Code). slot_up S t) (sym (empties-at n (F.ix y))),
+        length-empties n ∙ e)
+
+  -- 4.5 startWorker: the kernel and the model stay together, and observe the same.
+  pub start-sim : (x : S.Worker) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_start_worker F.shape (F.ix x) ca) (start_worker S x a)
+  unfolding c_start_worker start_worker say on_state put_worker obs_down mb_up LSim
+  start-sim x ca a h =
+      cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+        (is_stopped ca.st.phase) (is_stopped a.st.phase)
+        (ap (λ (ph : Phase). is_stopped ph) h.0.phase)
+        h
+        (cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+          (eqb (get_or ca.st.workers (F.ix x) c_dead).gen F.shape.gen_max)
+          (model_eqb (a.st.worker x).gen S.gen_max)
+          (ap₂ (λ (p : M.ℕ). λ (q : M.ℕ). model_eqb p q) (h.0.worker x).0 F.same_gen_max
+            ∙ sym (eqb-agrees (get_or ca.st.workers (F.ix x) c_dead).gen F.shape.gen_max))
+          (halt-sim S F counter_exhausted ca a h)
+          ((record {
+              phase = h.0.phase;
+              now = h.0.now;
+              seq = h.0.seq;
+              worker = λ v.
+                  written S F ca.st a.st h.0 x
+                    (record {
+                      gen = suc (get_or ca.st.workers (F.ix x) c_dead).gen;
+                      life = c_live created [] (c_empties (length ca.st.workers))
+                    })
+                    (record {
+                      gen = M.suc (a.st.worker x).gen;
+                      life = live created [] (λ (y : S.Worker). empty);
+                      last_reason = (a.st.worker x).last_reason
+                    })
+                    (ap M.suc (h.0.worker x).0,
+                      (refl, (refl, empties-sim (length ca.st.workers) h.0.size)))
+                    v (S.dec_worker x v);
+              inside = λ v.
+                  subst (λ (n : ℕ). F.ix v < n)
+                    (sym (length-set ca.st.workers (F.ix x)
+                      (record {
+                        gen = suc (get_or ca.st.workers (F.ix x) c_dead).gen;
+                        life = c_live created [] (c_empties (length ca.st.workers))
+                      })))
+                    (h.0.inside v);
+              size =
+                  length-set ca.st.workers (F.ix x)
+                    (record {
+                      gen = suc (get_or ca.st.workers (F.ix x) c_dead).gen;
+                      life = c_live created [] (c_empties (length ca.st.workers))
+                    })
+                  ∙ h.0.size;
+              sup = h.0.sup;
+              sup_inside = h.0.sup_inside;
+              queue =
+                  enqueue-sim S F x a.st.queue
+                  ∙ ap (λ (t : List ℕ). c_enqueue (F.ix x) t) h.0.queue;
+              running = h.0.running;
+              outbox = h.0.outbox
+            },
+            ap₂ (λ (l : List (CObs S.Code)). λ (g : ℕ). l ++ [ c_restarted (F.ix x) g ]) h.1
+              (sym (ap (λ (n : M.ℕ). from_ℕ (M.suc n)) (h.0.worker x).0
+                ∙ from-unary (suc (get_or ca.st.workers (F.ix x) c_dead).gen)))
+            ∙ sym (logs-snoc S F a.log (restarted x (M.suc (a.st.worker x).gen))))))
+
+-- ── startSubtree ────────────────────────────────────────────────────────────
+
+-- The supervisor at the place `j` after raising is the one before, raised if
+-- `s` covers it.
+pub raise-at : (sh : Shape) (s : ℕ) (l : List CSup) (i j : ℕ)
+    → j < length l
+    → get_or (c_raise_from sh s i l) j c_sdead
+      ≡ cond (c_covers sh s (i + j)) (record (get_or l j c_sdead) { up = true }) (get_or l j c_sdead)
+unfolding c_raise_from
+raise-at sh s [] i j lt = absurd grind
+raise-at sh s (u ∷ l) i zero lt =
+    let e : i ≡ i + zero = omega in
+    ap (λ (k : ℕ). cond (c_covers sh s k) (record u { up = true }) u) e
+raise-at sh s (u ∷ l) i (suc j) lt =
+    let lt' : j < length l = omega in
+    let e : suc i + j ≡ i + suc j = omega in
+    raise-at sh s l (suc i) j lt'
+    ∙ ap (λ (k : ℕ). cond (c_covers sh s k) (record (get_or l j c_sdead) { up = true }) (get_or l j c_sdead)) e
+
+pub length-raise : (sh : Shape) (s i : ℕ) (l : List CSup) → length (c_raise_from sh s i l) ≡ length l
+unfolding c_raise_from
+length-raise sh s i [] = refl
+length-raise sh s i (u ∷ l) = ap suc (length-raise sh s (suc i) l)
+
+mod _ (S : Spec) (F : Frame S) where
+  sup-eq-yes : (s t : S.Sup) → s ≡ t → eqb (F.sx s) (F.sx t) ≡ true
+  sup-eq-yes s t p = (eqb-eq-true_iff (F.sx s) (F.sx t)).1 (ap (λ (z : S.Sup). F.sx z) p)
+
+  sup-eq-no : (s t : S.Sup) → ¬ (s ≡ t) → eqb (F.sx s) (F.sx t) ≡ false
+  sup-eq-no s t np = (eqb-eq-false_iff (F.sx s) (F.sx t)).1 (λ same. np (F.sup_apart s t same))
+
+  sup-step : (s t : S.Sup) (dd : Dec (s ≡ t)) (k : M.ℕ) (b : Bool)
+      → b ≡ pos k
+      → cond (eqb (F.sx s) (F.sx t)) true b ≡ pos (bump dd k)
+  unfolding bump pos
+  sup-step s t (yes p) k b e =
+      subst (λ (z : Bool). cond z true b ≡ true) (sym (sup-eq-yes s t p)) refl
+  sup-step s t (no np) k b e =
+      subst (λ (z : Bool). cond z true b ≡ pos k) (sym (sup-eq-no s t np)) e
+
+  pub sup-has-sim : (s : S.Sup) (q : List S.Sup)
+      → c_has (F.sx s) (places F.sx q) ≡ pos (count S.dec_sup s q)
+  unfolding c_has places count pos
+  sup-has-sim s [] = refl
+  sup-has-sim s (t ∷ q) =
+      sup-step s t (S.dec_sup s t) (count S.dec_sup s q) (c_has (F.sx s) (places F.sx q))
+        (sup-has-sim s q)
+
+  pub covers-same : (s t : S.Sup) → covers S s t ≡ c_covers F.shape (F.sx s) (F.sx t)
+  unfolding covers places
+  covers-same s t =
+      sym (sup-has-sim s (t ∷ S.ancestors t))
+      ∙ ap (λ (l : List ℕ). c_has (F.sx s) (F.sx t ∷ l)) (F.same_ancestors t)
+
+  pub below-same : (s : S.Sup) (x : S.Worker) → below S s x ≡ c_below F.shape (F.sx s) (F.ix x)
+  unfolding below
+  below-same s x =
+      covers-same s (S.parent x)
+      ∙ ap (λ (n : ℕ). c_covers F.shape (F.sx s) n) (F.same_parent x)
+
+  pub raise-sim : (s : S.Sup) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → Sim S F (c_raise F.shape (F.sx s) c) (raise S s σ)
+  unfolding c_raise raise
+  raise-sim s c σ h = record {
+    phase = h.phase;
+    now = h.now;
+    seq = h.seq;
+    worker = h.worker;
+    inside = h.inside;
+    size = h.size;
+    sup = λ t.
+        subst
+          (λ (u : CSup). SSim u (cond (covers S s t) (record (σ.sup t) { up = true }) (σ.sup t)))
+          (sym (raise-at F.shape (F.sx s) c.sups zero (F.sx t) (h.sup_inside t)
+            ∙ ap (λ (k : ℕ).
+                cond (c_covers F.shape (F.sx s) k)
+                  (record (get_or c.sups (F.sx t) c_sdead) { up = true })
+                  (get_or c.sups (F.sx t) c_sdead))
+              (let e : zero + F.sx t ≡ F.sx t = omega in e)))
+          (cond-sim (λ (p : CSup). λ (q : SState). SSim p q)
+            (c_covers F.shape (F.sx s) (F.sx t)) (covers S s t)
+            (covers-same s t)
+            (refl, (h.sup t).1)
+            (h.sup t));
+    sup_inside = λ t.
+        subst (λ (n : ℕ). F.sx t < n) (sym (length-raise F.shape (F.sx s) zero c.sups))
+          (h.sup_inside t);
+    queue = h.queue;
+    running = h.running;
+    outbox = h.outbox
+  }
+
+  pub below-sim : (s : S.Sup) (l : List S.Worker) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_start_below F.shape (F.sx s) (places F.ix l) ca) (start_below S s l a)
+  unfolding c_start_below start_below places
+  below-sim s [] ca a h = h
+  below-sim s (x ∷ xs) ca a h =
+      below-sim s xs
+        (cond (c_below F.shape (F.sx s) (F.ix x)) (c_start_worker F.shape (F.ix x) ca) ca)
+        (cond (below S s x) (start_worker S x a) a)
+        (cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+          (c_below F.shape (F.sx s) (F.ix x)) (below S s x)
+          (below-same s x)
+          (start-sim S F x ca a h)
+          h)
+
+  -- 4.5 startSubtree: the kernel and the model stay together, and observe the same.
+  pub subtree-sim : (s : S.Sup) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_start_subtree F.shape (F.sx s) ca) (start_subtree S s a)
+  unfolding c_start_subtree start_subtree c_unless_stopped unless_stopped c_say_sup_restarted say on_state obs_down
+  subtree-sim s ca a h =
+      let hb : ASim S F
+                 (c_start_below F.shape (F.sx s) (upto (length ca.st.workers))
+                   (record { st = c_raise F.shape (F.sx s) ca.st; log = ca.log }))
+                 (start_below S s S.workers (record { st = raise S s a.st; log = a.log })) =
+          subst
+            (λ (l : List ℕ).
+              ASim S F
+                (c_start_below F.shape (F.sx s) l
+                  (record { st = c_raise F.shape (F.sx s) ca.st; log = ca.log }))
+                (start_below S s S.workers (record { st = raise S s a.st; log = a.log })))
+            (forward S F ∙ ap (λ (n : ℕ). upto n) (sym h.0.size))
+            (below-sim s S.workers
+              (record { st = c_raise F.shape (F.sx s) ca.st; log = ca.log })
+              (record { st = raise S s a.st; log = a.log })
+              (raise-sim s ca.st a.st h.0, h.1)) in
+      cond-sim (λ (p : KA S). λ (q : Acc S). ASim S F p q)
+        (is_stopped
+          (c_start_below F.shape (F.sx s) (upto (length ca.st.workers))
+            (record { st = c_raise F.shape (F.sx s) ca.st; log = ca.log })).st.phase)
+        (is_stopped (start_below S s S.workers (record { st = raise S s a.st; log = a.log })).st.phase)
+        (ap (λ (ph : Phase). is_stopped ph) hb.0.phase)
+        hb
+        (hb.0,
+          ap (λ (l : List (CObs S.Code)). l ++ [ c_sup_restarted (F.sx s) ]) hb.1
+          ∙ sym (logs-snoc S F
+              (start_below S s S.workers (record { st = raise S s a.st; log = a.log })).log
+              (sup_restarted s)))

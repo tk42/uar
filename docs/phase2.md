@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)について、その層とモデルの一致を証明した。Rattle の側では deliver を書き、その契約を `refine/` の `c_deliver` に対して述べて、VM でビルドと証明が通った(§2.1)。
+**状態(2026-12-31):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)について、その層とモデルの一致を証明した。Rattle の側では deliver を書き、その契約を `refine/` の `c_deliver` に対して述べて、VM でビルドと証明が通った(§2.1)。
 
 ## 1. 決めたこと
 
@@ -32,7 +32,7 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 
 ## 2. 証明したこと
 
-検査は GitHub Actions のワークフロー `antt` で行う。実行 [52947879110](https://github.com/tk42/uar/actions/runs/52947879110) で、`refine/` の 183 宣言がすべて受理された。同じ実行で `proofs/` の 1576 宣言も受理されている。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52949653169](https://github.com/tk42/uar/actions/runs/52949653169) で、`refine/` の 214 宣言がすべて受理された。同じ実行で `proofs/` の 1576 宣言も受理されている。
 
 | モジュール | 内容 | 宣言 |
 | --- | --- | --- |
@@ -45,7 +45,9 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 | `Host.antt` | 4つのホスト操作が `Sim` を保ち、同じ答えと同じ観測イベントを出すこと | 21 |
 | `Watch.antt` | 木の形(`Shape`)、watch slot の書き込み、notify(§4.4) | 9 |
 | `Notify.antt` | notify が `Sim` を保ち、同じ観測イベントを出すこと | 14 |
-| `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver、halt、ホスト操作、notify の評価 | 31 |
+| `Restart.antt` | startWorker、startSubtree(§4.5)と、その部品(新しい世代の slot、`c_covers`、`c_raise`) | 12 |
+| `Started.antt` | startWorker と startSubtree が `Sim` を保ち、同じ観測イベントを出すこと | 16 |
+| `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver、halt、ホスト操作、notify、startSubtree の評価 | 35 |
 
 **状態の対応。** `Sim c σ` は、Kernel の状態 `c` がモデルの状態 `σ` を表すことを言う。
 
@@ -62,7 +64,7 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 - ワーカーの位置が宣言の順に 0 から並ぶこと。正確には、宣言の逆順に読んだ位置の列が、ワーカーの数から 1 ずつ減る列であること(`order`)。halt はワーカーを宣言の逆順に終了させ、Kernel は位置を上から数え下ろすので、これが要る。
 - runtime 識別子に数を与える関数 `rx` が単射で、自分の識別子が設定の値に写ること。
 - Mailbox の容量、通し番号の上限、時刻の上限が、設定の値を `unary` で写したものであること。
-- 各ワーカーが watch するワーカーの位置の列が、木の形(`Shape`)の `watches` にあること。世代の上限が `Shape` の `gen_max` を `unary` で写したものであること。
+- 各ワーカーが watch するワーカーの位置の列が、木の形(`Shape`)の `watches` にあること。世代の上限が `Shape` の `gen_max` を `unary` で写したものであること。各ワーカーの親の位置が `Shape` の `parents` に、各 Supervisor の祖先の位置の列が `ancestors` にあること。
 
 **watch slot。** watcher の slot は、ワーカー1つにつき1つの項目を持つ列で、ワーカー `x` の項目は位置 `ix x` にある。watch していないワーカーの項目は空のままである。`SlotSim` は、モデルの slot の関数が、各 `x` でこの列の項目を写したものに等しく、列の長さがワーカーの数であることを言う。メモリはワーカー1つにつきワーカーの数に比例する。静的な木の参照プロファイル(v0.1)では、これで足りると判断した。
 
@@ -105,16 +107,17 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 - 同じモジュールで、Kernel の手続きを具体的な状態で評価した。どれも `refl` で通る。
   - deliver。`wa` へ `ping` を送ると、返り値は `Accepted`、メッセージは通し番号 0 で位置 0 の Mailbox に入り、次の通し番号は 1 になり、実行キューは変わらない。
   - halt。初期状態で行うと、観測イベントは「位置 1 のワーカーの終了、位置 0 のワーカーの終了、runtime の停止」の順になり、フェーズは Stopped、Supervisor は稼働していない状態になる。
-- Kernel の定義を1か所ずつ誤らせた36通りを、すべて拒否した(`tests/negative/antt/refine.mutants`)。どれも、名指しした証明の中で拒否されている。
+- Kernel の定義を1か所ずつ誤らせた45通りを、すべて拒否した(`tests/negative/antt/refine.mutants`)。どれも、名指しした証明の中で拒否されている。
   - deliver(11通り): 通し番号を進めない、容量を1つ多く見る、メッセージに次の番号を付ける、隣の位置に書く、created のワーカーをキューに入れる、キューに二重に入れる、Pid の世代を見ない、Addr 宛てに Gone を返す、停止後に受理する、別の runtime 宛てを配送する、満杯なのに受理する。
   - endGeneration と halt(7通り): 終了したワーカーをキューに残す、終了の観測イベントに次の世代を書く、生存していないワーカーを終了させる、ワーカーを宣言の順に終了させる、Supervisor を稼働中のままにする、キューを空にしない、停止の観測イベントを出さない。
   - ホスト操作(8通り): advance が時刻の上限を今の時刻から数えない、advance が時刻を進めない、停止後の advance に `adv_ok` を返す、inject が宛先の番号を取り違える、inject が Stopping のまま停止しない、drain が Outbox を空にしない、停止後の shutdown に `host_invalid` を返す、shutdown が別の停止理由で止める。
   - notify(8通り): 新しい項目で通し番号を進めない、Ready の watcher を起こさない、古い項目に新しい番号を付ける、古い項目の世代を書き換えない、watcher 自身の項目を読む、隣の項目に書く、watch しているかを watcher でなく相手の位置で読む、位置を後ろから回る。
+  - startWorker と startSubtree(9通り): 世代を進めない、世代の上限を1つ多く見る、新しい世代をキューに入れない、古い世代を観測イベントに書く、新しい世代に slot の列を作らない、`covers` が祖先を見ない、Supervisor の位置を数え違える、`sup_restarted` を出さない、部分木の外のワーカーも起動する。
   - その他(2通り): `unary` が1つ数え落とす、例の2つのワーカーを同じ位置に置く。
 
 - 同じモジュールで、ホスト操作を例の初期状態で評価した。inject は `injected accepted` を返す。advance で 3 進めると時刻は 3 になり、上限 20 を越えて 21 進めると `adv_stopped counter_exhausted` を返す。drain は空の列を返す。shutdown は「位置 1 のワーカーの終了、位置 0 のワーカーの終了、runtime の停止(host_shutdown)」を観測し、`shut_down host_shutdown` を返す。inject の一致の定理を例に当てはめたもの(`sample-inject-agrees`)も通る。
 
-**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`notify-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees`、`sample-notify-agrees` を遅いカーネルで再検査した。11個とも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。
+**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`notify-sim`、`start-sim`、`subtree-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees`、`sample-notify-agrees`、`sample-subtree-agrees` を遅いカーネルで再検査した。14個とも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。
 
 ### 2.1 Rattle の側: deliver
 
@@ -152,12 +155,12 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 ## 3. まだ確かめていないこと
 
 - **Rattle の側。** 書いたのは deliver だけである(§2.1)。endGeneration、halt、ホスト操作は Rattle の側にまだ無い。ループを持つ手続きの証明、`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
-- **ほかの手続き。** 証明したのは deliver、endGeneration、halt、notify と、tick を除くホスト操作である。startWorker、startSubtree、decide、terminate、TickBegin、TickEnd と、それを使う tick は、Kernel の側の定義もまだ無い。
+- **ほかの手続き。** 証明したのは deliver、endGeneration、halt、notify、startWorker、startSubtree と、tick を除くホスト操作である。decide、terminate、TickBegin、TickEnd と、それを使う tick は、Kernel の側の定義もまだ無い。
 - **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
 - **モデルの性質を実装へ移すこと。** Phase 1 の定理(I-1〜I-12 など)はモデルの状態について述べてある。`Sim` を通して Kernel の状態についての言明にすることは、まだしていない。
 
 ## 4. 次の作業
 
 1. Rattle の側で deliver を書いた(§2.1)。次は、ループを持つ halt と、それを使うホスト操作を Rattle の側に書く。
-2. Kernel の残りの手続きを書き、それぞれの一致を証明する。ホスト操作のうち tick を除く4つは済んだ。次は TickBegin と TickEnd で、そのために startWorker、startSubtree、decide、terminate が要る。notify は済んだ。
+2. Kernel の残りの手続きを書き、それぞれの一致を証明する。ホスト操作のうち tick を除く4つは済んだ。次は TickBegin と TickEnd で、そのために decide(escalate を含む)と terminate が要る。notify、startWorker、startSubtree は済んだ。
 3. 設定から `Spec` と `Frame` を作る。

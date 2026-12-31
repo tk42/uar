@@ -9,7 +9,9 @@ pub mod Host
 pub mod Kernel
 pub mod Notify
 pub mod Numbers
+pub mod Restart
 pub mod Ops
 pub mod Sample
 pub mod Sim
+pub mod Started
 pub mod Watch

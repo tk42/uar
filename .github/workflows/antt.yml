@@ -181,10 +181,13 @@ jobs:
             uar_refine.Host.drain-sim \
             uar_refine.Host.shutdown-sim \
             uar_refine.Notify.notify-sim \
+            uar_refine.Started.start-sim \
+            uar_refine.Started.subtree-sim \
             uar_refine.Sample.first-sim \
             uar_refine.Sample.sample-agrees \
             uar_refine.Sample.sample-inject-agrees \
-            uar_refine.Sample.sample-notify-agrees
+            uar_refine.Sample.sample-notify-agrees \
+            uar_refine.Sample.sample-subtree-agrees
           do
             rattle/antt/target/release/antt-core --allow-native-ext nat --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
