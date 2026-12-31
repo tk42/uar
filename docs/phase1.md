@@ -6,7 +6,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 
 ## 1. できていること
 
-検査は GitHub Actions のワークフロー `antt` で行う。`proofs/` の 310 宣言がすべて受理されている(実行の記録は §1.3)。
+検査は GitHub Actions のワークフロー `antt` で行う。実行 [52874934475](https://github.com/tk42/uar/actions/runs/52874934475) で、`proofs/` の 310 宣言がすべて受理された。
 
 | モジュール | 内容 | Core Semantics の対応箇所 |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ Phase 1 は、Core Semantics(`docs/semantics.md`)の AnTT モデルを書き、�
 - **遅いカーネルでの再検査。** `reachable-balanced`、`Queue` の補題2つ、`scenario-log-is`、`coalesce-down` が `passed`。公理なし、ネイティブコードに依存した項目は 0。
 - **変異テスト。** モデルを1か所だけ壊した写しを作り、AnTT が拒否することを確かめる(`tests/negative/antt/mutants.sh`)。モデルに対する変異は9通りで、すべて拒否された。
   - 評価が見つけるもの: Down をメッセージより先に渡す、再起動の予算を無視する、再起動の試行を履歴に残さない、slot の上書きで通し番号を取り直す、Down に誤った世代を入れる。
-  - I-12 の証明が見つけるもの: emit が受理の記録を残さない、drain が Outbox を空にしない、halt が Outbox を消す。
+  - I-12 の証明が見つけるもの: emit が受理の記録を残さない(`ctx_emit-balanced`)、drain が Outbox を空にしない(`do_drain-balanced`)、halt が Outbox を消す(`halt-outs`)。括弧の中は、拒否されることを検査している宣言である。プロジェクトのどこかが拒否されるだけでは合格にしない。
   - 補題が見つけるもの: キューに二重に入れる。
 
 ## 2. モデル化で決めたこと
