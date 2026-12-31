@@ -1,0 +1,143 @@
+-- A row of host operations (docs/semantics.md, section 3.3): the kernel over
+-- native numbers does what the model does. From states that stand for each
+-- other (Sim.antt), a row of operations gives states that stand for each
+-- other, and the host is told the same, operation by operation.
+--
+-- An operation is given on both sides at once (`Twin`): a tick carries the
+-- actors of both sides and that they do the same (`ActSim`); a host input of
+-- the model gives the kernel's operation by the numbering.
+from Prim.Native.Nat use ℕ
+from native.Bridge use from_ℕ
+from std.List use List, [], ◌++◌, ◌∷◌
+use std.Nat as M
+from std.Option use Option
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Host use Actors, Op, answer, answers, inputs, op_host, op_tick, perform, play
+from uar.Uar.Io use HostInput, HostOut, advance_in, drain_in, inject_in, shutdown_in
+from uar.Uar.Step use Acc, Pick, Result, apply, host, run
+from uar.Uar.Types use Spec, State
+from uar_refine.Actors use CActors, c_tick_inputs
+from uar_refine.Host use KR, MR, RSim, advance-sim, drain-sim, inject-sim, shutdown-sim
+from uar_refine.HostTick use ActSim, inputs-sim, logs-app, run-sim, tick-sim
+from uar_refine.Kernel use CObs
+from uar_refine.Numbers use unary, unary-from
+from uar_refine.Ops use c_advance, c_drain, c_inject, c_shutdown
+from uar_refine.Operate use
+    COp, c_after, c_answers, c_op_advance, c_op_drain, c_op_inject, c_op_shutdown, c_op_tick,
+    c_operate, c_perform, c_play
+from uar_refine.Sim use ASim, Frame, KA, KS, Sim, logs
+from uar_refine.TickBegin use PickSim
+
+-- An operation on both sides.
+pub data Twin (S : Spec) (F : Frame S) : Type 0 where
+  twin_tick : (ca : CActors S.Msg S.Out S.St S.Code) (act : Actors S) → ActSim S F ca act → Twin S F
+  twin_host : HostInput S → Twin S F
+
+mod _ (S : Spec) (F : Frame S) where
+  unfoldable pub host_down : HostInput S → COp S.Msg S.Out S.St S.Code
+  host_down (advance_in dt) = c_op_advance (from_ℕ dt)
+  host_down (inject_in r w m h) = c_op_inject (F.rx r) (F.ix w) m
+  host_down drain_in = c_op_drain
+  host_down shutdown_in = c_op_shutdown
+
+  unfoldable pub kernel_op : Twin S F → COp S.Msg S.Out S.St S.Code
+  kernel_op (twin_tick ca act hs) = c_op_tick ca
+  kernel_op (twin_host i) = host_down i
+
+  unfoldable pub model_op : Twin S F → Op S
+  model_op (twin_tick ca act hs) = op_tick act
+  model_op (twin_host i) = op_host i
+
+  unfoldable pub kernel_ops : List (Twin S F) → List (COp S.Msg S.Out S.St S.Code)
+  kernel_ops [] = []
+  kernel_ops (t ∷ ts) = kernel_op t ∷ kernel_ops ts
+
+  unfoldable pub model_ops : List (Twin S F) → List (Op S)
+  model_ops [] = []
+  model_ops (t ∷ ts) = model_op t ∷ model_ops ts
+
+  -- ── One operation ─────────────────────────────────────────────────────────
+
+  host-op-sim : (cp : List ℕ → Option ℕ) (i : HostInput S) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → RSim S F (c_operate F.cfg F.shape cp (host_down i) c) (host S i σ)
+  unfolding c_operate host_down
+  host-op-sim cp (advance_in dt) c σ h =
+      subst (λ (n : M.ℕ). RSim S F (c_advance F.cfg (from_ℕ dt) c) (host S (advance_in n) σ))
+        (unary-from dt)
+        (advance-sim S F (from_ℕ dt) c σ h)
+  host-op-sim cp (inject_in r w m hm) c σ h = inject-sim S F r w m hm c σ h
+  host-op-sim cp drain_in c σ h = drain-sim S F c σ h
+  host-op-sim cp shutdown_in c σ h = shutdown-sim S F c σ h
+
+  after-op-sim : (cr : KR S F) (r : MR S F)
+      → RSim S F cr r
+      → (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_after cr ca) (record { st = r.state; log = a.log ++ r.obs })
+  unfolding c_after
+  after-op-sim cr r hr ca a h =
+      (hr.0,
+       ap₂ (λ (x : List (CObs S.Code)). λ (y : List (CObs S.Code)). x ++ y) h.1 hr.1.1
+       ∙ sym (logs-app S F a.log r.obs))
+
+  host-perform-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (i : HostInput S) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_perform F.cfg F.shape cp (host_down i) ca) (perform S pick (op_host i) a)
+  unfolding c_perform c_operate host_down perform inputs run apply
+  host-perform-sim cp pick (advance_in dt) ca a h =
+      after-op-sim (c_operate F.cfg F.shape cp (host_down (advance_in dt)) ca.st)
+        (host S (advance_in dt) a.st) (host-op-sim cp (advance_in dt) ca.st a.st h.0) ca a h
+  host-perform-sim cp pick (inject_in r w m hm) ca a h =
+      after-op-sim (c_operate F.cfg F.shape cp (host_down (inject_in r w m hm)) ca.st)
+        (host S (inject_in r w m hm) a.st) (host-op-sim cp (inject_in r w m hm) ca.st a.st h.0) ca a h
+  host-perform-sim cp pick drain_in ca a h =
+      after-op-sim (c_operate F.cfg F.shape cp (host_down drain_in) ca.st)
+        (host S drain_in a.st) (host-op-sim cp drain_in ca.st a.st h.0) ca a h
+  host-perform-sim cp pick shutdown_in ca a h =
+      after-op-sim (c_operate F.cfg F.shape cp (host_down shutdown_in) ca.st)
+        (host S shutdown_in a.st) (host-op-sim cp shutdown_in ca.st a.st h.0) ca a h
+
+  pub perform-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (t : Twin S F) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_perform F.cfg F.shape cp (kernel_op t) ca) (perform S pick (model_op t) a)
+  unfolding c_perform kernel_op model_op perform
+  perform-sim cp pick hp (twin_tick ca' act hs) ca a h =
+      run-sim S F cp pick hp (c_tick_inputs F.cfg F.shape cp ca' ca.st) (inputs S pick (op_tick act) a.st)
+        (inputs-sim S F cp pick hp ca' act hs ca.st a.st h.0) ca a h
+  perform-sim cp pick hp (twin_host i) ca a h = host-perform-sim cp pick i ca a h
+
+  answer-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (t : Twin S F) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → answer S pick (model_op t) σ ≡ (c_operate F.cfg F.shape cp (kernel_op t) c).out
+  unfolding answer kernel_op model_op c_operate
+  answer-sim cp pick hp (twin_tick ca act hs) c σ h = (tick-sim S F cp pick hp ca act hs c σ h).1.0
+  answer-sim cp pick hp (twin_host i) c σ h = (host-op-sim cp i c σ h).1.0
+
+  -- ── A row of operations ───────────────────────────────────────────────────
+
+  -- The kernel and the model stay together along a row of operations.
+  pub play-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (ts : List (Twin S F)) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → ASim S F (c_play F.cfg F.shape cp (kernel_ops ts) ca) (play S pick (model_ops ts) a)
+  unfolding c_play play kernel_ops model_ops
+  play-sim cp pick hp [] ca a h = h
+  play-sim cp pick hp (t ∷ ts) ca a h =
+      play-sim cp pick hp ts (c_perform F.cfg F.shape cp (kernel_op t) ca) (perform S pick (model_op t) a)
+        (perform-sim cp pick hp t ca a h)
+
+  -- And the host is told the same, operation by operation.
+  pub answers-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (ts : List (Twin S F)) (ca : KA S) (a : Acc S)
+      → ASim S F ca a
+      → answers S pick (model_ops ts) a ≡ c_answers F.cfg F.shape cp (kernel_ops ts) ca
+  unfolding c_answers answers kernel_ops model_ops
+  answers-sim cp pick hp [] ca a h = refl
+  answers-sim cp pick hp (t ∷ ts) ca a h =
+      ap₂ (λ (x : HostOut S.Msg S.Out). λ (l : List (HostOut S.Msg S.Out)). x ∷ l)
+        (answer-sim cp pick hp t ca.st a.st h.0)
+        (answers-sim cp pick hp ts (c_perform F.cfg F.shape cp (kernel_op t) ca)
+          (perform S pick (model_op t) a) (perform-sim cp pick hp t ca a h))
