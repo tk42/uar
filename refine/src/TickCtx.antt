@@ -1,0 +1,93 @@
+-- CtxSend and CtxEmit (docs/semantics.md, section 5.2): the kernel over
+-- native numbers does what the model does. From states that stand for each
+-- other (Sim.antt), a send and an emit give states that stand for each
+-- other, the same answer, and the same observations.
+from Prim.Native.Nat use ℕ
+from native.Bool use ltb
+from native.List use get_or, length
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+use std.List as L
+use std.Nat as M
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use SendResult, emit_accepted, emit_full, emit_result, invalid, send_result
+from uar.Uar.Step use DestOf, LifeOf, ctx_emit, ctx_send, deliver, in_step_of
+from uar.Uar.Types use Spec, Stage, State, is_running, is_running_stage, live, ltb as model_ltb, no_gen
+from uar_refine.Deliver use deliver-sim
+from uar_refine.Kernel use CLife, c_dead, c_deliver, c_live, c_none
+from uar_refine.Numbers use length-agrees, ltb-agrees, unary
+from uar_refine.Sim use Frame, KS, LSim, Sim, cond-sim, dest_down, logs, opt_ix
+from uar_refine.Tick use
+    c_ctx_emit, c_ctx_send, c_emit_result, c_in_step_of, c_invalid, c_is_running, c_send_result
+from uar_refine.TickBegin use TSim, out_down, sidle-sim
+
+mod _ (S : Spec) (F : Frame S) where
+  running-same : (w : S.Worker) (cl : CLife S.Msg S.St S.Code) (l : LifeOf S)
+      → LSim S F w cl l
+      → c_is_running cl ≡ is_running l
+  unfolding c_is_running is_running LSim
+  running-same w c_none no_gen hl = refl
+  running-same w c_none (live stg' mb' sl') hl = absurd hl
+  running-same w (c_live stg mb sl) no_gen hl = absurd hl
+  running-same w (c_live stg mb sl) (live stg' mb' sl') hl =
+      ap (λ (t : Stage S.St). is_running_stage t) (sym hl.0)
+
+  in-step-same : (c : KS S) (σ : State S) (h : Sim S F c σ) (o : Option S.Worker)
+      → c_in_step_of c (opt_ix S F o) ≡ in_step_of S σ o
+  unfolding c_in_step_of in_step_of opt_ix
+  in-step-same c σ h none = refl
+  in-step-same c σ h (some w) =
+      running-same w (get_or c.workers (F.ix w) c_dead).life (σ.worker w).life (h.worker w).1
+
+  -- a step is running on one side when on the other
+  pub in-step-sim : (c : KS S) (σ : State S) (h : Sim S F c σ)
+      → in_step_of S σ σ.running ≡ c_in_step_of c c.running
+  in-step-sim c σ h =
+      sym (in-step-same c σ h σ.running)
+      ∙ ap (λ (o : Option ℕ). c_in_step_of c o) h.running
+
+  sent-eq : (a b : SendResult S.Msg) → b ≡ a → c_send_result a ≡ out_down S F (send_result b)
+  unfolding out_down
+  sent-eq a b e =
+      subst (λ (r : SendResult S.Msg). c_send_result a ≡ out_down S F (send_result r)) (sym e) refl
+
+  -- CtxSend: deliver, while a step runs
+  pub ctx-send-sim : (d : DestOf S) (m : S.Msg) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → TSim S F (c_ctx_send F.cfg (dest_down S F d) m c) (ctx_send S d m σ)
+  unfolding c_ctx_send ctx_send out_down logs
+  ctx-send-sim d m c σ h =
+      cond-sim (TSim S F) (c_in_step_of c c.running) (in_step_of S σ σ.running) (in-step-sim c σ h)
+        ((deliver-sim S F d m c σ h).0,
+         (sent-eq (c_deliver F.cfg (dest_down S F d) m c).1 (deliver S d m σ).1
+            (deliver-sim S F d m c σ h).1, refl))
+        (sidle-sim S F c_invalid invalid c σ refl h)
+
+  -- CtxEmit: put the output in the outbox, while a step runs and it has room
+  pub ctx-emit-sim : (o : S.Out) (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → TSim S F (c_ctx_emit F.shape o c) (ctx_emit S o σ)
+  unfolding c_ctx_emit ctx_emit out_down logs
+  ctx-emit-sim o c σ h =
+      cond-sim (TSim S F) (c_in_step_of c c.running) (in_step_of S σ σ.running) (in-step-sim c σ h)
+        (cond-sim (TSim S F) (ltb (length c.outbox) F.shape.k_out) (model_ltb (L.length σ.outbox) S.k_out)
+          (ap₂ (λ (a : M.ℕ). λ (b : M.ℕ). model_ltb a b)
+             (ap (λ (l : List S.Out). L.length l) h.outbox ∙ sym (length-agrees c.outbox))
+             F.same_k_out
+           ∙ sym (ltb-agrees (length c.outbox) F.shape.k_out))
+          (record {
+              phase = h.phase;
+              now = h.now;
+              seq = h.seq;
+              worker = h.worker;
+              inside = h.inside;
+              size = h.size;
+              sup = h.sup;
+              sup_inside = h.sup_inside;
+              queue = h.queue;
+              running = h.running;
+              outbox = ap (λ (l : List S.Out). l ++ [ o ]) h.outbox
+            }, (refl, refl))
+          (sidle-sim S F (c_emit_result (emit_full o)) (emit_result (emit_full o)) c σ refl h))
+        (sidle-sim S F c_invalid invalid c σ refl h)

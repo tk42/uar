@@ -84,7 +84,7 @@ mod _ (S : Spec) (F : Frame S) where
       ∙ ap (λ (t : CSlot S.Code). slot_up S t)
           (sym (get_or-set-ne sl (F.ix x) (F.ix y) n c_empty (λ same. np (F.apart x y same))))
 
-  slots-set : (sl : List (CSlot S.Code)) (sl' : Slots S) (hs : SlotSim S F sl sl')
+  pub slots-set : (sl : List (CSlot S.Code)) (sl' : Slots S) (hs : SlotSim S F sl sl')
       (x : S.Worker) (n : CSlot S.Code) (n' : Slot S.Code)
       → n' ≡ slot_up S n
       → F.ix x < F.count

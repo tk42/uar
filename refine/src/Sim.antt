@@ -99,6 +99,7 @@ pub record Frame (S : Spec) : Type 1 where
   pub same_sup_mode : (t : S.Sup) → S.sup_mode t ≡ get_or shape.sup_modes (sx t) temporary
   pub same_max_restarts : (t : S.Sup) → S.max_restarts t ≡ unary (get_or shape.max_restarts (sx t) zero)
   pub same_window : (t : S.Sup) → S.window t ≡ unary (get_or shape.windows (sx t) zero)
+  pub same_k_out : S.k_out ≡ unary shape.k_out
 
 -- a supervisor
 abbrev pub SSim : CSup → SState → Type 0

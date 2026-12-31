@@ -1,0 +1,383 @@
+-- TickBegin (docs/semantics.md, section 5.1): the kernel over native numbers
+-- does what the model does. From states that stand for each other
+-- (Sim.antt), and a choice of the next worker that reads the queue alike,
+-- TickBegin gives states that stand for each other, the same answer, and
+-- the same observations.
+--
+-- The answers of a tick and the pieces that the other inputs of a tick use
+-- are here too: TickCtx.antt and TickEnd.antt use them.
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.Bool use ltb
+from native.Bridge use from_ℕ
+from native.List use get_or, length, length-set, set
+from std.List use List, [], tail, ◌∷◌
+use std.Nat as M
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use
+    Event, EmitResult, Kind, SendResult, down, done, emit_result, invalid, message, no_step,
+    of_down, of_init, of_msg, send_result, start_init, start_step, step_began
+from uar.Uar.Queue use remove
+from uar.Uar.Step use
+    LifeOf, Mailbox, Next, Out, Pick, Result, Slots, begin_life, begin_pick, begin_ready,
+    begin_slot, better, idle, least_slot, next_event, nothing, put_life, put_worker, take_msg,
+    take_slot, tick_begin
+from uar.Uar.Types use
+    Phase, Reason, Slot, Spec, Stage, State, created, empty, initializing, is_none, is_stopped, live, ltb as model_ltb,
+    no_gen, ready, running
+from uar_refine.Host use between
+from uar_refine.Kernel use
+    CKind, CLife, CObs, CSlot, c_dead, c_empty, c_live, c_none, c_of_down, c_of_init, c_of_msg,
+    c_pending, c_remove, c_step_began
+from uar_refine.Notify use slots-set
+from uar_refine.Numbers use from-unary, ltb-agrees, unary, unary-from
+from uar_refine.Sim use
+    Frame, KS, LSim, Sim, SlotSim, cond-sim, kind_down, logs, mb_up, obs_down, opt_ix, places,
+    remove-sim, slot_up, written
+from uar.Uar.Update use upd
+from uar_refine.Tick use
+    CEvent, CInternal, CNext, CStep, c_begin_life, c_begin_pick, c_begin_ready, c_begin_slot,
+    c_better, c_down, c_done, c_emit_result, c_invalid, c_least_slot, c_message, c_next_event,
+    c_no_step, c_nothing, c_put_life, c_send_result, c_sidle, c_start_init, c_start_step,
+    c_first, c_take_msg, c_take_slot, c_tick_begin
+
+mod _ (S : Spec) (F : Frame S) where
+  abbrev pub KT : Type 0
+  KT = CStep S.Msg S.Out S.St S.Code
+
+  abbrev pub MT : Type 0
+  MT = Result S (Out S)
+
+  -- ── The answers ───────────────────────────────────────────────────────────
+
+  unfoldable pub event_down : Event S.Worker S.Msg S.Code → CEvent S.Msg S.Code
+  event_down (message m) = c_message m
+  event_down (down x g r) = c_down (F.ix x) (from_ℕ g) r
+
+  unfoldable pub out_down : Out S → CInternal S.Msg S.Out S.St S.Code
+  out_down (start_init w g) = c_start_init (F.ix w) (from_ℕ g)
+  out_down (start_step w st e) = c_start_step (F.ix w) st (event_down e)
+  out_down no_step = c_no_step
+  out_down (send_result r) = c_send_result r
+  out_down (emit_result r) = c_emit_result r
+  out_down done = c_done
+  out_down invalid = c_invalid
+
+  -- The states stand for each other, the answers are the same, and so are
+  -- the observations.
+  abbrev pub TSim : KT → MT → Type 0
+  TSim cr r = Sim S F cr.state r.state × ((cr.out ≡ out_down r.out) × (cr.obs ≡ logs S F r.obs))
+
+  pub sidle-sim : (co : CInternal S.Msg S.Out S.St S.Code) (o : Out S) (c : KS S) (σ : State S)
+      → co ≡ out_down o
+      → Sim S F c σ
+      → TSim (c_sidle co c) (idle S o σ)
+  unfolding c_sidle idle logs
+  sidle-sim co o c σ e h = (h, (e, refl))
+
+  -- a generation as the kernel has it
+  pub gen-eq : (cg : ℕ) (g : M.ℕ) → g ≡ unary cg → cg ≡ from_ℕ g
+  gen-eq cg g e = sym (from-unary cg) ∙ ap (λ (n : M.ℕ). from_ℕ n) (sym e)
+
+  -- the observation that a step began
+  began-eq : (w : S.Worker) (cg : ℕ) (g : M.ℕ) → g ≡ unary cg
+      → (k : CKind S.Code) (k' : Kind S.Worker S.Code)
+      → k ≡ kind_down S F k'
+      → [ c_step_began (F.ix w) cg k ] ≡ logs S F [ step_began w g k' ]
+  unfolding logs obs_down
+  began-eq w cg g e k k' ek =
+      ap₂ (λ (a : ℕ). λ (b : CKind S.Code). [ c_step_began (F.ix w) a b ]) (gen-eq cg g e) ek
+
+  pub init-eq : (w : S.Worker) (cg : ℕ) (g : M.ℕ) → g ≡ unary cg
+      → c_start_init (F.ix w) cg ≡ out_down (start_init w g)
+  unfolding out_down
+  init-eq w cg g e =
+      subst (λ (k : ℕ). c_start_init (F.ix w) k ≡ out_down (start_init w g)) (sym (gen-eq cg g e)) refl
+
+  pub step-down-eq : (w x : S.Worker) (st : S.St) (cg : ℕ) (g : M.ℕ) (r : Reason S.Code)
+      → g ≡ unary cg
+      → c_start_step (F.ix w) st (c_down (F.ix x) cg r) ≡ out_down (start_step w st (down x g r))
+  unfolding out_down event_down
+  step-down-eq w x st cg g r e =
+      subst (λ (k : ℕ). c_start_step (F.ix w) st (c_down (F.ix x) k r) ≡ out_down (start_step w st (down x g r)))
+        (sym (gen-eq cg g e)) refl
+
+  -- ── Writing a worker ──────────────────────────────────────────────────────
+
+  pub below-count : (c : KS S) (σ : State S) → Sim S F c σ → (x : S.Worker) → F.ix x < F.count
+  below-count c σ h x = subst (λ (n : ℕ). F.ix x < n) h.size (h.inside x)
+
+  pub put-life-sim : (c : KS S) (σ : State S) (h : Sim S F c σ) (w : S.Worker)
+      (cl : CLife S.Msg S.St S.Code) (l : LifeOf S)
+      → LSim S F w cl l
+      → Sim S F (c_put_life (F.ix w) cl c) (put_life S w l σ)
+  unfolding c_put_life put_life put_worker
+  put-life-sim c σ h w cl l hl = record {
+    phase = h.phase;
+    now = h.now;
+    seq = h.seq;
+    worker = λ v.
+        written S F c σ h w
+          (record { gen = (get_or c.workers (F.ix w) c_dead).gen; life = cl })
+          (record (σ.worker w) { life = l })
+          ((h.worker w).0, hl)
+          v (S.dec_worker w v);
+    inside = λ v.
+        subst (λ (n : ℕ). F.ix v < n)
+          (sym (length-set c.workers (F.ix w)
+            (record { gen = (get_or c.workers (F.ix w) c_dead).gen; life = cl })))
+          (h.inside v);
+    size =
+        length-set c.workers (F.ix w)
+          (record { gen = (get_or c.workers (F.ix w) c_dead).gen; life = cl })
+        ∙ h.size;
+    sup = h.sup;
+    sup_inside = h.sup_inside;
+    queue = h.queue;
+    running = h.running;
+    outbox = h.outbox
+  }
+
+  -- the queue and the running worker, written on both sides
+  pub sched-sim : (c : KS S) (σ : State S) (h : Sim S F c σ)
+      (q : List S.Worker) (cq : List ℕ)
+      → places F.ix q ≡ cq
+      → (rn : Option S.Worker) (crn : Option ℕ)
+      → opt_ix S F rn ≡ crn
+      → Sim S F (record c { running = crn; queue = cq }) (record σ { running = rn; queue = q })
+  sched-sim c σ h q cq eq rn crn er = record {
+    phase = h.phase;
+    now = h.now;
+    seq = h.seq;
+    worker = h.worker;
+    inside = h.inside;
+    size = h.size;
+    sup = h.sup;
+    sup_inside = h.sup_inside;
+    queue = eq;
+    running = er;
+    outbox = h.outbox
+  }
+
+  pub queue-sim : (c : KS S) (σ : State S) (h : Sim S F c σ) (q : List S.Worker) (cq : List ℕ)
+      → places F.ix q ≡ cq
+      → Sim S F (record c { queue = cq }) (record σ { queue = q })
+  queue-sim c σ h q cq eq = record {
+    phase = h.phase;
+    now = h.now;
+    seq = h.seq;
+    worker = h.worker;
+    inside = h.inside;
+    size = h.size;
+    sup = h.sup;
+    sup_inside = h.sup_inside;
+    queue = eq;
+    running = h.running;
+    outbox = h.outbox
+  }
+
+  -- the worker `w` begins to run, in the life `cl`
+  begun-sim : (c : KS S) (σ : State S) (h : Sim S F c σ) (w : S.Worker)
+      (cl : CLife S.Msg S.St S.Code) (l : LifeOf S)
+      → LSim S F w cl l
+      → Sim S F
+          (record (c_put_life (F.ix w) cl c) { running = some (F.ix w); queue = c_remove (F.ix w) c.queue })
+          (record (put_life S w l σ) { running = some w; queue = remove S.dec_worker w σ.queue })
+  unfolding opt_ix
+  begun-sim c σ h w cl l hl =
+      sched-sim (c_put_life (F.ix w) cl c) (put_life S w l σ) (put-life-sim c σ h w cl l hl)
+        (remove S.dec_worker w σ.queue) (c_remove (F.ix w) c.queue)
+        (remove-sim S F w σ.queue ∙ ap (λ (t : List ℕ). c_remove (F.ix w) t) h.queue)
+        (some w) (some (F.ix w)) refl
+
+  -- ── The least pending slot ────────────────────────────────────────────────
+
+  unfoldable pub least_down : Option (S.Worker × M.ℕ) → Option (ℕ × ℕ)
+  least_down none = none
+  least_down (some t) = some (F.ix t.0, from_ℕ t.1)
+
+  better-sim : (x : S.Worker) (cs : CSlot S.Code) (o : Option (S.Worker × M.ℕ))
+      → c_better (F.ix x) cs (least_down o) ≡ least_down (better S x (slot_up S cs) o)
+  unfolding c_better better slot_up least_down
+  better-sim x c_empty o = refl
+  better-sim x (c_pending s g r) none =
+      ap (λ (k : ℕ). some (F.ix x, k)) (sym (from-unary s))
+  better-sim x (c_pending s g r) (some t) =
+      cond-sim (λ (a : Option (ℕ × ℕ)). λ (b : Option (S.Worker × M.ℕ)). a ≡ least_down b)
+        (ltb s (from_ℕ t.1))
+        (model_ltb (unary s) t.1)
+        (ap (λ (k : M.ℕ). model_ltb (unary s) k) (sym (unary-from t.1))
+          ∙ sym (ltb-agrees s (from_ℕ t.1)))
+        (ap (λ (k : ℕ). some (F.ix x, k)) (sym (from-unary s)))
+        refl
+
+  pub least-sim : (sl : List (CSlot S.Code)) (sl' : Slots S) (hs : SlotSim S F sl sl')
+      (ws : List S.Worker)
+      → c_least_slot (places F.ix ws) sl ≡ least_down (least_slot S ws sl')
+  unfolding c_least_slot least_slot places least_down
+  least-sim sl sl' hs [] = refl
+  least-sim sl sl' hs (x ∷ ws) =
+      ap (λ (o : Option (ℕ × ℕ)). c_better (F.ix x) (get_or sl (F.ix x) c_empty) o)
+        (least-sim sl sl' hs ws)
+      ∙ better-sim x (get_or sl (F.ix x) c_empty) (least_slot S ws sl')
+      ∙ ap (λ (n : Slot S.Code). least_down (better S x n (least_slot S ws sl'))) (sym (hs.0 x))
+
+  -- the watched places of the worker `w`
+  pub watched-sim : (w : S.Worker) (sl : List (CSlot S.Code)) (sl' : Slots S)
+      (hs : SlotSim S F sl sl')
+      → c_least_slot (get_or F.shape.watches (F.ix w) []) sl
+        ≡ least_down (least_slot S (S.watches w) sl')
+  watched-sim w sl sl' hs =
+      ap (λ (xs : List ℕ). c_least_slot xs sl) (sym (F.same_watches w))
+      ∙ least-sim sl sl' hs (S.watches w)
+
+  -- ── The next event ────────────────────────────────────────────────────────
+
+  unfoldable pub next_down : Next S.Worker S.Msg → CNext S.Msg
+  next_down nothing = c_nothing
+  next_down (take_msg s m) = c_take_msg (from_ℕ s) m
+  next_down (take_slot x) = c_take_slot (F.ix x)
+
+  next-sim : (mb : List (ℕ × S.Msg)) (o : Option (S.Worker × M.ℕ))
+      → c_next_event mb (least_down o) ≡ next_down (next_event S (mb_up S mb) o)
+  unfolding c_next_event next_event mb_up least_down next_down
+  next-sim [] none = refl
+  next-sim [] (some t) = refl
+  next-sim (e ∷ mb) none = ap (λ (k : ℕ). c_take_msg k e.1) (sym (from-unary e.0))
+  next-sim (e ∷ mb) (some t) =
+      cond-sim (λ (a : CNext S.Msg). λ (b : Next S.Worker S.Msg). a ≡ next_down b)
+        (ltb e.0 (from_ℕ t.1))
+        (model_ltb (unary e.0) t.1)
+        (ap (λ (k : M.ℕ). model_ltb (unary e.0) k) (sym (unary-from t.1))
+          ∙ sym (ltb-agrees e.0 (from_ℕ t.1)))
+        (ap (λ (k : ℕ). c_take_msg k e.1) (sym (from-unary e.0)))
+        refl
+
+  pub tail-up : (mb : List (ℕ × S.Msg)) → mb_up S (tail mb) ≡ tail (mb_up S mb)
+  unfolding mb_up
+  tail-up [] = refl
+  tail-up (e ∷ r) = refl
+
+  -- ── The steps of TickBegin ────────────────────────────────────────────────
+
+  slot-begin-sim : (w : S.Worker) (st : S.St) (mb : List (ℕ × S.Msg))
+      (sl : List (CSlot S.Code)) (sl' : Slots S) (hs : SlotSim S F sl sl')
+      (c : KS S) (σ : State S) (h : Sim S F c σ) (x : S.Worker) (cs : CSlot S.Code)
+      → TSim (c_begin_slot (F.ix w) st mb sl c (F.ix x) cs)
+          (begin_slot S w st (mb_up S mb) sl' σ x (slot_up S cs))
+  unfolding c_begin_slot begin_slot slot_up out_down event_down kind_down LSim
+  slot-begin-sim w st mb sl sl' hs c σ h x c_empty = sidle-sim c_no_step no_step c σ refl h
+  slot-begin-sim w st mb sl sl' hs c σ h x (c_pending s g r) =
+      (begun-sim c σ h w (c_live running mb (set sl (F.ix x) c_empty))
+         (live running (mb_up S mb) (upd S.dec_worker sl' x empty))
+         (refl, (refl, slots-set S F sl sl' hs x c_empty empty refl (below-count c σ h x))),
+       (step-down-eq w x st g (unary g) r refl,
+        began-eq w (get_or c.workers (F.ix w) c_dead).gen (σ.worker w).gen (h.worker w).0
+          (c_of_down s (F.ix x) g r) (of_down (unary s) x (unary g) r)
+          (ap₂ (λ (a : ℕ). λ (b : ℕ). c_of_down a (F.ix x) b r) (sym (from-unary s))
+            (sym (from-unary g)))))
+
+  ready-begin-sim : (w : S.Worker) (st : S.St) (mb : List (ℕ × S.Msg))
+      (sl : List (CSlot S.Code)) (sl' : Slots S) (hs : SlotSim S F sl sl')
+      (c : KS S) (σ : State S) (h : Sim S F c σ) (n : Next S.Worker S.Msg)
+      → TSim (c_begin_ready (F.ix w) st mb sl c (next_down n))
+          (begin_ready S w st (mb_up S mb) sl' σ n)
+  unfolding c_begin_ready begin_ready next_down out_down event_down kind_down LSim
+  ready-begin-sim w st mb sl sl' hs c σ h nothing = sidle-sim c_no_step no_step c σ refl h
+  ready-begin-sim w st mb sl sl' hs c σ h (take_msg s m) =
+      (begun-sim c σ h w (c_live running (tail mb) sl) (live running (tail (mb_up S mb)) sl')
+         (refl, (sym (tail-up mb), hs)),
+       (refl,
+        began-eq w (get_or c.workers (F.ix w) c_dead).gen (σ.worker w).gen (h.worker w).0
+          (c_of_msg (from_ℕ s)) (of_msg s) refl))
+  ready-begin-sim w st mb sl sl' hs c σ h (take_slot x) =
+      subst
+        (λ (n : Slot S.Code).
+          TSim (c_begin_slot (F.ix w) st mb sl c (F.ix x) (get_or sl (F.ix x) c_empty))
+            (begin_slot S w st (mb_up S mb) sl' σ x n))
+        (sym (hs.0 x))
+        (slot-begin-sim w st mb sl sl' hs c σ h x (get_or sl (F.ix x) c_empty))
+
+  stage-begin-sim : (w : S.Worker) (c : KS S) (σ : State S) (h : Sim S F c σ)
+      (stg : Stage S.St) (mb : List (ℕ × S.Msg)) (sl : List (CSlot S.Code)) (sl' : Slots S)
+      (hs : SlotSim S F sl sl')
+      → TSim (c_begin_life F.shape (F.ix w) c (c_live stg mb sl))
+          (begin_life S w σ (live stg (mb_up S mb) sl'))
+  unfolding c_begin_life begin_life out_down kind_down LSim
+  stage-begin-sim w c σ h created mb sl sl' hs =
+      (begun-sim c σ h w (c_live initializing mb sl) (live initializing (mb_up S mb) sl')
+         (refl, (refl, hs)),
+       (init-eq w (get_or c.workers (F.ix w) c_dead).gen (σ.worker w).gen (h.worker w).0,
+        began-eq w (get_or c.workers (F.ix w) c_dead).gen (σ.worker w).gen (h.worker w).0
+          c_of_init of_init refl))
+  stage-begin-sim w c σ h initializing mb sl sl' hs = sidle-sim c_no_step no_step c σ refl h
+  stage-begin-sim w c σ h (ready st) mb sl sl' hs =
+      subst
+        (λ (n : CNext S.Msg).
+          TSim (c_begin_ready (F.ix w) st mb sl c n)
+            (begin_ready S w st (mb_up S mb) sl' σ
+              (next_event S (mb_up S mb) (least_slot S (S.watches w) sl'))))
+        (sym
+          (ap (λ (o : Option (ℕ × ℕ)). c_next_event mb o) (watched-sim w sl sl' hs)
+            ∙ next-sim mb (least_slot S (S.watches w) sl')))
+        (ready-begin-sim w st mb sl sl' hs c σ h
+          (next_event S (mb_up S mb) (least_slot S (S.watches w) sl')))
+  stage-begin-sim w c σ h running mb sl sl' hs = sidle-sim c_no_step no_step c σ refl h
+
+  life-begin-sim : (w : S.Worker) (c : KS S) (σ : State S) (h : Sim S F c σ)
+      (cl : CLife S.Msg S.St S.Code) (l : LifeOf S)
+      → LSim S F w cl l
+      → TSim (c_begin_life F.shape (F.ix w) c cl) (begin_life S w σ l)
+  unfolding c_begin_life begin_life LSim out_down
+  life-begin-sim w c σ h c_none no_gen hl = sidle-sim c_no_step no_step c σ refl h
+  life-begin-sim w c σ h c_none (live stg' mb' sl') hl = absurd hl
+  life-begin-sim w c σ h (c_live stg mb sl) no_gen hl = absurd hl
+  life-begin-sim w c σ h (c_live stg mb sl) (live stg' mb' sl') hl =
+      subst
+        (λ (t : Stage S.St).
+          TSim (c_begin_life F.shape (F.ix w) c (c_live stg mb sl)) (begin_life S w σ (live t mb' sl')))
+        (sym hl.0)
+        (subst
+          (λ (t : Mailbox S).
+            TSim (c_begin_life F.shape (F.ix w) c (c_live stg mb sl)) (begin_life S w σ (live stg t sl')))
+          (sym hl.1.0)
+          (stage-begin-sim w c σ h stg mb sl sl' hl.1.1))
+
+  pick-begin-sim : (c : KS S) (σ : State S) (h : Sim S F c σ) (o : Option S.Worker)
+      → TSim (c_begin_pick F.shape c (opt_ix S F o)) (begin_pick S σ o)
+  unfolding c_begin_pick begin_pick opt_ix out_down
+  pick-begin-sim c σ h none = sidle-sim c_no_step no_step c σ refl h
+  pick-begin-sim c σ h (some w) =
+      life-begin-sim w c σ h (get_or c.workers (F.ix w) c_dead).life (σ.worker w).life (h.worker w).1
+
+  -- The kernel chooses the place of the worker that the model chooses.
+  abbrev pub PickSim : (List ℕ → Option ℕ) → Pick S → Type 0
+  PickSim cp pick = (q : List S.Worker) → cp (places F.ix q) ≡ opt_ix S F (pick q)
+
+  -- The head of the queue is chosen alike.
+  unfoldable pub first_of : List S.Worker → Option S.Worker
+  first_of [] = none
+  first_of (w ∷ q) = some w
+
+  pub first-pick : PickSim c_first first_of
+  unfolding c_first first_of places opt_ix
+  first-pick [] = refl
+  first-pick (w ∷ q) = refl
+
+  -- TickBegin: the kernel and the model stay together, answer the same, and
+  -- observe the same.
+  pub tick-begin-sim : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim cp pick)
+      (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → TSim (c_tick_begin F.shape cp c) (tick_begin S pick σ)
+  unfolding c_tick_begin tick_begin out_down
+  tick-begin-sim cp pick hp c σ h =
+      cond-sim TSim (is_none c.running) (is_none σ.running) (between S F c σ h)
+        (cond-sim TSim (is_stopped c.phase) (is_stopped σ.phase)
+          (ap (λ (p : Phase). is_stopped p) h.phase)
+          (sidle-sim c_no_step no_step c σ refl h)
+          (subst
+            (λ (o : Option ℕ). TSim (c_begin_pick F.shape c o) (begin_pick S σ (pick σ.queue)))
+            (sym (ap (λ (q : List ℕ). cp q) (sym h.queue) ∙ hp σ.queue))
+            (pick-begin-sim c σ h (pick σ.queue))))
+        (sidle-sim c_invalid invalid c σ refl h)

@@ -80,3 +80,24 @@ escalate-with-other-reason|src/Escalate.antt|s/(let d = c_decision sh p (c_a_sup
 decision-not-said|src/Escalate.antt|s/c_say_decided s c d a = record { st = a\.st; log = a\.log ++ \[ c_decided s c d \] }/c_say_decided s c d a = record { st = a.st; log = a.log }/|said-sim
 worker-decides-for-itself|src/Escalate.antt|s/c_unless_stopped sh (c_decide (get_or sh\.parents w zero) (c_a_worker w) r)/c_unless_stopped sh (c_decide w (c_a_worker w) r)/|terminate-sim
 terminate-tells-no-watcher|src/Escalate.antt|s/(c_notify cfg sh w (get_or a\.st\.workers w c_dead)\.gen r (c_end_generation w r a))/(c_end_generation w r a)/|terminate-sim
+
+# a tick
+kernel-begin-keeps-queue|src/Tick.antt|s/^        queue = c_remove w c\.queue$/        queue = c.queue/|stage-begin-sim
+init-says-wrong-generation|src/Tick.antt|s/^    out = c_start_init w (get_or c\.workers w c_dead)\.gen;$/    out = c_start_init w w;/|stage-begin-sim
+slot-not-cleared|src/Tick.antt|s/(c_live running mb (set sl x c_empty))/(c_live running mb sl)/|slot-begin-sim
+message-not-taken|src/Tick.antt|s/(c_live running (tail mb) sl)/(c_live running mb sl)/|ready-begin-sim
+later-slot-first|src/Tick.antt|s/cond (ltb s t\.1) (some (x, s)) (some t)/cond (ltb t.1 s) (some (x, s)) (some t)/|better-sim
+slot-before-message|src/Tick.antt|s/cond (ltb e\.0 t\.1) (c_take_msg e\.0 e\.1) (c_take_slot t\.0)/cond (ltb t.1 e.0) (c_take_msg e.0 e.1) (c_take_slot t.0)/|next-sim
+begin-while-stopped|src/Tick.antt|s/(cond (is_stopped c\.phase) (c_sidle c_no_step c) (c_begin_pick c (cp c\.queue)))/(c_begin_pick c (cp c.queue))/|tick-begin-sim
+pick-takes-nothing|src/Tick.antt|s/^c_first (w ∷ q) = some w$/c_first (w ∷ q) = none/|first-pick
+send-outside-step|src/Tick.antt|s/^  c_in_step_of c none = false$/  c_in_step_of c none = true/|in-step-same
+emit-past-the-bound|src/Tick.antt|s/(cond (ltb (length c\.outbox) sh\.k_out)/(cond true/|ctx-emit-sim
+emit-drops-output|src/Tick.antt|s/^            state = record c { outbox = c\.outbox ++ \[ o \] };$/            state = c;/|ctx-emit-sim
+settle-while-stopping-queues|src/Tick.antt|s/cond (act && c_has_pending mb/cond (c_has_pending mb/|live-settle-sim
+slot-not-pending|src/Tick.antt|s/^c_has_pending \[\] (some t) = true$/c_has_pending [] (some t) = false/|pending-same
+stop-self-goes-on|src/Tick.antt|s/^  c_end_active w stop_self a = c_terminate cfg sh w normal a$/  c_end_active w stop_self a = a/|active-sim
+stopping-init-halts|src/Tick.antt|s/^  c_end_stopping w sr (init_ok st) a = a$/  c_end_stopping w sr (init_ok st) a = c_halt sr a/|stopping-sim
+stopping-step-goes-on|src/Tick.antt|s/^  c_end_stopping w sr (next st) a = c_halt sr (c_settle sh w st false a)$/  c_end_stopping w sr (next st) a = c_settle sh w st false a/|stopping-sim
+stopping-allows-init|src/Tick.antt|s/^c_allowed (stopping sr) stg r = fits_step stg r$/c_allowed (stopping sr) stg r = fits stg r/|allowed-same
+end-keeps-running|src/Tick.antt|s/^               st = record c { running = none };$/               st = c;/|at-sim
+end-says-nothing|src/Tick.antt|s/^               log = \[ c_step_ended w (get_or c\.workers w c_dead)\.gen (outcome r) \]$/               log = []/|at-sim
