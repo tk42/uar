@@ -1,0 +1,1048 @@
+-- I-5 and I-7 (docs/semantics.md, section 7).
+--
+-- Between steps, no worker is in init or in a step, and the runtime is not
+-- stopping; if it has stopped, nothing is left of it. In a step, the running
+-- worker is the only one in init or in a step, and the runtime has not
+-- stopped. `Inv` says that a state is the one or the other. It holds of the
+-- initial state, and every transition keeps it.
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], length, reverse, tail, ◌++◌, ◌∷◌
+from std.Logic use dite
+from std.Nat use suc, suc-ne-zero, zero, ℕ, ◌+◌, ◌-◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use choose_holds, clash, cond_cases, cond_holds, ite_holds, never
+from uar.Uar.Io use
+    HostInput, Input, StepInput, a_sup, a_worker, advance_in, ctx_emit_in, ctx_send_in, dest_rid,
+    dest_worker, drain_in, fail, fits_step, init_err, init_ok, inject_in, is_step_result, next,
+    of_host, of_step, outcome, shutdown_in, step_ended, stop_self, sup_exited, sup_restarted,
+    tick_begin_in, tick_end_in, to_addr
+from uar.Uar.Queue use bump-no, count, count-reverse, remove
+from uar.Uar.Step use
+    Acc, DestOf, HostOutOf, LifeOf, Mailbox, Next, NodeOf, Out, Pick, Result, ResultOf, Send,
+    Slots, WS, adv_result, allowed, allowed_life, apply, begin_life, begin_pick, begin_ready,
+    begin_slot, below, climb, ctx_emit, ctx_send, decide, decision, deliver, deliver_life,
+    deliver_live, deliver_phase, do_advance, do_drain, do_inject, do_restart, do_shutdown,
+    end_active, end_each, end_generation, end_if_live, end_phase, end_stopping, fresh, gen_ok,
+    halt, halt_if_stopping, host, idle, in_step_of, kill_subtree, least_slot, live_below, lower,
+    next_event, notify, notify_all, notify_each, notify_life, notify_one, notify_slot, nothing,
+    on_state, put_life, put_slot, put_worker, raise, run, say, settle, settle_life, shut_result,
+    start_below, start_node, start_subtree, start_worker, step, take_msg, take_slot, terminate,
+    tick_begin, tick_end, tick_end_at, tick_end_of, unless_stopped, wake_stage, with_slot
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use
+    Life, Phase, Reason, SState, Slot, Spec, Stage, State, StopReason, active, counter_exhausted,
+    created, empty, eqb, failed, host_shutdown, init, initializing, is_live, is_none, is_running,
+    is_running_stage, is_stopped, live, ltb, no_gen, normal, pending, pos, ready, restart_limit,
+    root_restart_limit, running, shutdown, stopped, stopping
+from uar.Uar.Update use upd, upd-other, upd-same, upd_cases
+
+-- ── What a state is asked ───────────────────────────────────────────────────
+
+-- `ob` of the stage of the live generation; false if there is none.
+unfoldable pub sees : {Worker Msg St Code : Type 0} → (Stage St → Bool) → Life Worker Msg St Code → Bool
+sees ob no_gen = false
+sees ob (live stg mb sl) = ob stg
+
+-- in init or in a step
+unfoldable pub busy_stage : {St : Type 0} → Stage St → Bool
+busy_stage created = false
+busy_stage initializing = true
+busy_stage (ready st) = false
+busy_stage running = true
+
+unfoldable pub is_stopping : Phase → Bool
+is_stopping active = false
+is_stopping (stopping r) = true
+is_stopping (stopped r) = false
+
+dead-sees : {Worker Msg St Code : Type 0} (ob : Stage St → Bool) (l : Life Worker Msg St Code)
+    → is_live l ≡ false
+    → sees ob l ≡ false
+unfolding sees is_live
+dead-sees ob no_gen h = refl
+dead-sees ob (live stg mb sl) h = clash refl h
+
+running-sees : {Worker Msg St Code : Type 0} (l : Life Worker Msg St Code)
+    → is_running l ≡ sees is_running_stage l
+unfolding sees is_running
+running-sees no_gen = refl
+running-sees (live stg mb sl) = refl
+
+-- ── The invariant ───────────────────────────────────────────────────────────
+
+-- Nothing is left of a runtime that has stopped (I-7).
+pub record Halted (S : Spec) (σ : State S) : Type 0 where
+  pub no_queue : σ.queue ≡ []
+  pub all_dead : (v : S.Worker) → is_live (σ.worker v).life ≡ false
+  pub all_down : (t : S.Sup) → (σ.sup t).up ≡ false
+
+-- Between steps.
+pub record Calm (S : Spec) (σ : State S) : Type 0 where
+  pub at_rest : σ.running ≡ none
+  pub none_busy : (v : S.Worker) → sees busy_stage (σ.worker v).life ≡ false
+  pub not_stopping : is_stopping σ.phase ≡ false
+  pub if_stopped : is_stopped σ.phase ≡ true → Halted S σ
+
+-- In a step of `w`.
+pub record InStep (S : Spec) (w : S.Worker) (σ : State S) : Type 0 where
+  pub current : σ.running ≡ some w
+  pub busy : sees busy_stage (σ.worker w).life ≡ true
+  pub others : (v : S.Worker) → ¬ (w ≡ v) → sees busy_stage (σ.worker v).life ≡ false
+  pub not_stopped : is_stopped σ.phase ≡ false
+  pub if_stopping : is_stopping σ.phase ≡ true → sees is_running_stage (σ.worker w).life ≡ true
+
+pub data Inv (S : Spec) (σ : State S) : Type 0 where
+  resting : Calm S σ → Inv S σ
+  stepping : (w : S.Worker) → InStep S w σ → Inv S σ
+
+-- What deliver keeps: the running worker, the stage of every worker, and
+-- whether the runtime has stopped.
+pub record Kept (S : Spec) (σ τ : State S) : Type 0 where
+  pub same_running : τ.running ≡ σ.running
+  pub same_stages : (ob : Stage S.St → Bool) (u : S.Worker)
+      → sees ob (τ.worker u).life ≡ sees ob (σ.worker u).life
+  pub same_stopped : is_stopped τ.phase ≡ is_stopped σ.phase
+
+mod _ (S : Spec) (wf : WellFormed S) where
+  -- ── A state with the same parts ───────────────────────────────────────────
+
+  halted-same : (σ τ : State S)
+      → τ.worker ≡ σ.worker
+      → τ.queue ≡ σ.queue
+      → τ.sup ≡ σ.sup
+      → Halted S σ
+      → Halted S τ
+  halted-same σ τ pw pq ps hd = record {
+    no_queue = pq ∙ hd.no_queue;
+    all_dead = λ v. ap (λ (f : S.Worker → WS S). is_live (f v).life) pw ∙ hd.all_dead v;
+    all_down = λ t. ap (λ (f : S.Sup → SState). (f t).up) ps ∙ hd.all_down t
+  }
+
+  calm-same : (σ τ : State S)
+      → τ.running ≡ σ.running
+      → τ.worker ≡ σ.worker
+      → τ.phase ≡ σ.phase
+      → τ.queue ≡ σ.queue
+      → τ.sup ≡ σ.sup
+      → Calm S σ
+      → Calm S τ
+  calm-same σ τ pr pw pp pq ps cm = record {
+    at_rest = pr ∙ cm.at_rest;
+    none_busy = λ v. ap (λ (f : S.Worker → WS S). sees busy_stage (f v).life) pw ∙ cm.none_busy v;
+    not_stopping = ap is_stopping pp ∙ cm.not_stopping;
+    if_stopped = λ sp. halted-same σ τ pw pq ps (cm.if_stopped (sym (ap is_stopped pp) ∙ sp))
+  }
+
+  in_step-same : (w : S.Worker) (σ τ : State S)
+      → τ.running ≡ σ.running
+      → τ.worker ≡ σ.worker
+      → τ.phase ≡ σ.phase
+      → InStep S w σ
+      → InStep S w τ
+  in_step-same w σ τ pr pw pp i = record {
+    current = pr ∙ i.current;
+    busy = ap (λ (f : S.Worker → WS S). sees busy_stage (f w).life) pw ∙ i.busy;
+    others = λ v ne. ap (λ (f : S.Worker → WS S). sees busy_stage (f v).life) pw ∙ i.others v ne;
+    not_stopped = ap is_stopped pp ∙ i.not_stopped;
+    if_stopping = λ sp.
+      ap (λ (f : S.Worker → WS S). sees is_running_stage (f w).life) pw
+      ∙ i.if_stopping (sym (ap is_stopping pp) ∙ sp)
+  }
+
+  inv-same : (σ τ : State S)
+      → τ.running ≡ σ.running
+      → τ.worker ≡ σ.worker
+      → τ.phase ≡ σ.phase
+      → τ.queue ≡ σ.queue
+      → τ.sup ≡ σ.sup
+      → Inv S σ
+      → Inv S τ
+  inv-same σ τ pr pw pp pq ps (resting cm) = resting (calm-same σ τ pr pw pp pq ps cm)
+  inv-same σ τ pr pw pp pq ps (stepping w i) = stepping w (in_step-same w σ τ pr pw pp i)
+
+  -- The running worker and the phase stay, no worker is busy, and the
+  -- runtime has not stopped.
+  calm-keep : (σ τ : State S)
+      → τ.running ≡ σ.running
+      → ((u : S.Worker) → sees busy_stage (τ.worker u).life ≡ false)
+      → τ.phase ≡ σ.phase
+      → Calm S σ
+      → is_stopped σ.phase ≡ false
+      → Calm S τ
+  calm-keep σ τ pr pb pp cm ns = record {
+    at_rest = pr ∙ cm.at_rest;
+    none_busy = pb;
+    not_stopping = ap is_stopping pp ∙ cm.not_stopping;
+    if_stopped = λ sp. clash sp (ap is_stopped pp ∙ ns)
+  }
+
+  put_worker-quiet : (x : S.Worker) (ws : WS S) (σ : State S) (u : S.Worker)
+      → sees busy_stage ws.life ≡ false
+      → sees busy_stage (σ.worker u).life ≡ false
+      → sees busy_stage ((put_worker S x ws σ).worker u).life ≡ false
+  unfolding put_worker
+  put_worker-quiet x ws σ u h k =
+      upd_cases S.dec_worker (λ (y : WS S). sees busy_stage y.life ≡ false) σ.worker x ws u
+        (λ e. h) (λ ne. k)
+
+  unless_stopped-calm : (f : Acc S → Acc S)
+      → ((b : Acc S) → Calm S b.st → is_stopped b.st.phase ≡ false → Calm S (f b).st)
+      → (a : Acc S)
+      → Calm S a.st
+      → Calm S (unless_stopped S f a).st
+  unfolding unless_stopped
+  unless_stopped-calm f h a cm =
+      cond_cases (λ (y : Acc S). Calm S y.st) (is_stopped a.st.phase) (λ sp. cm) (λ ns. h a cm ns)
+
+  -- ── Section 4.3: endGeneration ────────────────────────────────────────────
+
+  end_generation-dead : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+      → (¬ (w ≡ v) → is_live (a.st.worker v).life ≡ false)
+      → is_live ((end_generation S w r a).st.worker v).life ≡ false
+  unfolding end_generation say on_state put_worker is_live
+  end_generation-dead w r a v h =
+      upd_cases S.dec_worker (λ (ws : WS S). is_live ws.life ≡ false) a.st.worker w
+        (record (a.st.worker w) { life = no_gen; last_reason = some r }) v
+        (λ e. refl) h
+
+  end_generation-quiet : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+      → (¬ (w ≡ v) → sees busy_stage (a.st.worker v).life ≡ false)
+      → sees busy_stage ((end_generation S w r a).st.worker v).life ≡ false
+  unfolding end_generation say on_state put_worker sees
+  end_generation-quiet w r a v h =
+      upd_cases S.dec_worker (λ (ws : WS S). sees busy_stage ws.life ≡ false) a.st.worker w
+        (record (a.st.worker w) { life = no_gen; last_reason = some r }) v
+        (λ e. refl) h
+
+  -- The worker that ends may be the one that was in a step.
+  end_generation-rest : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → a.st.running ≡ none
+      → ((v : S.Worker) → ¬ (w ≡ v) → sees busy_stage (a.st.worker v).life ≡ false)
+      → is_stopping a.st.phase ≡ false
+      → (is_stopped a.st.phase ≡ true → Halted S a.st)
+      → Calm S (end_generation S w r a).st
+  unfolding end_generation say on_state put_worker remove
+  end_generation-rest w r a e i ns hs = record {
+    at_rest = e;
+    none_busy = λ v. end_generation-quiet w r a v (i v);
+    not_stopping = ns;
+    if_stopped = λ sp. record {
+      no_queue = ap (remove S.dec_worker w) (hs sp).no_queue;
+      all_dead = λ v. end_generation-dead w r a v (λ ne. (hs sp).all_dead v);
+      all_down = (hs sp).all_down
+    }
+  }
+
+  end_generation-calm : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Calm S a.st
+      → Calm S (end_generation S w r a).st
+  end_generation-calm w r a cm =
+      end_generation-rest w r a cm.at_rest (λ v ne. cm.none_busy v) cm.not_stopping cm.if_stopped
+
+  end_if_live-calm : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Calm S a.st
+      → Calm S (end_if_live S w r a).st
+  unfolding end_if_live
+  end_if_live-calm w r a cm =
+      cond_holds (λ (y : Acc S). Calm S y.st) (is_live (a.st.worker w).life)
+        (end_generation-calm w r a cm) cm
+
+  end_each-calm : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
+      → Calm S a.st
+      → Calm S (end_each S xs r a).st
+  unfolding end_each
+  end_each-calm [] r a cm = cm
+  end_each-calm (x ∷ xs) r a cm = end_each-calm xs r (end_if_live S x r a) (end_if_live-calm x r a cm)
+
+  end_if_live-running : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → (end_if_live S w r a).st.running ≡ a.st.running
+  unfolding end_if_live end_generation say on_state put_worker
+  end_if_live-running w r a =
+      cond_holds (λ (y : Acc S). y.st.running ≡ a.st.running) (is_live (a.st.worker w).life) refl refl
+
+  end_each-running : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S)
+      → (end_each S xs r a).st.running ≡ a.st.running
+  unfolding end_each
+  end_each-running [] r a = refl
+  end_each-running (x ∷ xs) r a =
+      end_each-running xs r (end_if_live S x r a) ∙ end_if_live-running x r a
+
+  end_if_live-dead-self : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → is_live ((end_if_live S w r a).st.worker w).life ≡ false
+  unfolding end_if_live
+  end_if_live-dead-self w r a =
+      cond_cases (λ (y : Acc S). is_live (y.st.worker w).life ≡ false) (is_live (a.st.worker w).life)
+        (λ e. end_generation-dead w r a w (λ ne. absurd (ne refl)))
+        (λ e. e)
+
+  end_if_live-dead-keep : (w : S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+      → is_live (a.st.worker v).life ≡ false
+      → is_live ((end_if_live S w r a).st.worker v).life ≡ false
+  unfolding end_if_live
+  end_if_live-dead-keep w r a v h =
+      cond_holds (λ (y : Acc S). is_live (y.st.worker v).life ≡ false) (is_live (a.st.worker w).life)
+        (end_generation-dead w r a v (λ ne. h)) h
+
+  end_each-dead-keep : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker)
+      → is_live (a.st.worker v).life ≡ false
+      → is_live ((end_each S xs r a).st.worker v).life ≡ false
+  unfolding end_each
+  end_each-dead-keep [] r a v h = h
+  end_each-dead-keep (x ∷ xs) r a v h =
+      end_each-dead-keep xs r (end_if_live S x r a) v (end_if_live-dead-keep x r a v h)
+
+  -- After end_each, no worker of the list is live.
+  end_each-dead : (xs : List S.Worker) (r : Reason S.Code) (a : Acc S) (v : S.Worker) (n : ℕ)
+      → count S.dec_worker v xs ≡ suc n
+      → is_live ((end_each S xs r a).st.worker v).life ≡ false
+  unfolding end_each count
+  end_each-dead [] r a v n h = absurd (suc-ne-zero n (sym h))
+  end_each-dead (x ∷ xs) r a v n h =
+      dite (S.dec_worker v x)
+        (λ p. end_each-dead-keep xs r (end_if_live S x r a) v
+          (subst (λ (u : S.Worker). is_live ((end_if_live S x r a).st.worker u).life ≡ false) (sym p)
+            (end_if_live-dead-self x r a)))
+        (λ np. end_each-dead xs r (end_if_live S x r a) v n
+          (sym (bump-no (S.dec_worker v x) np (count S.dec_worker v xs)) ∙ h))
+
+  -- ── Section 4.7: halt ─────────────────────────────────────────────────────
+
+  -- Every worker is declared, so halt ends every live generation.
+  halt-dead : (a : Acc S) (v : S.Worker)
+      → is_live ((end_each S (reverse S.workers) shutdown a).st.worker v).life ≡ false
+  halt-dead a v =
+      end_each-dead (reverse S.workers) shutdown a v
+        (count-reverse S.dec_worker v S.workers zero (wf.every_worker v)).0
+        (count-reverse S.dec_worker v S.workers zero (wf.every_worker v)).1
+
+  halt-calm : (r : StopReason) (a : Acc S) → a.st.running ≡ none → Calm S (halt S r a).st
+  unfolding halt say on_state is_stopping
+  halt-calm r a e = record {
+    at_rest = end_each-running (reverse S.workers) shutdown a ∙ e;
+    none_busy = λ v.
+      dead-sees busy_stage ((end_each S (reverse S.workers) shutdown a).st.worker v).life
+        (halt-dead a v);
+    not_stopping = refl;
+    if_stopped = λ sp. record {
+      no_queue = refl;
+      all_dead = halt-dead a;
+      all_down = λ t. refl
+    }
+  }
+
+  -- ── Section 4.4: notify ───────────────────────────────────────────────────
+
+  with_slot-sees : (ob : Stage S.St → Bool) (l : LifeOf S) (x : S.Worker) (n : Slot S.Code)
+      → sees ob (with_slot S l x n) ≡ sees ob l
+  unfolding with_slot sees
+  with_slot-sees ob no_gen x n = refl
+  with_slot-sees ob (live stg mb sl) x n = refl
+
+  put_slot-sees : (ob : Stage S.St → Bool) (v x : S.Worker) (n : Slot S.Code) (σ : State S)
+      (u : S.Worker)
+      → sees ob ((put_slot S v x n σ).worker u).life ≡ sees ob (σ.worker u).life
+  unfolding put_slot put_life put_worker
+  put_slot-sees ob v x n σ u =
+      upd_cases S.dec_worker (λ (ws : WS S). sees ob ws.life ≡ sees ob (σ.worker u).life) σ.worker v
+        (record (σ.worker v) { life = with_slot S (σ.worker v).life x n }) u
+        (λ e.
+          with_slot-sees ob (σ.worker v).life x n
+          ∙ ap (λ (k : S.Worker). sees ob (σ.worker k).life) e)
+        (λ ne. refl)
+
+  notify_slot-calm :
+      (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (stg : Stage S.St) (n : Slot S.Code) (a : Acc S)
+      → Calm S a.st
+      → is_stopped a.st.phase ≡ false
+      → Calm S (notify_slot S v x g r stg n a).st
+  unfolding notify_slot on_state put_slot put_life put_worker
+  notify_slot-calm v x g r stg empty a cm ns =
+      cond_holds (λ (y : Acc S). Calm S y.st) (eqb a.st.seq S.seq_max)
+        (halt-calm counter_exhausted a cm.at_rest)
+        (calm-keep a.st _ refl
+          (λ u. put_slot-sees busy_stage v x (pending a.st.seq g r) a.st u ∙ cm.none_busy u)
+          refl cm ns)
+  notify_slot-calm v x g r stg (pending s g' r') a cm ns =
+      calm-keep a.st _ refl
+        (λ u. put_slot-sees busy_stage v x (pending s g r) a.st u ∙ cm.none_busy u)
+        refl cm ns
+
+  notify_life-calm : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (l : LifeOf S) (a : Acc S)
+      → Calm S a.st
+      → is_stopped a.st.phase ≡ false
+      → Calm S (notify_life S v x g r l a).st
+  unfolding notify_life
+  notify_life-calm v x g r no_gen a cm ns = cm
+  notify_life-calm v x g r (live stg mb sl) a cm ns = notify_slot-calm v x g r stg (sl x) a cm ns
+
+  notify_one-calm : (v x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Calm S a.st
+      → Calm S (notify_one S v x g r a).st
+  unfolding notify_one
+  notify_one-calm v x g r a cm =
+      cond_cases (λ (y : Acc S). Calm S y.st) (is_stopped a.st.phase)
+        (λ sp. cm)
+        (λ ns.
+          cond_holds (λ (y : Acc S). Calm S y.st) (pos (count S.dec_worker x (S.watches v)))
+            (notify_life-calm v x g r (a.st.worker v).life a cm ns) cm)
+
+  notify_each-calm : (vs : List S.Worker) (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Calm S a.st
+      → Calm S (notify_each S vs x g r a).st
+  unfolding notify_each
+  notify_each-calm [] x g r a cm = cm
+  notify_each-calm (v ∷ vs) x g r a cm =
+      notify_each-calm vs x g r (notify_one S v x g r a) (notify_one-calm v x g r a cm)
+
+  notify-calm : (x : S.Worker) (g : ℕ) (r : Reason S.Code) (a : Acc S)
+      → Calm S a.st
+      → Calm S (notify S x g r a).st
+  unfolding notify
+  notify-calm x g r a cm = notify_each-calm S.workers x g r a cm
+
+  -- ── Section 4.5: startWorker and startSubtree ─────────────────────────────
+
+  start_worker-calm : (x : S.Worker) (a : Acc S) → Calm S a.st → Calm S (start_worker S x a).st
+  unfolding start_worker say on_state put_worker sees busy_stage
+  start_worker-calm x a cm =
+      cond_cases (λ (y : Acc S). Calm S y.st) (is_stopped a.st.phase)
+        (λ sp. cm)
+        (λ ns.
+          cond_holds (λ (y : Acc S). Calm S y.st) (eqb (a.st.worker x).gen S.gen_max)
+            (halt-calm counter_exhausted a cm.at_rest)
+            (calm-keep a.st _ refl
+              (λ u.
+                put_worker-quiet x
+                  (record {
+                    gen = suc (a.st.worker x).gen;
+                    life = live created [] (λ y. empty);
+                    last_reason = (a.st.worker x).last_reason
+                  })
+                  a.st u refl (cm.none_busy u))
+              refl cm ns))
+
+  start_below-calm : (s : S.Sup) (xs : List S.Worker) (a : Acc S)
+      → Calm S a.st
+      → Calm S (start_below S s xs a).st
+  unfolding start_below
+  start_below-calm s [] a cm = cm
+  start_below-calm s (x ∷ xs) a cm =
+      start_below-calm s xs (cond (below S s x) (start_worker S x a) a)
+        (cond_holds (λ (y : Acc S). Calm S y.st) (below S s x) (start_worker-calm x a cm) cm)
+
+  raised-calm : (s : S.Sup) (a : Acc S)
+      → Calm S a.st
+      → is_stopped a.st.phase ≡ false
+      → Calm S (on_state S (raise S s) a).st
+  unfolding on_state raise
+  raised-calm s a cm ns = calm-keep a.st _ refl cm.none_busy refl cm ns
+
+  start_subtree-calm : (s : S.Sup) (a : Acc S)
+      → Calm S a.st
+      → is_stopped a.st.phase ≡ false
+      → Calm S (start_subtree S s a).st
+  unfolding start_subtree say
+  start_subtree-calm s a cm ns =
+      unless_stopped-calm (say S (sup_restarted s)) (λ b cb nb. cb)
+        (start_below S s S.workers (on_state S (raise S s) a))
+        (start_below-calm s S.workers (on_state S (raise S s) a) (raised-calm s a cm ns))
+
+  -- ── Section 4.6: decide and escalate ──────────────────────────────────────
+
+  start_node-calm : (nd : NodeOf S) (a : Acc S)
+      → Calm S a.st
+      → is_stopped a.st.phase ≡ false
+      → Calm S (start_node S nd a).st
+  unfolding start_node
+  start_node-calm (a_worker w) a cm ns = start_worker-calm w a cm
+  start_node-calm (a_sup t) a cm ns = start_subtree-calm t a cm ns
+
+  do_restart-calm : (s : S.Sup) (nd : NodeOf S) (a : Acc S)
+      → Calm S a.st
+      → is_stopped a.st.phase ≡ false
+      → Calm S (do_restart S s nd a).st
+  unfolding do_restart on_state
+  do_restart-calm s nd a cm ns =
+      start_node-calm nd _ (calm-keep a.st _ refl cm.none_busy refl cm ns) ns
+
+  notify_all-calm : (xs : List S.Worker) (a : Acc S) → Calm S a.st → Calm S (notify_all S xs a).st
+  unfolding notify_all
+  notify_all-calm [] a cm = cm
+  notify_all-calm (x ∷ xs) a cm =
+      notify_all-calm xs (notify S x (a.st.worker x).gen shutdown a)
+        (notify-calm x (a.st.worker x).gen shutdown a cm)
+
+  lowered-calm : (s : S.Sup) (b : Acc S)
+      → Calm S b.st
+      → is_stopped b.st.phase ≡ false
+      → Calm S (say S (sup_exited s) (on_state S (lower S s) b)).st
+  unfolding say on_state lower
+  lowered-calm s b cb nb = calm-keep b.st _ refl cb.none_busy refl cb nb
+
+  kill_subtree-calm : (s : S.Sup) (a : Acc S) → Calm S a.st → Calm S (kill_subtree S s a).st
+  unfolding kill_subtree
+  kill_subtree-calm s a cm =
+      unless_stopped-calm (λ b. say S (sup_exited s) (on_state S (lower S s) b)) (lowered-calm s)
+        (notify_all S (live_below S s a.st (reverse S.workers))
+          (end_each S (live_below S s a.st (reverse S.workers)) shutdown a))
+        (notify_all-calm (live_below S s a.st (reverse S.workers))
+          (end_each S (live_below S s a.st (reverse S.workers)) shutdown a)
+          (end_each-calm (live_below S s a.st (reverse S.workers)) shutdown a cm))
+
+  climb-calm : (s : S.Sup) (ps : List S.Sup) (a : Acc S) → Calm S a.st → Calm S (climb S s ps a).st
+  unfolding climb say
+  climb-calm s [] a cm =
+      unless_stopped-calm (halt S root_restart_limit)
+        (λ b cb nb. halt-calm root_restart_limit b cb.at_rest)
+        (kill_subtree S s a) (kill_subtree-calm s a cm)
+  climb-calm s (p ∷ ps) a cm =
+      cond_cases (λ (y : Acc S). Calm S y.st) (is_stopped (kill_subtree S s a).st.phase)
+        (λ sp. kill_subtree-calm s a cm)
+        (λ ns.
+          choose_holds (λ (y : Acc S). Calm S y.st)
+            (decision S p (a_sup s) restart_limit (kill_subtree S s a).st)
+            (kill_subtree-calm s a cm)
+            (do_restart-calm p (a_sup s) _ (kill_subtree-calm s a cm) ns)
+            (climb-calm p ps _ (kill_subtree-calm s a cm)))
+
+  decide-calm : (s : S.Sup) (nd : NodeOf S) (r : Reason S.Code) (a : Acc S)
+      → Calm S a.st
+      → is_stopped a.st.phase ≡ false
+      → Calm S (decide S s nd r a).st
+  unfolding decide say
+  decide-calm s nd r a cm ns =
+      choose_holds (λ (y : Acc S). Calm S y.st) (decision S s nd r a.st)
+        cm
+        (do_restart-calm s nd _ cm ns)
+        (climb-calm s (S.ancestors s) _ cm)
+
+  -- ── Section 4.7: terminate, for the worker that was in a step ─────────────
+
+  terminate-rest : (w : S.Worker) (r : Reason S.Code) (a : Acc S)
+      → a.st.running ≡ none
+      → ((v : S.Worker) → ¬ (w ≡ v) → sees busy_stage (a.st.worker v).life ≡ false)
+      → a.st.phase ≡ active
+      → Calm S (terminate S w r a).st
+  unfolding terminate is_stopping is_stopped
+  terminate-rest w r a e i pa =
+      unless_stopped-calm (decide S (S.parent w) (a_worker w) r)
+        (decide-calm (S.parent w) (a_worker w) r)
+        (notify S w (a.st.worker w).gen r (end_generation S w r a))
+        (notify-calm w (a.st.worker w).gen r (end_generation S w r a)
+          (end_generation-rest w r a e i (ap is_stopping pa) (λ sp. clash sp (ap is_stopped pa))))
+
+  -- ── Section 4.2: deliver ──────────────────────────────────────────────────
+
+  kept-refl : (σ : State S) → Kept S σ σ
+  kept-refl σ = record { same_running = refl; same_stages = λ ob u. refl; same_stopped = refl }
+
+  kept-exhausted : (σ : State S)
+      → is_stopped σ.phase ≡ false
+      → Kept S σ (record σ { phase = stopping counter_exhausted })
+  unfolding is_stopped
+  kept-exhausted σ ns = record {
+    same_running = refl;
+    same_stages = λ ob u. refl;
+    same_stopped = sym ns
+  }
+
+  kept-accepted :
+      (w : S.Worker) (m : S.Msg) (σ : State S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      → ((ob : Stage S.St → Bool) → sees ob (σ.worker w).life ≡ ob stg)
+      → Kept S σ (record (put_life S w (live stg (mb ++ [ (σ.seq, m) ]) sl) σ) {
+            seq = suc σ.seq;
+            queue = wake_stage S stg w σ.queue
+          })
+  unfolding put_life put_worker sees
+  kept-accepted w m σ stg mb sl hs = record {
+    same_running = refl;
+    same_stages = λ ob u.
+      upd_cases S.dec_worker (λ (ws : WS S). sees ob ws.life ≡ sees ob (σ.worker u).life) σ.worker w
+        (record (σ.worker w) { life = live stg (mb ++ [ (σ.seq, m) ]) sl }) u
+        (λ e. sym (hs ob) ∙ ap (λ (k : S.Worker). sees ob (σ.worker k).life) e)
+        (λ ne. refl);
+    same_stopped = refl
+  }
+
+  deliver_live-kept :
+      (w : S.Worker) (m : S.Msg) (σ : State S) (stg : Stage S.St) (mb : Mailbox S) (sl : Slots S)
+      → ((ob : Stage S.St → Bool) → sees ob (σ.worker w).life ≡ ob stg)
+      → is_stopped σ.phase ≡ false
+      → Kept S σ (deliver_live S w m σ stg mb sl).0
+  unfolding deliver_live
+  deliver_live-kept w m σ stg mb sl hs ns =
+      cond_holds (λ (p : State S × Send S). Kept S σ p.0) (ltb (length mb) (S.cap w))
+        (cond_holds (λ (p : State S × Send S). Kept S σ p.0) (eqb σ.seq S.seq_max)
+          (kept-exhausted σ ns) (kept-accepted w m σ stg mb sl hs))
+        (kept-refl σ)
+
+  deliver_life-kept : (d : DestOf S) (w : S.Worker) (m : S.Msg) (σ : State S) (l : LifeOf S)
+      → (σ.worker w).life ≡ l
+      → is_stopped σ.phase ≡ false
+      → Kept S σ (deliver_life S d w m σ l).0
+  unfolding deliver_life sees
+  deliver_life-kept d w m σ no_gen pl ns = kept-refl σ
+  deliver_life-kept d w m σ (live stg mb sl) pl ns =
+      cond_holds (λ (p : State S × Send S). Kept S σ p.0) (gen_ok S d (σ.worker w).gen)
+        (deliver_live-kept w m σ stg mb sl (λ ob. ap (λ (k : LifeOf S). sees ob k) pl) ns)
+        (kept-refl σ)
+
+  deliver_phase-kept : (d : DestOf S) (m : S.Msg) (σ : State S) (ph : Phase)
+      → σ.phase ≡ ph
+      → Kept S σ (deliver_phase S d m σ ph).0
+  unfolding deliver_phase is_stopped
+  deliver_phase-kept d m σ active pp =
+      deliver_life-kept d (dest_worker d) m σ (σ.worker (dest_worker d)).life refl (ap is_stopped pp)
+  deliver_phase-kept d m σ (stopping r) pp = kept-refl σ
+  deliver_phase-kept d m σ (stopped r) pp = kept-refl σ
+
+  deliver-kept : (d : DestOf S) (m : S.Msg) (σ : State S) → Kept S σ (deliver S d m σ).0
+  unfolding deliver
+  deliver-kept d m σ =
+      ite_holds (λ (p : State S × Send S). Kept S σ p.0) (S.dec_rid (dest_rid d) S.rid)
+        (deliver_phase-kept d m σ σ.phase refl) (kept-refl σ)
+
+  -- A runtime that has stopped accepts nothing.
+  deliver_phase-stopped : (d : DestOf S) (m : S.Msg) (σ : State S) (ph : Phase)
+      → is_stopped ph ≡ true
+      → (deliver_phase S d m σ ph).0 ≡ σ
+  unfolding deliver_phase is_stopped
+  deliver_phase-stopped d m σ active h = never h
+  deliver_phase-stopped d m σ (stopping r) h = refl
+  deliver_phase-stopped d m σ (stopped r) h = refl
+
+  deliver-stopped : (d : DestOf S) (m : S.Msg) (σ : State S)
+      → is_stopped σ.phase ≡ true
+      → (deliver S d m σ).0 ≡ σ
+  unfolding deliver
+  deliver-stopped d m σ h =
+      ite_holds (λ (p : State S × Send S). p.0 ≡ σ) (S.dec_rid (dest_rid d) S.rid)
+        (deliver_phase-stopped d m σ σ.phase h) refl
+
+  -- Between steps: unless the counter ran out, the state is between steps still.
+  delivered-calm : (d : DestOf S) (m : S.Msg) (σ : State S)
+      → Calm S σ
+      → is_stopping (deliver S d m σ).0.phase ≡ false
+      → Calm S (deliver S d m σ).0
+  delivered-calm d m σ cm nsp =
+      let k = deliver-kept d m σ in
+      record {
+        at_rest = k.same_running ∙ cm.at_rest;
+        none_busy = λ u. k.same_stages busy_stage u ∙ cm.none_busy u;
+        not_stopping = nsp;
+        if_stopped = λ sp.
+          subst (λ (τ : State S). Halted S τ) (sym (deliver-stopped d m σ (sym k.same_stopped ∙ sp)))
+            (cm.if_stopped (sym k.same_stopped ∙ sp))
+      }
+
+  -- In a step of `w`, which the guard of CtxSend has found running.
+  delivered-in_step : (w : S.Worker) (d : DestOf S) (m : S.Msg) (σ : State S)
+      → InStep S w σ
+      → sees is_running_stage (σ.worker w).life ≡ true
+      → InStep S w (deliver S d m σ).0
+  delivered-in_step w d m σ i hr =
+      let k = deliver-kept d m σ in
+      record {
+        current = k.same_running ∙ i.current;
+        busy = k.same_stages busy_stage w ∙ i.busy;
+        others = λ v ne. k.same_stages busy_stage v ∙ i.others v ne;
+        not_stopped = k.same_stopped ∙ i.not_stopped;
+        if_stopping = λ sp. k.same_stages is_running_stage w ∙ hr
+      }
+
+  -- ── Section 5.1: TickBegin ────────────────────────────────────────────────
+
+  -- running = none: the state is between steps
+  at-rest : (σ : State S) → Inv S σ → is_none σ.running ≡ true → Calm S σ
+  unfolding is_none
+  at-rest σ (resting cm) h = cm
+  at-rest σ (stepping w i) h = clash h (ap (λ (o : Option S.Worker). is_none o) i.current)
+
+  -- The worker `w` goes into init or into a step.
+  begun : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → Calm S σ
+      → is_stopped σ.phase ≡ false
+      → sees busy_stage l ≡ true
+      → InStep S w (record (put_life S w l σ) {
+            running = some w;
+            queue = remove S.dec_worker w σ.queue
+          })
+  unfolding put_life put_worker
+  begun w σ l cm ns hb = record {
+    current = refl;
+    busy =
+      ap (λ (ws : WS S). sees busy_stage ws.life)
+        (upd-same S.dec_worker σ.worker w (record (σ.worker w) { life = l }))
+      ∙ hb;
+    others = λ v ne.
+      ap (λ (ws : WS S). sees busy_stage ws.life)
+        (upd-other S.dec_worker σ.worker w (record (σ.worker w) { life = l }) v ne)
+      ∙ cm.none_busy v;
+    not_stopped = ns;
+    if_stopping = λ sp. clash sp cm.not_stopping
+  }
+
+  begin_slot-inv :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S) (x : S.Worker)
+      (n : Slot S.Code)
+      → Calm S σ
+      → is_stopped σ.phase ≡ false
+      → Inv S (begin_slot S w st mb sl σ x n).state
+  unfolding begin_slot idle sees busy_stage
+  begin_slot-inv w st mb sl σ x empty cm ns = resting cm
+  begin_slot-inv w st mb sl σ x (pending s g r) cm ns =
+      stepping w (begun w σ (live running mb (upd S.dec_worker sl x empty)) cm ns refl)
+
+  begin_ready-inv :
+      (w : S.Worker) (st : S.St) (mb : Mailbox S) (sl : Slots S) (σ : State S)
+      (n : Next S.Worker S.Msg)
+      → Calm S σ
+      → is_stopped σ.phase ≡ false
+      → Inv S (begin_ready S w st mb sl σ n).state
+  unfolding begin_ready idle sees busy_stage
+  begin_ready-inv w st mb sl σ nothing cm ns = resting cm
+  begin_ready-inv w st mb sl σ (take_msg s m) cm ns =
+      stepping w (begun w σ (live running (tail mb) sl) cm ns refl)
+  begin_ready-inv w st mb sl σ (take_slot x) cm ns = begin_slot-inv w st mb sl σ x (sl x) cm ns
+
+  begin_life-inv : (w : S.Worker) (σ : State S) (l : LifeOf S)
+      → Calm S σ
+      → is_stopped σ.phase ≡ false
+      → Inv S (begin_life S w σ l).state
+  unfolding begin_life idle sees busy_stage
+  begin_life-inv w σ no_gen cm ns = resting cm
+  begin_life-inv w σ (live created mb sl) cm ns =
+      stepping w (begun w σ (live initializing mb sl) cm ns refl)
+  begin_life-inv w σ (live initializing mb sl) cm ns = resting cm
+  begin_life-inv w σ (live (ready st) mb sl) cm ns =
+      begin_ready-inv w st mb sl σ (next_event S mb (least_slot S (S.watches w) sl)) cm ns
+  begin_life-inv w σ (live running mb sl) cm ns = resting cm
+
+  begin_pick-inv : (σ : State S) (o : Option S.Worker)
+      → Calm S σ
+      → is_stopped σ.phase ≡ false
+      → Inv S (begin_pick S σ o).state
+  unfolding begin_pick idle
+  begin_pick-inv σ none cm ns = resting cm
+  begin_pick-inv σ (some w) cm ns = begin_life-inv w σ (σ.worker w).life cm ns
+
+  tick_begin-inv : (pick : Pick S) (σ : State S) → Inv S σ → Inv S (tick_begin S pick σ).state
+  unfolding tick_begin idle
+  tick_begin-inv pick σ h =
+      cond_cases (λ (x : Result S (Out S)). Inv S x.state) (is_none σ.running)
+        (λ e.
+          cond_cases (λ (x : Result S (Out S)). Inv S x.state) (is_stopped σ.phase)
+            (λ sp. h)
+            (λ ns. begin_pick-inv σ (pick σ.queue) (at-rest σ h e) ns))
+        (λ e. h)
+
+  -- ── Section 5.2: CtxSend and CtxEmit ──────────────────────────────────────
+
+  ctx_send-inv : (d : DestOf S) (m : S.Msg) (σ : State S) → Inv S σ → Inv S (ctx_send S d m σ).state
+  unfolding ctx_send idle in_step_of
+  ctx_send-inv d m σ (resting cm) =
+      cond_cases (λ (x : Result S (Out S)). Inv S x.state) (in_step_of S σ σ.running)
+        (λ g. clash g (ap (λ (o : Option S.Worker). in_step_of S σ o) cm.at_rest))
+        (λ g. resting cm)
+  ctx_send-inv d m σ (stepping w i) =
+      cond_cases (λ (x : Result S (Out S)). Inv S x.state) (in_step_of S σ σ.running)
+        (λ g.
+          stepping w
+            (delivered-in_step w d m σ i
+              (sym (running-sees (σ.worker w).life)
+               ∙ sym (ap (λ (o : Option S.Worker). in_step_of S σ o) i.current)
+               ∙ g)))
+        (λ g. stepping w i)
+
+  ctx_emit-inv : (o : S.Out) (σ : State S) → Inv S σ → Inv S (ctx_emit S o σ).state
+  unfolding ctx_emit idle
+  ctx_emit-inv o σ h =
+      cond_holds (λ (x : Result S (Out S)). Inv S x.state) (in_step_of S σ σ.running)
+        (cond_holds (λ (x : Result S (Out S)). Inv S x.state) (ltb (length σ.outbox) S.k_out)
+          (inv-same σ _ refl refl refl refl refl h)
+          h)
+        h
+
+  -- ── Section 5.3: TickEnd ──────────────────────────────────────────────────
+
+  settle_life-running : (w : S.Worker) (st : S.St) (act : Bool) (l : LifeOf S) (σ : State S)
+      → (settle_life S w st act l σ).running ≡ σ.running
+  unfolding settle_life put_life put_worker
+  settle_life-running w st act no_gen σ = refl
+  settle_life-running w st act (live stg mb sl) σ = refl
+
+  settle_life-phase : (w : S.Worker) (st : S.St) (act : Bool) (l : LifeOf S) (σ : State S)
+      → (settle_life S w st act l σ).phase ≡ σ.phase
+  unfolding settle_life put_life put_worker
+  settle_life-phase w st act no_gen σ = refl
+  settle_life-phase w st act (live stg mb sl) σ = refl
+
+  -- The worker that was in a step is ready, or was not live.
+  settle_life-quiet : (w : S.Worker) (st : S.St) (act : Bool) (l : LifeOf S) (σ : State S)
+      → (σ.worker w).life ≡ l
+      → ((v : S.Worker) → ¬ (w ≡ v) → sees busy_stage (σ.worker v).life ≡ false)
+      → (v : S.Worker)
+      → sees busy_stage ((settle_life S w st act l σ).worker v).life ≡ false
+  unfolding settle_life put_life put_worker sees busy_stage
+  settle_life-quiet w st act no_gen σ pl i v =
+      dite (S.dec_worker w v)
+        (λ p.
+          ap (λ (k : S.Worker). sees busy_stage (σ.worker k).life) (sym p)
+          ∙ ap (λ (k : LifeOf S). sees busy_stage k) pl)
+        (λ np. i v np)
+  settle_life-quiet w st act (live stg mb sl) σ pl i v =
+      upd_cases S.dec_worker (λ (ws : WS S). sees busy_stage ws.life ≡ false) σ.worker w
+        (record (σ.worker w) { life = live (ready st) mb sl }) v
+        (λ e. refl) (i v)
+
+  settle-running : (w : S.Worker) (st : S.St) (act : Bool) (a : Acc S)
+      → (settle S w st act a).st.running ≡ a.st.running
+  unfolding settle on_state
+  settle-running w st act a = settle_life-running w st act (a.st.worker w).life a.st
+
+  settle-rest : (w : S.Worker) (st : S.St) (act : Bool) (a : Acc S)
+      → a.st.running ≡ none
+      → ((v : S.Worker) → ¬ (w ≡ v) → sees busy_stage (a.st.worker v).life ≡ false)
+      → a.st.phase ≡ active
+      → Calm S (settle S w st act a).st
+  unfolding settle on_state is_stopping is_stopped
+  settle-rest w st act a e i pa = record {
+    at_rest = settle_life-running w st act (a.st.worker w).life a.st ∙ e;
+    none_busy = settle_life-quiet w st act (a.st.worker w).life a.st refl i;
+    not_stopping = ap is_stopping (settle_life-phase w st act (a.st.worker w).life a.st ∙ pa);
+    if_stopped = λ sp.
+      clash sp (ap is_stopped (settle_life-phase w st act (a.st.worker w).life a.st ∙ pa))
+  }
+
+  end_active-rest : (w : S.Worker) (r : ResultOf S) (a : Acc S)
+      → a.st.running ≡ none
+      → ((v : S.Worker) → ¬ (w ≡ v) → sees busy_stage (a.st.worker v).life ≡ false)
+      → a.st.phase ≡ active
+      → Calm S (end_active S w r a).st
+  unfolding end_active
+  end_active-rest w (init_ok st) a e i pa = settle-rest w st true a e i pa
+  end_active-rest w (init_err c) a e i pa = terminate-rest w (failed c) a e i pa
+  end_active-rest w (next st) a e i pa = settle-rest w st true a e i pa
+  end_active-rest w stop_self a e i pa = terminate-rest w normal a e i pa
+  end_active-rest w (fail c) a e i pa = terminate-rest w (failed c) a e i pa
+
+  -- While stopping, only the result of a step is taken.
+  step_result-only : (sr : StopReason) (l : LifeOf S) (r : ResultOf S)
+      → allowed_life S (stopping sr) l r ≡ true
+      → is_step_result r ≡ true
+  unfolding allowed_life allowed fits_step
+  step_result-only sr no_gen r h = never h
+  step_result-only sr (live created mb sl) r h = never h
+  step_result-only sr (live initializing mb sl) r h = never h
+  step_result-only sr (live (ready st) mb sl) r h = never h
+  step_result-only sr (live running mb sl) r h = h
+
+  nothing-allowed : (sr : StopReason) (l : LifeOf S) (r : ResultOf S)
+      → allowed_life S (stopped sr) l r ≡ false
+  unfolding allowed_life allowed
+  nothing-allowed sr no_gen r = refl
+  nothing-allowed sr (live stg mb sl) r = refl
+
+  end_stopping-rest : (w : S.Worker) (sr : StopReason) (r : ResultOf S) (a : Acc S)
+      → a.st.running ≡ none
+      → is_step_result r ≡ true
+      → Calm S (end_stopping S w sr r a).st
+  unfolding end_stopping is_step_result end_generation say on_state put_worker
+  end_stopping-rest w sr (init_ok st) a e h = never h
+  end_stopping-rest w sr (init_err c) a e h = never h
+  end_stopping-rest w sr (next st) a e h =
+      halt-calm sr (settle S w st false a) (settle-running w st false a ∙ e)
+  end_stopping-rest w sr stop_self a e h = halt-calm sr (end_generation S w normal a) e
+  end_stopping-rest w sr (fail c) a e h = halt-calm sr (end_generation S w (failed c) a) e
+
+  end_phase-rest : (w : S.Worker) (r : ResultOf S) (ph : Phase) (a : Acc S)
+      → a.st.phase ≡ ph
+      → a.st.running ≡ none
+      → ((v : S.Worker) → ¬ (w ≡ v) → sees busy_stage (a.st.worker v).life ≡ false)
+      → allowed_life S ph (a.st.worker w).life r ≡ true
+      → Calm S (end_phase S w r ph a).st
+  unfolding end_phase
+  end_phase-rest w r active a pp e i al = end_active-rest w r a e i pp
+  end_phase-rest w r (stopping sr) a pp e i al =
+      end_stopping-rest w sr r a e (step_result-only sr (a.st.worker w).life r al)
+  end_phase-rest w r (stopped sr) a pp e i al =
+      clash al (nothing-allowed sr (a.st.worker w).life r)
+
+  tick_end_at-inv : (w : S.Worker) (r : ResultOf S) (σ : State S)
+      → InStep S w σ
+      → Inv S (tick_end_at S w r σ).state
+  unfolding tick_end_at idle
+  tick_end_at-inv w r σ i =
+      cond_cases (λ (x : Result S (Out S)). Inv S x.state)
+        (allowed_life S σ.phase (σ.worker w).life r)
+        (λ al.
+          resting
+            (end_phase-rest w r σ.phase
+              (record {
+                st = record σ { running = none };
+                log = [ step_ended w (σ.worker w).gen (outcome r) ]
+              })
+              refl refl i.others al))
+        (λ al. stepping w i)
+
+  tick_end-inv : (r : ResultOf S) (σ : State S) → Inv S σ → Inv S (tick_end S r σ).state
+  unfolding tick_end tick_end_of idle
+  tick_end-inv r σ (resting cm) =
+      subst (λ (o : Option S.Worker). Inv S (tick_end_of S r σ o).state) (sym cm.at_rest)
+        (resting cm)
+  tick_end-inv r σ (stepping w i) =
+      subst (λ (o : Option S.Worker). Inv S (tick_end_of S r σ o).state) (sym i.current)
+        (tick_end_at-inv w r σ i)
+
+  -- ── Sections 5.4 to 5.7: the host's inputs ────────────────────────────────
+
+  do_advance-inv : (dt : ℕ) (σ : State S) → Inv S σ → Inv S (do_advance S dt σ).state
+  unfolding do_advance adv_result fresh idle
+  do_advance-inv dt σ h =
+      cond_cases (λ (x : Result S (HostOutOf S)). Inv S x.state) (is_none σ.running)
+        (λ e.
+          cond_holds (λ (x : Result S (HostOutOf S)). Inv S x.state) (is_stopped σ.phase)
+            h
+            (cond_holds (λ (x : Result S (HostOutOf S)). Inv S x.state)
+              (ltb (S.time_max - σ.now) dt)
+              (resting (halt-calm counter_exhausted (fresh S σ) (at-rest σ h e).at_rest))
+              (inv-same σ _ refl refl refl refl refl h)))
+        (λ e. h)
+
+  halt_if_stopping-calm : (ph : Phase) (a : Acc S)
+      → a.st.phase ≡ ph
+      → a.st.running ≡ none
+      → (is_stopping a.st.phase ≡ false → Calm S a.st)
+      → Calm S (halt_if_stopping S ph a).st
+  unfolding halt_if_stopping is_stopping
+  halt_if_stopping-calm active a pp e h = h (ap is_stopping pp)
+  halt_if_stopping-calm (stopping sr) a pp e h = halt-calm sr a e
+  halt_if_stopping-calm (stopped sr) a pp e h = h (ap is_stopping pp)
+
+  -- Inject: the counter may run out, and then the runtime halts at once.
+  injected : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → Calm S σ
+      → Calm S
+          (halt_if_stopping S (deliver S (to_addr r w) m σ).0.phase
+            (fresh S (deliver S (to_addr r w) m σ).0)).st
+  unfolding fresh
+  injected r w m σ cm =
+      halt_if_stopping-calm (deliver S (to_addr r w) m σ).0.phase
+        (fresh S (deliver S (to_addr r w) m σ).0)
+        refl
+        ((deliver-kept (to_addr r w) m σ).same_running ∙ cm.at_rest)
+        (delivered-calm (to_addr r w) m σ cm)
+
+  do_inject-inv : (r : S.Rid) (w : S.Worker) (m : S.Msg) (σ : State S)
+      → Inv S σ
+      → Inv S (do_inject S r w m σ).state
+  unfolding do_inject idle
+  do_inject-inv r w m σ h =
+      cond_cases (λ (x : Result S (HostOutOf S)). Inv S x.state) (is_none σ.running)
+        (λ e. resting (injected r w m σ (at-rest σ h e)))
+        (λ e. h)
+
+  do_drain-inv : (σ : State S) → Inv S σ → Inv S (do_drain S σ).state
+  unfolding do_drain idle
+  do_drain-inv σ h =
+      cond_holds (λ (x : Result S (HostOutOf S)). Inv S x.state) (is_none σ.running)
+        (inv-same σ _ refl refl refl refl refl h) h
+
+  do_shutdown-inv : (σ : State S) → Inv S σ → Inv S (do_shutdown S σ).state
+  unfolding do_shutdown shut_result fresh idle
+  do_shutdown-inv σ h =
+      cond_cases (λ (x : Result S (HostOutOf S)). Inv S x.state) (is_none σ.running)
+        (λ e.
+          cond_holds (λ (x : Result S (HostOutOf S)). Inv S x.state) (is_stopped σ.phase)
+            h
+            (resting (halt-calm host_shutdown (fresh S σ) (at-rest σ h e).at_rest)))
+        (λ e. h)
+
+  -- ── Every transition keeps the invariant ──────────────────────────────────
+
+  step-inv : (pick : Pick S) (inp : StepInput S) (σ : State S)
+      → Inv S σ
+      → Inv S (step S pick inp σ).state
+  unfolding step
+  step-inv pick tick_begin_in σ h = tick_begin-inv pick σ h
+  step-inv pick (ctx_send_in d m e) σ h = ctx_send-inv d m σ h
+  step-inv pick (ctx_emit_in o) σ h = ctx_emit-inv o σ h
+  step-inv pick (tick_end_in r) σ h = tick_end-inv r σ h
+
+  host-inv : (inp : HostInput S) (σ : State S) → Inv S σ → Inv S (host S inp σ).state
+  unfolding host
+  host-inv (advance_in dt) σ h = do_advance-inv dt σ h
+  host-inv (inject_in r w m e) σ h = do_inject-inv r w m σ h
+  host-inv drain_in σ h = do_drain-inv σ h
+  host-inv shutdown_in σ h = do_shutdown-inv σ h
+
+  apply-inv : (pick : Pick S) (inp : Input S) (a : Acc S) → Inv S a.st → Inv S (apply S pick inp a).st
+  unfolding apply
+  apply-inv pick (of_step inp) a h = step-inv pick inp a.st h
+  apply-inv pick (of_host inp) a h = host-inv inp a.st h
+
+  run-inv : (pick : Pick S) (ins : List (Input S)) (a : Acc S)
+      → Inv S a.st
+      → Inv S (run S pick ins a).st
+  unfolding run
+  run-inv pick [] a h = h
+  run-inv pick (inp ∷ ins) a h = run-inv pick ins (apply S pick inp a) (apply-inv pick inp a h)
+
+  init-calm : Calm S (init S)
+  unfolding init sees busy_stage is_stopping is_stopped
+  init-calm = record {
+    at_rest = refl;
+    none_busy = λ v. refl;
+    not_stopping = refl;
+    if_stopped = λ sp. never sp
+  }
+
+  -- The invariant holds in every state that the initial state reaches, by
+  -- any inputs and under any scheduler.
+  pub reachable-inv : (pick : Pick S) (ins : List (Input S))
+      → Inv S (run S pick ins (fresh S (init S))).st
+  unfolding fresh
+  reachable-inv pick ins = run-inv pick ins (fresh S (init S)) (resting init-calm)
+
+  -- ── I-5 and I-7, as the document states them ──────────────────────────────
+
+  -- I-5: a worker in init or in a step is the running one.
+  pub busy-is-running : (σ : State S)
+      → Inv S σ
+      → (v : S.Worker)
+      → sees busy_stage (σ.worker v).life ≡ true
+      → σ.running ≡ some v
+  busy-is-running σ (resting cm) v h = clash h (cm.none_busy v)
+  busy-is-running σ (stepping w i) v h =
+      dite (S.dec_worker w v)
+        (λ p. i.current ∙ ap (λ (k : S.Worker). some k) p)
+        (λ np. clash h (i.others v np))
+
+  -- I-5: the running worker is in init or in a step.
+  pub running-is-busy : (σ : State S)
+      → Inv S σ
+      → (w : S.Worker)
+      → σ.running ≡ some w
+      → sees busy_stage (σ.worker w).life ≡ true
+  running-is-busy σ (resting cm) w e = absurd (none-ne-some w (sym cm.at_rest ∙ e))
+  running-is-busy σ (stepping w' i) w e =
+      subst (λ (k : S.Worker). sees busy_stage (σ.worker k).life ≡ true)
+        (some-injective w' w (sym i.current ∙ e))
+        i.busy
+
+  -- I-7: while stopping, a worker is in a step.
+  pub stopping-in_step : (σ : State S)
+      → Inv S σ
+      → is_stopping σ.phase ≡ true
+      → (w : S.Worker) × (σ.running ≡ some w) × (sees is_running_stage (σ.worker w).life ≡ true)
+  stopping-in_step σ (resting cm) h = clash h cm.not_stopping
+  stopping-in_step σ (stepping w i) h = (w, i.current, i.if_stopping h)
+
+  -- I-7: after the stop, nothing runs and nothing is left.
+  pub stopped-halted : (σ : State S)
+      → Inv S σ
+      → is_stopped σ.phase ≡ true
+      → (σ.running ≡ none) × Halted S σ
+  stopped-halted σ (resting cm) h = (cm.at_rest, cm.if_stopped h)
+  stopped-halted σ (stepping w i) h = clash h i.not_stopped

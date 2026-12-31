@@ -13,7 +13,9 @@ from uar.Uar.Io use
     to_addr
 from uar.Uar.Model use model
 from uar.Uar.Queue use count
+from uar.Uar.Running use Halted, Inv, reachable-inv, stopped-halted
 from uar.Uar.Step use Acc, fresh, run, step
+from uar.Uar.Tree use WellFormed
 from uar.Uar.Types use
     Phase, Spec, escalate, failed, front, init, permanent, pos, restart, root_restart_limit,
     shutdown, stopped
@@ -83,6 +85,15 @@ spec = record {
   seq_max = 8;
   time_max = 20;
 }
+
+-- The tree is well formed: each worker is declared once.
+spec-every : (w : W) → count dec_w w [ wa, wb ] ≡ 1
+unfolding uar.Uar.Queue.count uar.Uar.Queue.bump
+spec-every wa = refl
+spec-every wb = refl
+
+pub spec-wf : WellFormed spec
+spec-wf = record { every_worker = spec-every }
 
 -- The initial state: both workers are due, in declaration order.
 init-queue : (init spec).queue ≡ [ wa, wb ]
@@ -180,6 +191,12 @@ scenario-drained-is = refl
 scenario-outbox-is : scenario-end.st.outbox ≡ []
 unfolding model scenario scenario-end
 scenario-outbox-is = refl
+
+-- I-5 and I-7 hold at the end of this run, as at the end of every run: the
+-- theorem for all runs is used here, and the run is not evaluated.
+scenario-inv : Inv spec scenario-end.st
+unfolding scenario-end
+scenario-inv = reachable-inv spec spec-wf front scenario
 
 -- ── A second run: two exits of one target, one Down ─────────────────────────
 -- The scheduler is a parameter of the transition function. This one takes `wb`

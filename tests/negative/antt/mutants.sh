@@ -42,6 +42,11 @@ mutants=(
   "emit-without-record|src/Uar/Step.antt|s/outbox = σ.outbox ++ \[ o \]; emitted = σ.emitted ++ \[ o \] }/outbox = σ.outbox ++ [ o ] }/|ctx_emit-balanced"
   "drain-keeps-outbox|src/Uar/Step.antt|s/drained = σ.drained ++ σ.outbox; outbox = \[\] }/drained = σ.drained ++ σ.outbox }/|do_drain-balanced"
   "halt-clears-outbox|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = []; outbox = [];/|halt-outs"
+  # I-5 and I-7: each breaks what holds between steps or in a step
+  "halt-keeps-queue|src/Uar/Step.antt|s/^              queue = \[\];\$/              queue = σ.queue;/|halt-calm"
+  "inject-keeps-stopping|src/Uar/Step.antt|s/let a = halt_if_stopping p.0.phase (fresh p.0) in/let a = fresh p.0 in/|do_inject-inv"
+  "begin-forgets-running|src/Uar/Step.antt|s/running = some w;/running = none;/|begin_life-inv"
+  "settle-keeps-stage|src/Uar/Step.antt|s/record (put_life w (live (ready st) mb sl) σ) {/record (put_life w (live stg mb sl) σ) {/|settle_life-quiet"
   # the queue lemmas
   "enqueue-twice|src/Uar/Queue.antt|s/add_if (suc k) w q = q\$/add_if (suc k) w q = q ++ [ w ]/"
 )

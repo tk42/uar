@@ -6,8 +6,9 @@
 -- queue once, and any other worker not at all. So "is in the queue" and "the
 -- queue has no duplicates" are equations between numbers, and no proof here
 -- needs a truncation.
-from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
-from std.Nat use suc, zero, ℕ
+from std.List use List, [], append_assoc, reverse, reverse_aux, ◌++◌, ◌∷◌
+from std.Logic use dite
+from std.Nat use suc, suc-ne-zero, zero, ℕ
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- One more if the decision is yes.
@@ -32,6 +33,12 @@ bump_comm (yes p) (yes q) n = refl
 bump_comm (yes p) (no nq) n = refl
 bump_comm (no np) (yes q) n = refl
 bump_comm (no np) (no nq) n = refl
+
+-- A number that is not zero is not zero after a bump.
+bump-more {ℓ} : {P : Type ℓ} (d : Dec P) (k n : ℕ) → k ≡ suc n → (m : ℕ) × (bump d k ≡ suc m)
+unfolding bump
+bump-more (yes p) k n h = (suc n, ap suc h)
+bump-more (no np) k n h = (n, h)
 
 mod _ {W : Type 0} where
   -- `q` with `w` at the tail, if `k` is zero. `k` is the count of `w` in `q`.
@@ -152,3 +159,33 @@ mod _ {W : Type 0} (dec : (x y : W) → Dec (x ≡ y)) where
   count-remove-other v w [] h = refl
   count-remove-other v w (x ∷ q) h =
       count-drop_if-other v w x (dec w x) (remove w q) q h (count-remove-other v w q h)
+
+  -- ── A worker of a list is in the reversed list ────────────────────────────
+
+  count-cons-more : (v x : W) (q : List W) (n : ℕ)
+      → count v q ≡ suc n
+      → (m : ℕ) × (count v (x ∷ q) ≡ suc m)
+  unfolding count
+  count-cons-more v x q n h = bump-more (dec v x) (count v q) n h
+
+  count-reverse_aux-acc : (v : W) (xs r : List W) (n : ℕ)
+      → count v r ≡ suc n
+      → (m : ℕ) × (count v (reverse_aux xs r) ≡ suc m)
+  count-reverse_aux-acc v [] r n h = (n, h)
+  count-reverse_aux-acc v (x ∷ xs) r n h =
+      count-reverse_aux-acc v xs (x ∷ r) (count-cons-more v x r n h).0 (count-cons-more v x r n h).1
+
+  count-reverse_aux : (v : W) (xs r : List W) (n : ℕ)
+      → count v xs ≡ suc n
+      → (m : ℕ) × (count v (reverse_aux xs r) ≡ suc m)
+  unfolding count
+  count-reverse_aux v [] r n h = absurd (suc-ne-zero n (sym h))
+  count-reverse_aux v (x ∷ xs) r n h =
+      dite (dec v x)
+        (λ p. count-reverse_aux-acc v xs (x ∷ r) (count v r) (bump-yes (dec v x) p (count v r)))
+        (λ np. count-reverse_aux v xs (x ∷ r) n (sym (bump-no (dec v x) np (count v xs)) ∙ h))
+
+  pub count-reverse : (v : W) (xs : List W) (n : ℕ)
+      → count v xs ≡ suc n
+      → (m : ℕ) × (count v (reverse xs) ≡ suc m)
+  count-reverse v xs n h = count-reverse_aux v xs [] n h
