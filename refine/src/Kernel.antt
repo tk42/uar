@@ -1,0 +1,139 @@
+-- The kernel over the numbers of Rattle.
+--
+-- These are the procedures of the model (proofs/src/Uar/Step.antt, after
+-- docs/semantics.md section 4) written over what a Rattle contract sees:
+-- native numbers, lists, and a worker named by its place in a list. The
+-- contracts of the Rattle code are stated against these functions. That they
+-- agree with the model is proved in the modules beside this one.
+--
+-- A name here is the model's name with `c_` before it.
+from Prim.Native.Nat use suc, zero, ℕ
+from native.Bool use eqb, ltb
+from native.List use get_or, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option
+from uar.Uar.Io use SendResult, accepted, full, gone, not_running, send_stopped, wrong_runtime
+from uar.Uar.Types use
+    Phase, Reason, Stage, active, counter_exhausted, created, initializing, ready, running,
+    stopped, stopping
+
+-- ── The state ───────────────────────────────────────────────────────────────
+
+pub data CSlot (Code : Type 0) : Type 0 where
+  c_empty : CSlot Code
+  c_pending : ℕ → ℕ → Reason Code → CSlot Code
+
+pub data CLife (Msg St Code : Type 0) : Type 0 where
+  c_none : CLife Msg St Code
+  c_live : Stage St → List (ℕ × Msg) → List (CSlot Code) → CLife Msg St Code
+
+pub record CWorker (Msg St Code : Type 0) : Type 0 where
+  pub gen : ℕ
+  pub life : CLife Msg St Code
+
+pub record CSup : Type 0 where
+  pub up : Bool
+  pub history : List ℕ
+
+-- A worker is its place in `workers`, a supervisor its place in `sups`.
+pub record CState (Msg Out St Code : Type 0) : Type 0 where
+  pub phase : Phase
+  pub now : ℕ
+  pub seq : ℕ
+  pub workers : List (CWorker Msg St Code)
+  pub sups : List CSup
+  pub queue : List ℕ
+  pub running : Option ℕ
+  pub outbox : List Out
+
+-- What does not change while the runtime lives. `caps` is the capacity of the
+-- mailbox of each worker.
+pub record Config : Type 0 where
+  pub rid : ℕ
+  pub caps : List ℕ
+  pub seq_max : ℕ
+
+-- What a place outside `workers` reads as.
+abbrev pub c_dead : {Msg St Code : Type 0} → CWorker Msg St Code
+c_dead = record { gen = zero; life = c_none }
+
+-- ── Addresses ───────────────────────────────────────────────────────────────
+
+pub data CDest : Type 0 where
+  c_addr : ℕ → ℕ → CDest
+  c_pid : ℕ → ℕ → ℕ → CDest
+
+abbrev pub c_dest_rid : CDest → ℕ
+c_dest_rid (c_addr r w) = r
+c_dest_rid (c_pid r w g) = r
+
+abbrev pub c_dest_worker : CDest → ℕ
+c_dest_worker (c_addr r w) = w
+c_dest_worker (c_pid r w g) = w
+
+-- ── 4.1 enqueue ─────────────────────────────────────────────────────────────
+
+unfoldable pub c_has : ℕ → List ℕ → Bool
+c_has w [] = false
+c_has w (x ∷ q) = cond (eqb w x) true (c_has w q)
+
+unfoldable pub c_enqueue : ℕ → List ℕ → List ℕ
+c_enqueue w q = cond (c_has w q) q (q ++ [ w ])
+
+unfoldable pub c_wake : {St : Type 0} → Stage St → ℕ → List ℕ → List ℕ
+c_wake created w q = q
+c_wake initializing w q = q
+c_wake (ready st) w q = c_enqueue w q
+c_wake running w q = q
+
+-- ── 4.2 deliver ─────────────────────────────────────────────────────────────
+
+unfoldable pub c_miss : {Msg : Type 0} → CDest → Msg → SendResult Msg
+c_miss (c_addr r w) m = not_running m
+c_miss (c_pid r w g) m = gone m
+
+unfoldable pub c_gen_ok : CDest → ℕ → Bool
+c_gen_ok (c_addr r w) g = true
+c_gen_ok (c_pid r w g') g = eqb g' g
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) where
+  -- steps 4 to 6: full, counter exhausted, or accepted. `g` is the generation
+  -- of the worker `w`.
+  unfoldable pub c_deliver_live :
+      ℕ → Msg → CState Msg Out St Code → ℕ → Stage St → List (ℕ × Msg) → List (CSlot Code)
+      → CState Msg Out St Code × SendResult Msg
+  c_deliver_live w m c g stg mb sl =
+      cond (ltb (length mb) (get_or cfg.caps w zero))
+        (cond (eqb c.seq cfg.seq_max)
+          (record c { phase = stopping counter_exhausted }, send_stopped m)
+          (record c {
+              workers = set c.workers w (record { gen = g; life = c_live stg (mb ++ [ (c.seq, m) ]) sl });
+              seq = suc c.seq;
+              queue = c_wake stg w c.queue
+            }, accepted))
+        (c, full m)
+
+  -- step 3: not running, or gone
+  unfoldable pub c_deliver_life :
+      CDest → ℕ → Msg → CState Msg Out St Code → ℕ → CLife Msg St Code
+      → CState Msg Out St Code × SendResult Msg
+  c_deliver_life d w m c g c_none = (c, c_miss d m)
+  c_deliver_life d w m c g (c_live stg mb sl) =
+      cond (c_gen_ok d g) (c_deliver_live w m c g stg mb sl) (c, c_miss d m)
+
+  -- step 2: stopped
+  unfoldable pub c_deliver_phase :
+      CDest → Msg → CState Msg Out St Code → Phase → CState Msg Out St Code × SendResult Msg
+  c_deliver_phase d m c active =
+      c_deliver_life d (c_dest_worker d) m c
+        (get_or c.workers (c_dest_worker d) c_dead).gen
+        (get_or c.workers (c_dest_worker d) c_dead).life
+  c_deliver_phase d m c (stopping r) = (c, send_stopped m)
+  c_deliver_phase d m c (stopped r) = (c, send_stopped m)
+
+  -- step 1: wrong runtime
+  unfoldable pub c_deliver :
+      CDest → Msg → CState Msg Out St Code → CState Msg Out St Code × SendResult Msg
+  c_deliver d m c =
+      cond (eqb (c_dest_rid d) cfg.rid) (c_deliver_phase d m c c.phase) (c, wrong_runtime m)
