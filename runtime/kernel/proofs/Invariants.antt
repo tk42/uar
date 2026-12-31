@@ -1,0 +1,29 @@
+-- ループの不変条件と、再帰の大きさ。
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from native.List use length, replicate, take
+from std.Path use ◌≡◌
+from uar_refine.Kernel use c_remove, c_sdead
+use Rattle.uar_kernel.crate.given as given
+from Rattle.uar_kernel.crate.given use downs-given, remove-given
+
+-- end_down は `k` を1つずつ減らして自分を呼ぶ。
+abbrev pub impl-Acc-end_down-size {𝓁} : given.impl-Acc-end_down-size-type {𝓁}
+impl-Acc-end_down-size self k r = k
+
+-- 読んだところまでの実行キューから `w` を取り除いたものが `kept` である。
+abbrev pub remove {𝓁} : remove-given {𝓁, _}
+remove = record {
+  loop-index = λ now.
+      (now.kept ≡ c_remove now.w (take now.index now.queue.now)) × (now.index ≤ length now.queue.now);
+  loop-index-measure = λ now. length now.queue - now.index;
+}
+
+-- 作った Supervisor は、どれも稼働していない。
+abbrev pub downs {𝓁} : downs-given {𝓁, _}
+downs = record {
+  loop-count = λ now. (now.made ≡ replicate now.count c_sdead) × (now.count ≤ now.n);
+  loop-count-measure = λ now. now.n - now.count;
+}

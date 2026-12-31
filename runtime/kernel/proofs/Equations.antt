@@ -6,23 +6,29 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Equations ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
 from native.Bool use eqb, ltb
-from native.List use get_elem?, get_or, length, set
+from native.List use get_elem?, get_or, length, replicate, set, take, take-suc
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use refl, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.core.specs.Sequences.Search use HasAny
 from uar.Uar.Cases use cond_holds, either, never
-from uar.Uar.Io use SendResult, accepted, full, gone, not_running, send_stopped, wrong_runtime
+from uar.Uar.Io use
+    HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, full, gone, host_invalid,
+    injected, not_running, send_stopped, shut_down, wrong_runtime
 from uar.Uar.Types use
-    Phase, Stage, StopReason, active, counter_exhausted, created, initializing, ready, running,
-    stopped, stopping
+    Phase, Reason, Stage, StopReason, active, counter_exhausted, created, host_shutdown,
+    initializing, is_none, is_stopped, ready, running, shutdown, stopped, stopping
 from uar_refine.Kernel use
-    CDest, CLife, CSlot, CState, Config, c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live,
-    c_deliver_phase, c_dest_rid, c_dest_worker, c_enqueue, c_gen_ok, c_has, c_live, c_miss, c_none,
-    c_pid, c_wake
+    CAcc, CDest, CLife, CSlot, CState, CSup, Config, c_addr, c_dead, c_deliver, c_deliver_life,
+    c_deliver_live, c_deliver_phase, c_dest_rid, c_dest_worker, c_downs, c_end_down,
+    c_end_generation, c_end_if_live, c_enqueue, c_exited, c_gen_ok, c_halt, c_has, c_is_live,
+    c_live, c_miss, c_none, c_pid, c_remove, c_runtime_stopped, c_sdead, c_stop, c_wake
+from uar_refine.Ops use
+    CResult, c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_idle,
+    c_inject, c_injected, c_shut_out, c_shut_result, c_shutdown
 
 -- 列の要素。Rattle の `get` が与えるのは `get_elem?` で、refine/ が読むのは `get_or` である。
 pub get_or-at : {A : Type 0} (l : List A) (n : ℕ) (x d : A) → get_elem? l n ≡ some x → get_or l n d ≡ x
@@ -162,3 +168,261 @@ pub deliver-is :
       ≡ cond (eqb (c_dest_rid d) cfg.rid) (c_deliver_phase cfg d m c c.phase) (c, wrong_runtime m)
 unfolding c_deliver
 deliver-is cfg d m c = refl
+
+-- ── 列の補題(4.3 と 4.7) ────────────────────────────────────────────────────
+
+cons-cond : (b : Bool) (y : ℕ) (s t : List ℕ) → y ∷ cond b s t ≡ cond b (y ∷ s) (y ∷ t)
+cons-cond true y s t = refl
+cons-cond false y s t = refl
+
+-- 末尾に1つ足した列から取り除く。
+pub remove-snoc : (w : ℕ) (l : List ℕ) (x : ℕ)
+    → c_remove w (l ++ [ x ]) ≡ cond (eqb w x) (c_remove w l) (c_remove w l ++ [ x ])
+unfolding c_remove
+remove-snoc w [] x = refl
+remove-snoc w (y ∷ ys) x =
+    either (eqb w y)
+      (λ yes.
+        subst (λ (b : Bool).
+            cond b (c_remove w (ys ++ [ x ])) (y ∷ c_remove w (ys ++ [ x ]))
+            ≡ cond (eqb w x) (cond b (c_remove w ys) (y ∷ c_remove w ys))
+                (cond b (c_remove w ys) (y ∷ c_remove w ys) ++ [ x ]))
+          (sym yes) (remove-snoc w ys x))
+      (λ no.
+        subst (λ (b : Bool).
+            cond b (c_remove w (ys ++ [ x ])) (y ∷ c_remove w (ys ++ [ x ]))
+            ≡ cond (eqb w x) (cond b (c_remove w ys) (y ∷ c_remove w ys))
+                (cond b (c_remove w ys) (y ∷ c_remove w ys) ++ [ x ]))
+          (sym no)
+          (ap (λ (t : List ℕ). y ∷ t) (remove-snoc w ys x)
+            ∙ cons-cond (eqb w x) y (c_remove w ys) (c_remove w ys ++ [ x ])))
+
+pub remove-nil : (w : ℕ) → c_remove w [] ≡ []
+unfolding c_remove
+remove-nil w = refl
+
+-- 実行キューを1つ先まで読んだところ。`queue[index]` の値は `get_or-at` が与える。
+pub remove-take : (w : ℕ) (q : List ℕ) (i : ℕ) → i < length q
+    → c_remove w (take (i + 1) q)
+      ≡ cond (eqb w (get_or q i 0)) (c_remove w (take i q)) (c_remove w (take i q) ++ [ get_or q i 0 ])
+remove-take w q i h =
+    let e : i + 1 ≡ suc i = omega in
+    ap (λ (n : ℕ). c_remove w (take n q)) e
+    ∙ ap (λ (t : List ℕ). c_remove w t) (take-suc q i 0 h)
+    ∙ remove-snoc w (take i q) (get_or q i 0)
+
+-- 末尾に1つ足した複製。
+pub replicate-snoc {ℓ} : {A : Type ℓ} (n : ℕ) (a : A) → replicate (n + 1) a ≡ replicate n a ++ [ a ]
+unfolding replicate
+replicate-snoc zero a = refl
+replicate-snoc {A = A} (suc n) a =
+    let e : suc n + 1 ≡ suc (n + 1) = omega in
+    ap (λ (k : ℕ). replicate k a) e ∙ ap (λ (t : List A). a ∷ t) (replicate-snoc n a)
+
+pub downs-replicate : (l : List CSup) → c_downs l ≡ replicate (length l) c_sdead
+unfolding c_downs replicate
+downs-replicate [] = refl
+downs-replicate (x ∷ l) = ap (λ (t : List CSup). c_sdead ∷ t) (downs-replicate l)
+
+-- ── 4.3 endGeneration ───────────────────────────────────────────────────────
+
+pub is_live-none : {Msg St Code : Type 0} → c_is_live {Msg = Msg} {St = St} {Code = Code} c_none ≡ false
+unfolding c_is_live
+is_live-none = refl
+
+pub is_live-live : {Msg St Code : Type 0} (stg : Stage St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → c_is_live (c_live stg mb sl) ≡ true
+unfolding c_is_live
+is_live-live stg mb sl = refl
+
+pub end_generation-is :
+    {Msg Out St Code : Type 0} (w : ℕ) (r : Reason Code) (a : CAcc Msg Out St Code)
+    → c_end_generation w r a
+      ≡ record {
+          st = record a.st {
+            workers = set a.st.workers w (record { gen = (get_or a.st.workers w c_dead).gen; life = c_none });
+            queue = c_remove w a.st.queue
+          };
+          log = a.log ++ [ c_exited w (get_or a.st.workers w c_dead).gen r ]
+        }
+unfolding c_end_generation
+end_generation-is w r a = refl
+
+pub end_if_live-is :
+    {Msg Out St Code : Type 0} (w : ℕ) (r : Reason Code) (a : CAcc Msg Out St Code)
+    → c_end_if_live w r a ≡ cond (c_is_live (get_or a.st.workers w c_dead).life) (c_end_generation w r a) a
+unfolding c_end_if_live
+end_if_live-is w r a = refl
+
+pub end_down-zero :
+    {Msg Out St Code : Type 0} (r : Reason Code) (a : CAcc Msg Out St Code) → c_end_down 0 r a ≡ a
+unfolding c_end_down
+end_down-zero r a = refl
+
+pub end_down-pred :
+    {Msg Out St Code : Type 0} (k : ℕ) (r : Reason Code) (a : CAcc Msg Out St Code)
+    → 0 < k
+    → c_end_down k r a ≡ c_end_down (k - 1) r (c_end_if_live (k - 1) r a)
+unfolding c_end_down
+end_down-pred zero r a h = absurd omega
+end_down-pred (suc j) r a h =
+    let e : suc j - 1 ≡ j = omega in
+    subst (λ (n : ℕ). c_end_down (suc j) r a ≡ c_end_down n r (c_end_if_live n r a)) (sym e) refl
+
+-- ── 4.7 halt ────────────────────────────────────────────────────────────────
+
+pub stop-is :
+    {Msg Out St Code : Type 0} (r : StopReason) (b : CAcc Msg Out St Code)
+    → c_stop r b
+      ≡ record {
+          st = record b.st { sups = replicate (length b.st.sups) c_sdead; queue = []; phase = stopped r };
+          log = b.log ++ [ c_runtime_stopped r ]
+        }
+unfolding c_stop
+stop-is r b =
+    ap (λ (l : List CSup). record {
+          st = record b.st { sups = l; queue = []; phase = stopped r };
+          log = b.log ++ [ c_runtime_stopped r ]
+        })
+      (downs-replicate b.st.sups)
+
+pub halt-is :
+    {Msg Out St Code : Type 0} (r : StopReason) (a : CAcc Msg Out St Code)
+    → c_halt r a ≡ c_stop r (c_end_down (length a.st.workers) shutdown a)
+unfolding c_halt
+halt-is r a = refl
+
+pub halt_if-active : {Msg Out St Code : Type 0} (a : CAcc Msg Out St Code) → c_halt_if_stopping active a ≡ a
+unfolding c_halt_if_stopping
+halt_if-active a = refl
+
+pub halt_if-stopping :
+    {Msg Out St Code : Type 0} (sr : StopReason) (a : CAcc Msg Out St Code)
+    → c_halt_if_stopping (stopping sr) a ≡ c_halt sr a
+unfolding c_halt_if_stopping
+halt_if-stopping sr a = refl
+
+pub halt_if-stopped :
+    {Msg Out St Code : Type 0} (sr : StopReason) (a : CAcc Msg Out St Code)
+    → c_halt_if_stopping (stopped sr) a ≡ a
+unfolding c_halt_if_stopping
+halt_if-stopped sr a = refl
+
+-- ── ホスト操作 ──────────────────────────────────────────────────────────────
+
+pub none-is : {A : Type 0} → is_none {A = A} none ≡ true
+unfolding is_none
+none-is = refl
+
+pub some-is : {A : Type 0} (x : A) → is_none (some x) ≡ false
+unfolding is_none
+some-is x = refl
+
+pub stopped-active : is_stopped active ≡ false
+unfolding is_stopped
+stopped-active = refl
+
+pub stopped-stopping : (r : StopReason) → is_stopped (stopping r) ≡ false
+unfolding is_stopped
+stopped-stopping r = refl
+
+pub stopped-stopped : (r : StopReason) → is_stopped (stopped r) ≡ true
+unfolding is_stopped
+stopped-stopped r = refl
+
+pub adv_out-active : {Msg Out : Type 0} → c_adv_out {Msg = Msg} {Out = Out} active ≡ adv_ok
+unfolding c_adv_out
+adv_out-active = refl
+
+pub adv_out-stopping : {Msg Out : Type 0} (r : StopReason) → c_adv_out {Msg = Msg} {Out = Out} (stopping r) ≡ adv_ok
+unfolding c_adv_out
+adv_out-stopping r = refl
+
+pub adv_out-stopped : {Msg Out : Type 0} (r : StopReason) → c_adv_out {Msg = Msg} {Out = Out} (stopped r) ≡ adv_stopped r
+unfolding c_adv_out
+adv_out-stopped r = refl
+
+pub shut_out-active : {Msg Out : Type 0} → c_shut_out {Msg = Msg} {Out = Out} active ≡ host_invalid
+unfolding c_shut_out
+shut_out-active = refl
+
+pub shut_out-stopping : {Msg Out : Type 0} (r : StopReason) → c_shut_out {Msg = Msg} {Out = Out} (stopping r) ≡ host_invalid
+unfolding c_shut_out
+shut_out-stopping r = refl
+
+pub shut_out-stopped : {Msg Out : Type 0} (r : StopReason) → c_shut_out {Msg = Msg} {Out = Out} (stopped r) ≡ shut_down r
+unfolding c_shut_out
+shut_out-stopped r = refl
+
+pub fresh-is : {Msg Out St Code : Type 0} (c : CState Msg Out St Code) → c_fresh c ≡ record { st = c; log = [] }
+unfolding c_fresh
+fresh-is c = refl
+
+pub idle-is :
+    {Msg Out St Code : Type 0} (o : HostOut Msg Out) (c : CState Msg Out St Code)
+    → c_idle o c ≡ record { state = c; out = o; obs = [] }
+unfolding c_idle
+idle-is o c = refl
+
+pub adv_result-is :
+    {Msg Out St Code : Type 0} (a : CAcc Msg Out St Code)
+    → c_adv_result a ≡ record { state = a.st; out = c_adv_out a.st.phase; obs = a.log }
+unfolding c_adv_result
+adv_result-is a = refl
+
+pub shut_result-is :
+    {Msg Out St Code : Type 0} (a : CAcc Msg Out St Code)
+    → c_shut_result a ≡ record { state = a.st; out = c_shut_out a.st.phase; obs = a.log }
+unfolding c_shut_result
+shut_result-is a = refl
+
+pub injected-is :
+    {Msg Out St Code : Type 0} (p : CState Msg Out St Code × SendResult Msg)
+    → c_injected p
+      ≡ record {
+          state = (c_halt_if_stopping p.0.phase (c_fresh p.0)).st;
+          out = injected p.1;
+          obs = (c_halt_if_stopping p.0.phase (c_fresh p.0)).log
+        }
+unfolding c_injected
+injected-is p = refl
+
+pub drain-is :
+    {Msg Out St Code : Type 0} (c : CState Msg Out St Code)
+    → c_drain c
+      ≡ cond (is_none c.running)
+          (record { state = record c { outbox = [] }; out = drained_out c.outbox; obs = [] })
+          (c_idle host_invalid c)
+unfolding c_drain
+drain-is c = refl
+
+pub shutdown-is :
+    {Msg Out St Code : Type 0} (c : CState Msg Out St Code)
+    → c_shutdown c
+      ≡ cond (is_none c.running)
+          (cond (is_stopped c.phase)
+            (c_shut_result (c_fresh c))
+            (c_shut_result (c_halt host_shutdown (c_fresh c))))
+          (c_idle host_invalid c)
+unfolding c_shutdown
+shutdown-is c = refl
+
+pub advance-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (dt : ℕ) (c : CState Msg Out St Code)
+    → c_advance cfg dt c
+      ≡ cond (is_none c.running)
+          (cond (is_stopped c.phase)
+            (c_adv_result (c_fresh c))
+            (cond (ltb (cfg.time_max - c.now) dt)
+              (c_adv_result (c_halt counter_exhausted (c_fresh c)))
+              (c_adv_result (c_fresh (record c { now = c.now + dt })))))
+          (c_idle host_invalid c)
+unfolding c_advance
+advance-is cfg dt c = refl
+
+pub inject-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (r w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    → c_inject cfg r w m c
+      ≡ cond (is_none c.running) (c_injected (c_deliver cfg (c_addr r w) m c)) (c_idle host_invalid c)
+unfolding c_inject
+inject-is cfg r w m c = refl

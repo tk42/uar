@@ -3,12 +3,19 @@
 -- 契約は、refine/ の手続き(`uar_refine.Kernel`)に対して述べる。その手続きが Phase 1 の
 -- モデルと一致することは refine/ で証明してある(docs/phase2.md)。ここでは、契約が引く
 -- 名前を取り込むだけで、新しい定義を書かない。
+pub from native.List use replicate
 pub from uar.Uar.Io use
-    SendResult, accepted, full, gone, not_running, send_stopped, wrong_runtime
+    HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, full, gone, host_invalid,
+    injected, not_running, send_stopped, shut_down, tick_idle, tick_progress, tick_stopped,
+    wrong_runtime
 pub from uar.Uar.Types use
     Phase, Reason, Stage, StopReason, active, counter_exhausted, created, failed, host_shutdown,
     initializing, normal, ready, resource_exceeded, restart_limit, root_restart_limit, running,
     shutdown, stopped, stopping
 pub from uar_refine.Kernel use
-    CDest, CLife, CSlot, CState, CSup, CWorker, Config, c_addr, c_dead, c_deliver, c_dest_rid,
-    c_dest_worker, c_empty, c_live, c_miss, c_none, c_pending, c_pid
+    CAcc, CDest, CLife, CObs, CSlot, CState, CSup, CWorker, Config, c_addr, c_dead, c_deliver,
+    c_dest_rid, c_dest_worker, c_empty, c_end_down, c_end_generation, c_end_if_live, c_exited,
+    c_halt, c_live, c_miss, c_none, c_pending, c_pid, c_remove, c_runtime_stopped, c_sdead, c_stop
+pub from uar_refine.Ops use
+    CResult, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_idle, c_inject,
+    c_shut_result, c_shutdown

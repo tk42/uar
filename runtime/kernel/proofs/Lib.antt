@@ -7,13 +7,25 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.uar_kernel.crate.proofs.Equations use
     deliver-is, deliver_life-live, deliver_life-none, deliver_live-is, deliver_phase-active,
     deliver_phase-stopped, deliver_phase-stopping, enqueue-is, gen_ok-addr, gen_ok-pid, get_or-at,
-    has-cons, has-false, has-nil, has-true, miss-addr, miss-pid, wake-created, wake-initializing, wake-ready, wake-running
-from native.List use get_or-eq_default
+    has-cons, has-false, has-nil, has-true, miss-addr, miss-pid, wake-created, wake-initializing, wake-ready, wake-running,
+    remove-nil, remove-take, replicate-snoc, is_live-none, is_live-live, end_generation-is, end_if_live-is,
+    end_down-zero, end_down-pred, stop-is, halt-is, halt_if-active, halt_if-stopping,
+    halt_if-stopped, none-is, some-is, stopped-active, stopped-stopping, stopped-stopped,
+    adv_out-active, adv_out-stopping, adv_out-stopped, shut_out-active, shut_out-stopping,
+    shut_out-stopped, fresh-is, idle-is, adv_result-is, shut_result-is, injected-is, drain-is,
+    shutdown-is, advance-is, inject-is
+from native.List use get_or-eq_default, set_of_length-le, take_of_length-le
 pub mod Equations
 
 pub ruleset default_tactic = (
     auto, deliver-is, deliver_phase-active, deliver_phase-stopping, deliver_phase-stopped,
     deliver_life-none, deliver_life-live, deliver_live-is, miss-addr, miss-pid, gen_ok-addr,
     gen_ok-pid, wake-created, wake-initializing, wake-ready, wake-running, enqueue-is, has-nil,
-    has-cons, get_or-at, get_or-eq_default, has-true, has-false
+    has-cons, get_or-at, get_or-eq_default, has-true, has-false,
+    remove-nil, remove-take, replicate-snoc, is_live-none, is_live-live, end_generation-is, end_if_live-is,
+    end_down-zero, end_down-pred, stop-is, halt-is, halt_if-active, halt_if-stopping,
+    halt_if-stopped, none-is, some-is, stopped-active, stopped-stopping, stopped-stopped,
+    adv_out-active, adv_out-stopping, adv_out-stopped, shut_out-active, shut_out-stopping,
+    shut_out-stopped, fresh-is, idle-is, adv_result-is, shut_result-is, injected-is, drain-is,
+    shutdown-is, advance-is, inject-is, set_of_length-le, take_of_length-le
   )
