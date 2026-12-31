@@ -18,6 +18,7 @@ pub mod Operate
 pub mod Ops
 pub mod Play
 pub mod Policy
+pub mod Reached
 pub mod Restart
 pub mod Sample
 pub mod Sim

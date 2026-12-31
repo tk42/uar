@@ -1,0 +1,168 @@
+-- What holds of every state of the kernel that the host reaches.
+--
+-- Phase 1 proves invariants of the model's reachable states
+-- (proofs/src/Uar/Bounds.antt, Running.antt). From states that stand for
+-- each other (Sim.antt) and a row of operations on both sides (Play.antt),
+-- they carry over to the kernel: the sequence number, the clock, every
+-- generation and the outbox stay within their bounds, and after an operation
+-- the runtime is between steps and not stopping. These are what the
+-- contracts of the Rattle code ask of their callers (`requires`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], reverse, ◌∷◌
+use std.List as L
+use std.Nat as M
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Bounds use Bounds, reachable-bounds
+from uar.Uar.Host use play, play-run, flatten, reachable-rest
+from uar.Uar.Running use Calm, is_stopping
+from uar.Uar.Step use Acc, Pick, fresh, run
+from uar.Uar.Tree use WellFormed
+from uar.Uar.Types use Phase, Spec, State, init, ltb as model_ltb
+from uar_refine.Kernel use CState, CWorker, Config, c_dead, c_has, countdown
+from uar_refine.Numbers use length-agrees, ltb-agrees, unary
+from uar_refine.Operate use c_play
+from uar_refine.Ops use c_fresh
+from uar_refine.Play use Twin, kernel_ops, model_ops, play-sim
+from uar_refine.Sim use ASim, Frame, KS, Sim, logs, opt_ix, places
+from uar_refine.TickBegin use PickSim
+from uar_refine.Watch use Shape
+
+-- ── The bounds, as the kernel has them ──────────────────────────────────────
+
+-- the generations of the workers, in their places
+unfoldable pub gens : {Msg St Code : Type 0} → List (CWorker Msg St Code) → List ℕ
+gens [] = []
+gens (w ∷ ws) = w.gen ∷ gens ws
+
+-- every number of the list is at most `m`
+unfoldable pub gens_le : ℕ → List ℕ → Bool
+gens_le m [] = true
+gens_le m (g ∷ gs) = cond (ltb m g) false (gens_le m gs)
+
+-- I-1 and I-11, and that the runtime is between steps and not stopping.
+pub record KBounds {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape)
+    (c : CState Msg Out St Code) : Type 0 where
+  pub seq_le : c.seq ≤ cfg.seq_max
+  pub now_le : c.now ≤ cfg.time_max
+  pub gen_le : gens_le sh.gen_max (gens c.workers) ≡ true
+  pub outbox_le : length c.outbox ≤ sh.k_out
+  pub at_rest : c.running ≡ none
+  pub not_stopping : is_stopping c.phase ≡ false
+
+-- ── Numbers ─────────────────────────────────────────────────────────────────
+
+le-of-lt : (a b : ℕ) → a < suc b → a ≤ b
+le-of-lt a b h = omega
+
+-- a bound of the model, as the kernel has it
+pub le-down : (a b : ℕ) (a' b' : M.ℕ)
+    → a' ≡ unary a
+    → b' ≡ unary b
+    → model_ltb a' (M.suc b') ≡ true
+    → a ≤ b
+le-down a b a' b' ea eb h =
+    le-of-lt a b
+      ((ltb-eq-true_iff a (suc b)).0
+        (ltb-agrees a (suc b)
+          ∙ ap₂ (λ (x : M.ℕ). λ (y : M.ℕ). model_ltb x (M.suc y)) (sym ea) (sym eb)
+          ∙ h))
+
+pub all-gens : {Msg St Code : Type 0} (ws : List (CWorker Msg St Code)) (m : ℕ)
+    → ((i : ℕ) → i < length ws → (get_or ws i c_dead).gen ≤ m)
+    → gens_le m (gens ws) ≡ true
+unfolding gens gens_le
+all-gens [] m h = refl
+all-gens (x ∷ ws) m h =
+    subst (λ (b : Bool). cond b false (gens_le m (gens ws)) ≡ true)
+      (sym ((ltb-eq-false_iff m x.gen).1 (h zero omega)))
+      (all-gens ws m (λ i hi. h (suc i) omega))
+
+-- ── Every place is a worker's ───────────────────────────────────────────────
+
+lt-other : (i k : ℕ) → ¬ (i ≡ k) → i < suc k → i < k
+lt-other i k ne h = omega
+
+below-step : (i k : ℕ) (b : Bool)
+    → eqb i k ≡ b
+    → i < suc k
+    → (i < k → c_has i (countdown k) ≡ true)
+    → cond b true (c_has i (countdown k)) ≡ true
+below-step i k true e h rec = refl
+below-step i k false e h rec = rec (lt-other i k ((eqb-eq-false_iff i k).0 e) h)
+
+below-has : (i n : ℕ) → i < n → c_has i (countdown n) ≡ true
+unfolding c_has countdown
+below-has i zero h = absurd omega
+below-has i (suc k) h = below-step i k (eqb i k) refl h (λ h'. below-has i k h')
+
+mod _ (S : Spec) (F : Frame S) where
+  placed-step : (i : ℕ) (x : S.Worker) (l : List S.Worker) (b : Bool)
+      → eqb i (F.ix x) ≡ b
+      → cond b true (c_has i (places F.ix l)) ≡ true
+      → (c_has i (places F.ix l) ≡ true → ((w : S.Worker) × (F.ix w ≡ i)))
+      → ((w : S.Worker) × (F.ix w ≡ i))
+  placed-step i x l true e h rec = (x, sym ((eqb-eq-true_iff i (F.ix x)).0 e))
+  placed-step i x l false e h rec = rec h
+
+  placed : (i : ℕ) (l : List S.Worker) → c_has i (places F.ix l) ≡ true → ((w : S.Worker) × (F.ix w ≡ i))
+  unfolding c_has places
+  placed i [] h = absurd (true≢false (sym h))
+  placed i (x ∷ l) h = placed-step i x l (eqb i (F.ix x)) refl h (λ h'. placed i l h')
+
+  -- a place below the count is the place of a worker
+  pub onto : (i : ℕ) → i < F.count → ((w : S.Worker) × (F.ix w ≡ i))
+  onto i h =
+      placed i (reverse S.workers)
+        (ap (λ (l : List ℕ). c_has i l) F.order ∙ below-has i F.count h)
+
+  -- ── From the model ────────────────────────────────────────────────────────
+
+  pub bounds-down : (c : KS S) (σ : State S)
+      → Sim S F c σ
+      → Bounds S σ
+      → Calm S σ
+      → KBounds F.cfg F.shape c
+  unfolding opt_ix
+  bounds-down c σ h hb hc = record {
+    seq_le = le-down c.seq F.cfg.seq_max σ.seq S.seq_max h.seq F.same_seq_max hb.seq_le;
+    now_le = le-down c.now F.cfg.time_max σ.now S.time_max h.now F.same_time_max hb.now_le;
+    gen_le =
+        all-gens c.workers F.shape.gen_max (λ i hi.
+          subst (λ (j : ℕ). (get_or c.workers j c_dead).gen ≤ F.shape.gen_max)
+            (onto i (subst (λ (n : ℕ). i < n) h.size hi)).1
+            (le-down (get_or c.workers (F.ix (onto i (subst (λ (n : ℕ). i < n) h.size hi)).0) c_dead).gen
+              F.shape.gen_max
+              (σ.worker (onto i (subst (λ (n : ℕ). i < n) h.size hi)).0).gen S.gen_max
+              (h.worker (onto i (subst (λ (n : ℕ). i < n) h.size hi)).0).0
+              F.same_gen_max
+              (hb.gen_le (onto i (subst (λ (n : ℕ). i < n) h.size hi)).0)));
+    outbox_le =
+        le-down (length c.outbox) F.shape.k_out (L.length σ.outbox) S.k_out
+          (ap (λ (l : List S.Out). L.length l) h.outbox ∙ sym (length-agrees c.outbox))
+          F.same_k_out hb.outbox_le;
+    at_rest = sym h.running ∙ ap (λ (o : Option S.Worker). opt_ix S F o) hc.at_rest;
+    not_stopping = ap (λ (p : Phase). is_stopping p) (sym h.phase) ∙ hc.not_stopping
+  }
+
+mod _ (S : Spec) (F : Frame S) (wf : WellFormed S) where
+  -- Every state that the kernel reaches from a state that stands for the
+  -- initial state, by a row of operations, is within the bounds, between
+  -- steps and not stopping.
+  pub reached-bounds : (cp : List ℕ → Option ℕ) (pick : Pick S) (hp : PickSim S F cp pick)
+      (c0 : KS S)
+      → Sim S F c0 (init S)
+      → (ts : List (Twin S F))
+      → KBounds F.cfg F.shape (c_play F.cfg F.shape cp (kernel_ops S F ts) (c_fresh c0)).st
+  unfolding c_fresh fresh logs
+  reached-bounds cp pick hp c0 h0 ts =
+      bounds-down S F (c_play F.cfg F.shape cp (kernel_ops S F ts) (c_fresh c0)).st
+        (play S pick (model_ops S F ts) (fresh S (init S))).st
+        (play-sim S F cp pick hp ts (c_fresh c0) (fresh S (init S)) (h0, refl)).0
+        (subst (λ (a : Acc S). Bounds S a.st)
+          (sym (play-run S pick (model_ops S F ts) (fresh S (init S))))
+          (reachable-bounds S wf pick (flatten S pick (model_ops S F ts) (fresh S (init S)))))
+        (reachable-rest S wf pick (model_ops S F ts))
