@@ -70,7 +70,7 @@ mod _ (S : Spec) (F : Frame S) where
   host-op-sim cp drain_in c σ h = drain-sim S F c σ h
   host-op-sim cp shutdown_in c σ h = shutdown-sim S F c σ h
 
-  after-op-sim : (cr : KR S) (r : MR S)
+  after-op-sim : (cr : KR S F) (r : MR S F)
       → RSim S F cr r
       → (ca : KA S) (a : Acc S)
       → ASim S F ca a
