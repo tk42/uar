@@ -3,12 +3,14 @@
 -- Rattle contract sees, and the proofs that they agree with the model.
 -- Root module: every other module must be named here.
 
+pub mod Actors
 pub mod Decide
 pub mod Decision
 pub mod Deliver
 pub mod Escalate
 pub mod Halt
 pub mod Host
+pub mod HostTick
 pub mod Kernel
 pub mod Notify
 pub mod Numbers
