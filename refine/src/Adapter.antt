@@ -1,0 +1,310 @@
+-- The host adapter (docs/design.md, section 6.6), over the kernel of
+-- Operate.antt.
+--
+-- The adapter stands outside what the core's proofs cover: whatever it does,
+-- it only calls host operations. What it must get right is how the runtime
+-- meets the outside: deadlines, the results of effects, the flow of inputs,
+-- and the log of inputs. Here it is written as functions, so that what it
+-- promises can be proved, and the Rattle shell can be held to it by
+-- contracts.
+--
+-- One round of the adapter (`a_round`):
+--   1. `advance` by the time that has passed;
+--   2. the deadlines that have come due are injected, into the generation
+--      that set them; those of a generation that has ended are forgotten;
+--   3. the results of effects are injected, into the generation that asked;
+--      those for a generation that has ended are discarded, and recorded;
+--   4. the inputs from outside are taken by their policy (keep, latest,
+--      drop) and injected; those that do not fit wait or are counted;
+--   5. `tick` until Idle, Stopped, or a number of ticks;
+--   6. `drain`, and each output is read: a deadline goes into the table,
+--      anything else goes to the outside.
+-- Every host operation is written into the log before the next (`a_op`), so
+-- the log plays back to the same run (`replay`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Io use
+    HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, emit_accepted, full, gone,
+    host_invalid, injected, not_running, send_stopped, shut_down, tick_idle, tick_progress,
+    tick_stopped, wrong_runtime
+from uar_refine.Actors use CActors
+from uar_refine.Kernel use CAcc, CState, CWorker, Config, c_dead, c_is_live
+from uar_refine.Operate use COp, c_op_advance, c_op_drain, c_op_inject, c_op_tick, c_operate, c_perform, c_play
+from uar_refine.Watch use Shape
+
+-- ── What the adapter handles ────────────────────────────────────────────────
+
+-- How an input from outside is taken when the mailbox is full: it waits
+-- (keep), only the latest of its key waits (latest), or it is counted and
+-- dropped (drop).
+pub data Policy : Type 0 where
+  keep : Policy
+  latest : Policy
+  drop : Policy
+
+pub record Inbound (Msg : Type 0) : Type 0 where
+  pub policy : Policy
+  pub key : ℕ
+  pub worker : ℕ
+  pub msg : Msg
+
+-- A deadline: the message `msg` is to be injected into the worker `worker`,
+-- in its generation `gen`, once the logical time is `due` or later.
+pub record Deadline (Msg : Type 0) : Type 0 where
+  pub worker : ℕ
+  pub gen : ℕ
+  pub due : ℕ
+  pub msg : Msg
+
+-- The result of an effect, for the generation `gen` of `worker`, which
+-- asked for it.
+pub record Reply (Msg : Type 0) : Type 0 where
+  pub worker : ℕ
+  pub gen : ℕ
+  pub msg : Msg
+
+-- What an output asks of the adapter: a deadline, or to go outside.
+pub data Ask (Msg Out : Type 0) : Type 0 where
+  ask_deadline : Deadline Msg → Ask Msg Out
+  ask_out : Out → Ask Msg Out
+
+-- What a round is given.
+pub record Round (Msg : Type 0) : Type 0 where
+  pub dt : ℕ
+  pub replies : List (Reply Msg)
+  pub inbound : List (Inbound Msg)
+
+pub record AState (Msg Out St Code : Type 0) : Type 0 where
+  pub acc : CAcc Msg Out St Code
+  -- every host operation so far, in order
+  pub log : List (COp Msg Out St Code)
+  pub deadlines : List (Deadline Msg)
+  -- the inputs from outside that wait (keep and latest)
+  pub held : List (Inbound Msg)
+  -- the replies that wait for room in a mailbox
+  pub waiting : List (Reply Msg)
+  -- how many inputs were dropped
+  pub dropped : ℕ
+  -- the replies that came for a generation that had ended
+  pub discarded : List (Reply Msg)
+  -- the outputs handed to the outside, in order
+  pub sent : List Out
+
+-- ── Small tests ─────────────────────────────────────────────────────────────
+
+unfoldable pub a_sent_ok : {Msg : Type 0} → SendResult Msg → Bool
+a_sent_ok accepted = true
+a_sent_ok (full m) = false
+a_sent_ok (not_running m) = false
+a_sent_ok (gone m) = false
+a_sent_ok (wrong_runtime m) = false
+a_sent_ok (send_stopped m) = false
+
+-- the inject was accepted
+unfoldable pub a_taken : {Msg Out : Type 0} → HostOut Msg Out → Bool
+a_taken tick_progress = false
+a_taken tick_idle = false
+a_taken (tick_stopped r) = false
+a_taken adv_ok = false
+a_taken (adv_stopped r) = false
+a_taken (injected r) = a_sent_ok r
+a_taken (drained_out os) = false
+a_taken (shut_down r) = false
+a_taken host_invalid = false
+
+-- a tick found more to do
+unfoldable pub a_busy : {Msg Out : Type 0} → HostOut Msg Out → Bool
+a_busy tick_progress = true
+a_busy tick_idle = false
+a_busy (tick_stopped r) = false
+a_busy adv_ok = false
+a_busy (adv_stopped r) = false
+a_busy (injected r) = false
+a_busy (drained_out os) = false
+a_busy (shut_down r) = false
+a_busy host_invalid = false
+
+unfoldable pub a_outs : {Msg Out : Type 0} → HostOut Msg Out → List Out
+a_outs tick_progress = []
+a_outs tick_idle = []
+a_outs (tick_stopped r) = []
+a_outs adv_ok = []
+a_outs (adv_stopped r) = []
+a_outs (injected r) = []
+a_outs (drained_out os) = os
+a_outs (shut_down r) = []
+a_outs host_invalid = []
+
+unfoldable pub a_is : Option ℕ → ℕ → Bool
+a_is none g = false
+a_is (some x) g = eqb x g
+
+-- the generation of `w` if it is live
+unfoldable pub a_gen_of : {Msg St Code : Type 0} → CWorker Msg St Code → Option ℕ
+a_gen_of x = cond (c_is_live x.life) (some x.gen) none
+
+abbrev pub a_current : {Msg Out St Code : Type 0} → CState Msg Out St Code → ℕ → Option ℕ
+a_current c w = a_gen_of (get_or c.workers w c_dead)
+
+-- `w` is live in the generation `g`
+abbrev pub a_live : {Msg Out St Code : Type 0} → AState Msg Out St Code → ℕ → ℕ → Bool
+a_live s w g = a_is (a_current s.acc.st w) g
+
+-- the entries that stay when an input of the key `k` comes with the policy
+-- `latest`: those of another key, and those of the key that are not `latest`
+unfoldable pub a_keeps : {Msg : Type 0} → Policy → Inbound Msg → List (Inbound Msg) → List (Inbound Msg)
+a_keeps keep i rest = i ∷ rest
+a_keeps latest i rest = rest
+a_keeps drop i rest = i ∷ rest
+
+unfoldable pub a_others_one : {Msg : Type 0} → ℕ → Inbound Msg → List (Inbound Msg) → List (Inbound Msg)
+a_others_one k i rest = cond (eqb k i.key) (a_keeps i.policy i rest) (i ∷ rest)
+
+unfoldable pub a_others : {Msg : Type 0} → ℕ → List (Inbound Msg) → List (Inbound Msg)
+a_others k [] = []
+a_others k (i ∷ l) = a_others_one k i (a_others k l)
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (act : CActors Msg Out St Code) (read : Out → Ask Msg Out) (k : ℕ) (hold_max : ℕ) where
+
+  -- ── One host operation, written into the log ────────────────────────────
+
+  unfoldable pub a_op : COp Msg Out St Code → AState Msg Out St Code → AState Msg Out St Code
+  a_op op s = record s { acc = c_perform cfg sh cp op s.acc; log = s.log ++ [ op ] }
+
+  abbrev pub a_told : COp Msg Out St Code → AState Msg Out St Code → HostOut Msg Out
+  a_told op s = (c_operate cfg sh cp op s.acc.st).out
+
+  -- inject; the answer says whether it was accepted
+  abbrev pub a_inject : ℕ → Msg → AState Msg Out St Code → AState Msg Out St Code
+  a_inject w m s = a_op (c_op_inject cfg.rid w m) s
+
+  abbrev pub a_took : ℕ → Msg → AState Msg Out St Code → Bool
+  a_took w m s = a_taken (a_told (c_op_inject cfg.rid w m) s)
+
+  -- ── Deadlines ───────────────────────────────────────────────────────────
+
+  -- One deadline: forgotten if its generation has ended; not touched before
+  -- it is due; injected once due, and kept if it did not fit.
+  unfoldable pub a_fire_due : Deadline Msg → AState Msg Out St Code → AState Msg Out St Code
+  a_fire_due d s =
+      cond (a_took d.worker d.msg s)
+        (a_inject d.worker d.msg s)
+        (record (a_inject d.worker d.msg s) { deadlines = s.deadlines ++ [ d ] })
+
+  unfoldable pub a_fire_one : Deadline Msg → AState Msg Out St Code → AState Msg Out St Code
+  a_fire_one d s =
+      cond (a_live s d.worker d.gen)
+        (cond (ltb s.acc.st.now d.due)
+          (record s { deadlines = s.deadlines ++ [ d ] })
+          (a_fire_due d s))
+        s
+
+  unfoldable pub a_fire_each : List (Deadline Msg) → AState Msg Out St Code → AState Msg Out St Code
+  a_fire_each [] s = s
+  a_fire_each (d ∷ ds) s = a_fire_each ds (a_fire_one d s)
+
+  abbrev pub a_fire : AState Msg Out St Code → AState Msg Out St Code
+  a_fire s = a_fire_each s.deadlines (record s { deadlines = [] })
+
+  -- ── Replies ─────────────────────────────────────────────────────────────
+
+  -- discarded if its generation has ended; injected, or left waiting
+  unfoldable pub a_reply_one : Reply Msg → AState Msg Out St Code → AState Msg Out St Code
+  a_reply_one r s =
+      cond (a_live s r.worker r.gen)
+        (cond (a_took r.worker r.msg s)
+          (a_inject r.worker r.msg s)
+          (record (a_inject r.worker r.msg s) { waiting = s.waiting ++ [ r ] }))
+        (record s { discarded = s.discarded ++ [ r ] })
+
+  unfoldable pub a_reply_each : List (Reply Msg) → AState Msg Out St Code → AState Msg Out St Code
+  a_reply_each [] s = s
+  a_reply_each (r ∷ rs) s = a_reply_each rs (a_reply_one r s)
+
+  abbrev pub a_replies : List (Reply Msg) → AState Msg Out St Code → AState Msg Out St Code
+  a_replies rs s = a_reply_each (s.waiting ++ rs) (record s { waiting = [] })
+
+  -- ── Inputs from outside ─────────────────────────────────────────────────
+
+  -- an input that waits: kept while there is room, and counted if not
+  unfoldable pub a_hold : Inbound Msg → AState Msg Out St Code → AState Msg Out St Code
+  a_hold i s =
+      cond (ltb (length s.held) hold_max)
+        (record s { held = s.held ++ [ i ] })
+        (record s { dropped = suc s.dropped })
+
+  -- an input as it comes: it waits, it replaces the one of its key that
+  -- waits, or it is injected now and counted if it did not fit
+  unfoldable pub a_take_by : Policy → Inbound Msg → AState Msg Out St Code → AState Msg Out St Code
+  a_take_by keep i s = a_hold i s
+  a_take_by latest i s = a_hold i (record s { held = a_others i.key s.held })
+  a_take_by drop i s =
+      cond (a_took i.worker i.msg s)
+        (a_inject i.worker i.msg s)
+        (record (a_inject i.worker i.msg s) { dropped = suc s.dropped })
+
+  unfoldable pub a_take_each : List (Inbound Msg) → AState Msg Out St Code → AState Msg Out St Code
+  a_take_each [] s = s
+  a_take_each (i ∷ is) s = a_take_each is (a_take_by i.policy i s)
+
+  -- the inputs that wait are tried in order; those that do not fit wait on
+  unfoldable pub a_flush_one : Inbound Msg → AState Msg Out St Code → AState Msg Out St Code
+  a_flush_one i s =
+      cond (a_took i.worker i.msg s)
+        (a_inject i.worker i.msg s)
+        (record (a_inject i.worker i.msg s) { held = s.held ++ [ i ] })
+
+  unfoldable pub a_flush_each : List (Inbound Msg) → AState Msg Out St Code → AState Msg Out St Code
+  a_flush_each [] s = s
+  a_flush_each (i ∷ is) s = a_flush_each is (a_flush_one i s)
+
+  abbrev pub a_flush : AState Msg Out St Code → AState Msg Out St Code
+  a_flush s = a_flush_each s.held (record s { held = [] })
+
+  -- ── Ticks and the outputs ───────────────────────────────────────────────
+
+  unfoldable pub a_ticks : ℕ → AState Msg Out St Code → AState Msg Out St Code
+  a_ticks zero s = s
+  a_ticks (suc n) s =
+      cond (a_busy (a_told (c_op_tick act) s)) (a_ticks n (a_op (c_op_tick act) s)) (a_op (c_op_tick act) s)
+
+  unfoldable pub a_read_one : Ask Msg Out → AState Msg Out St Code → AState Msg Out St Code
+  a_read_one (ask_deadline d) s = record s { deadlines = s.deadlines ++ [ d ] }
+  a_read_one (ask_out o) s = record s { sent = s.sent ++ [ o ] }
+
+  unfoldable pub a_read_each : List Out → AState Msg Out St Code → AState Msg Out St Code
+  a_read_each [] s = s
+  a_read_each (o ∷ os) s = a_read_each os (a_read_one (read o) s)
+
+  abbrev pub a_drain : AState Msg Out St Code → AState Msg Out St Code
+  a_drain s = a_read_each (a_outs (a_told c_op_drain s)) (a_op c_op_drain s)
+
+  -- ── A round, and rounds ─────────────────────────────────────────────────
+
+  abbrev pub a_round : Round Msg → AState Msg Out St Code → AState Msg Out St Code
+  a_round r s =
+      a_drain (a_ticks k (a_flush (a_take_each r.inbound
+        (a_replies r.replies (a_fire (a_op (c_op_advance r.dt) s))))))
+
+  unfoldable pub a_rounds : List (Round Msg) → AState Msg Out St Code → AState Msg Out St Code
+  a_rounds [] s = s
+  a_rounds (r ∷ rs) s = a_rounds rs (a_round r s)
+
+-- the adapter before the first round, on a first state of the kernel
+abbrev pub a_start : {Msg Out St Code : Type 0} → CState Msg Out St Code → AState Msg Out St Code
+a_start c = record {
+  acc = record { st = c; log = [] };
+  log = [];
+  deadlines = [];
+  held = [];
+  waiting = [];
+  dropped = zero;
+  discarded = [];
+  sent = []
+}
