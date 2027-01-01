@@ -1,0 +1,10 @@
+-- 殻で駆動する例の証明。
+--
+-- 既定のタクティクに、最初のログについての補題(`Equations.antt`)を加える。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.uar_timer.crate.proofs.Equations use with_actors-nil
+pub mod Equations
+
+pub ruleset default_tactic = (auto, with_actors-nil)

@@ -364,6 +364,34 @@ mutant jobs-poison-other samples/jobs src/lib.rt 's/^                    if j ==
 # 期待する出力の誤り: 失われたジョブを結果があったとする。
 mutant jobs-sent-no-loss samples/jobs src/lib.rt 's/specs\.o_result 6 2, specs\.o_lost 3 \]/specs.o_result 6 2, specs.o_result 3 1 ]/'
 
+# 殻のための取り出し (docs/phase5a.md §2)。取り出した列を返さない、別の列を取り出す、観測イベントを
+# 空にしない。
+mutant kernel-take-log-keeps kernel src/lib.rt 's/^        replace\(&mut self\.log, Vec::new\(\)\)$/        Vec::new()/'
+mutant adapter-take-sent-keeps adapter src/lib.rt 's/^        replace\(&mut self\.sent, Vec::new\(\)\)$/        Vec::new()/'
+mutant adapter-take-discarded-takes-waiting adapter src/lib.rt 's/^        replace\(&mut self\.discarded, Vec::new\(\)\)$/        replace(\&mut self.waiting, Vec::new())/'
+mutant adapter-take-events-keeps adapter src/lib.rt 's/^        self\.acc\.take_log\(\)$/        Vec::new()/'
+
+# 殻で駆動する例 (runtime/samples/timer、docs/phase5a.md §3)。時計が戻ったように見える読みを使う、
+# 捨てた数の確かめを外す、ラウンドを行わずに行ったと答える、期限をすぐにする、効果の識別子の世代を
+# 誤る、通し番号をあふれさせて 0 に戻す、効果の要求でないものを効果の実行へ渡す。
+mutant timer-clock-goes-back samples/timer src/lib.rt 's/^        if self\.last < reading \{$/        if true {/'
+mutant timer-round-no-room samples/timer src/lib.rt 's/^        if r\.inbound\.len\(\) > ROUND_MAX \|\| s\.dropped\(\) > 18446744073709551615 - 1024 \{$/        if r.inbound.len() > ROUND_MAX {/'
+mutant timer-round-not-done samples/timer src/lib.rt 's/^        let s = s\.round\(&cfg, &sh, &app, &app, 256, 64, r\);$/        let _ = r;/'
+mutant timer-deadline-now samples/timer src/lib.rt 's/Ask::At\(Deadline \{ worker: w, generation: g, due: d, msg: TMsg::Fired\(d\) \}\)/Ask::At(Deadline { worker: w, generation: g, due: 0, msg: TMsg::Fired(d) })/'
+mutant timer-effect-generation-zero samples/timer src/lib.rt 's/calls\.push\(Call::Emit\(TOut::Effect\(w, st\.generation, st\.seq, n\)\)\);/calls.push(Call::Emit(TOut::Effect(w, 0, st.seq, n)));/'
+mutant timer-seq-wraps samples/timer src/lib.rt 's/^    if s < 18446744073709551615 \{ s \+ 1 \} else \{ s \}$/    if s < 18446744073709551615 { s + 1 } else { 0 }/'
+mutant timer-got-is-effect samples/timer src/lib.rt 's/^        TOut::Got\(_, _, _, _\) => false,$/        TOut::Got(_, _, _, _) => true,/'
+
+# 殻 (runtime/shell) とポート形態 (runtime/port)。外部の関数の公理を受け入れる宣言を外す。
+mutant shell-no-axioms shell BUILD.bazel '/^    axioms = \["uar_shell"\],$/d'
+mutant port-no-axioms port BUILD.bazel '/^    axioms = \["uar_portform"\],$/d'
+# ポート形態: tick の後に観測イベントを取り出さない(型の不変条件と契約)、passer が自分へ送る、
+# T-11 をリンク形態で行うときに別のアクターを渡す、T-11 の呼び出し列の最初のメッセージを変える。
+mutant port-events-kept port src/main.rt 's/^        let events = a\.take_log\(\);$/        let events = Vec::new();/'
+mutant port-passer-to-itself port src/main.rt 's/^                let to = if w == 0 \{ 1 \} else \{ 0 \};$/                let to = w;/'
+mutant port-link-other-actor port src/main.rt 's/play_from_start\(&cfg, &sh, &Passer \{\}, 2, 1, t11_ops\(\)\)/play_from_start(\&cfg, \&sh, \&Echo {}, 2, 1, t11_ops())/'
+mutant port-t11-other-message port src/main.rt 's/^    ops\.push\(Op::Inject\(0, 0, 3\)\);$/    ops.push(Op::Inject(0, 0, 4));/'
+
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"
 [ "$accepted" = 0 ]

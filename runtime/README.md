@@ -3,7 +3,8 @@
 The Rattle code of UAR. Its contracts are stated against the procedures of
 `refine/`, which are proved to agree with the model of `proofs/`. See
 `docs/phase2.md` for the kernel, `docs/phase4.md` (section 4) for the
-host adapter and section 5 for the typed facade and the sample.
+host adapter and section 5 for the typed facade and the sample, and
+`docs/phase5a.md` for the shell, the port form and what they measure.
 
 ## Layout
 
@@ -89,6 +90,35 @@ host adapter and section 5 for the typed facade and the sample.
                          and the lemmas that the driver uses, added to the
                          default tactic's rules (Equations.antt); the
                          recursions' sizes (Invariants.antt)
+    wire/                the crate `uar_wire`: the parts of a frame's body
+                         (numbers as 8 bytes big-endian, kinds as 1 byte,
+                         read at fixed places) and the bodies of the
+                         kernel's observation events and host answers; no
+                         functional contracts, checked to end and not panic
+    samples/timer/       the crate `uar_timer`: the example that the shell
+                         drives, two workers that ask for deadlines and
+                         effects; `Driver`, whose `round` has refine's
+                         `a_round` as its contract and whose `dt_for` turns
+                         a clock reading into a logical step (1 ms a unit,
+                         never back); taking the outputs, the discarded
+                         replies and the events after a round; the bodies
+                         of its messages, outputs, inputs and replies
+    shell/               the executable `uar_shell` (form (b)): the main
+      src/main.rt        and its rounds in Rattle: wait for inputs up to the
+                         next deadline, read the clock, round, hand effects
+                         to the executor and the rest to stdout; also the
+                         input log (`UAR_LOG`), its replay (`replay FILE`)
+                         and the in-process measurement (`bench N`)
+      host.rs            the outside Rust: nine functions and one type,
+                         each an axiom (docs/phase5a.md section 2); a
+                         stdin reader thread and a fake effect executor
+      drive.py           T-20, T-21, T-22 and the stdin round trip
+    port/                the executable `uar_portform`: the port form, one
+                         host operation per frame and its answer and events
+                         back; `frames.rs` reads and writes frames (two
+                         axioms); `drive.py` plays T-11 through the frames
+                         and checks it against the link form (T-24), and
+                         measures the round trip
     logic/               the model and refine/ as AnTT libraries, added to
                          Rattle's logic; their src/ is copied at sync
     negative/mutants.sh  copies of a crate, each wrong in one place, that
@@ -106,5 +136,20 @@ upstream workspace, as `//uar/runtime/...`.
     spike/rattle/vm.sh build //uar/runtime/adapter:uar_adapter
     spike/rattle/vm.sh build //uar/runtime/facade:uar_facade
     spike/rattle/vm.sh build //uar/runtime/samples/jobs:uar_jobs
+    spike/rattle/vm.sh build //uar/runtime/wire:uar_wire
+    spike/rattle/vm.sh build //uar/runtime/samples/timer:uar_timer
+    spike/rattle/vm.sh build //uar/runtime/shell:uar_shell
+    spike/rattle/vm.sh build //uar/runtime/port:uar_portform
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh'
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh NAME...'   only these
+
+The shell and the port form are run on the VM too, from the workspace
+(`bazel-bin` is the upstream workspace's):
+
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell t20'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell t21'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell log /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/port/drive.py bazel-bin/uar/runtime/port/uar_portform t24'
+    spike/rattle/vm.sh sh 'bazel-bin/uar/runtime/shell/uar_shell bench 100000'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell pipe 100000'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/port/drive.py bazel-bin/uar/runtime/port/uar_portform bench 100000'

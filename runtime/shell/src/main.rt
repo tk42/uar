@@ -1,0 +1,452 @@
+//! 殻(docs/phase5a.md): コアと同じ実行ファイルの、入出力をする部分(設計書 §3.2、§6.6)。
+//!
+//! 形(b)である。main と駆動の周期は Rattle で、外部の Rust(`../host.rs`)は、次の狭い関数の後ろに
+//! ある: 時計を読む、期限まで次の入力を待つ、枠を1つ書く、効果を1つ渡す、入力ログに1つ書く。
+//! 外部の関数ごとに公理が1つ増える。契約は書いていない。
+//!
+//! 1つの周期(設計書 §6.6 の「駆動の周期」)。
+//!
+//! 1. 次にいつまで待つかを決める。待っている入力や結果があるか、前のラウンドが tick の上限まで
+//!    行ったなら、待たない。そうでなければ、最も早い期限の実時間か、100 ミリ秒後の早いほう。
+//! 2. その時刻まで、最初の入力を待つ。来れば、すでに届いているものを、待たずに集める(1ラウンドに
+//!    `ROUND_MAX` まで)。外からの入力と、効果の結果である。
+//! 3. 時計を読み、論理時間の幅にする(`Driver::dt_for`。docs/phase5a.md §3.2)。
+//! 4. 入力ログを書く(有効なら)。ラウンドを行う(`Driver::round`。契約は refine/ の `a_round`)。
+//! 5. 外界へ渡す出力を取り出し、効果の要求は効果の実行へ、ほかは標準出力へ渡す。破棄した結果と、
+//!    (有効なら)観測イベントも標準出力へ出す。
+//!
+//! 枠の本体の形は docs/phase5a.md §4 にある。
+
+use uar_adapter::{Inbound, Policy, Reply, Round};
+use uar_kernel::Obs;
+use uar_timer::{
+    Driver, ROUND_MAX, TMsg, TOut, UNIT_NS, inbound_of, is_effect, put_inbound, put_out, put_reply, reply_of,
+    reply_of_effect,
+};
+use uar_wire::{put_obs, put_u64, put_u8, u64_at, u8_at};
+
+#[rust_path = "host"]
+unsafe extern "Rust" {
+    type Host: Drop;
+
+    #[rust_name = "open"]
+    safe fn open() -> Host;
+
+    #[rust_name = "mode"]
+    safe fn mode(h: &Host) -> u8;
+
+    #[rust_name = "clock"]
+    safe fn clock(h: &Host) -> u64;
+
+    #[rust_name = "wait"]
+    safe fn wait(h: &mut Host, until: u64, buffer: &mut [u8]) -> u64;
+
+    #[rust_name = "emit"]
+    safe fn emit(h: &mut Host, body: &[u8]) -> bool;
+
+    #[rust_name = "effect"]
+    safe fn effect(h: &mut Host, body: &[u8]) -> bool;
+
+    #[rust_name = "record"]
+    safe fn record(h: &mut Host, body: &[u8], end: bool) -> bool;
+
+    #[rust_name = "note"]
+    safe fn note(h: &mut Host, value: u64) -> bool;
+
+    #[rust_name = "finish"]
+    safe fn finish(h: &mut Host, status: u64) -> u8;
+}
+
+/// 1度に読む本体の上限。
+const BUFFER: usize = 4096;
+
+/// 期限も入力も無いときに待つ上限(100 ミリ秒)。
+const IDLE_NS: u64 = 100000000;
+
+/// 1ラウンドの tick の上限(`Driver::round` と同じ)。
+const TICKS: u64 = 256;
+
+/// 出力の枠の種類: 外界への出力、観測イベント、破棄した効果の結果。
+const OUT: u8 = 0x81;
+const EVENT: u8 = 0x82;
+const DISCARDED: u8 = 0x83;
+
+/// 入力ログの枠の種類(docs/phase5a.md §5)。
+const LOG_ROUND: u8 = 0x52;
+const LOG_OUTS: u8 = 0x4f;
+const LOG_OUT: u8 = 0x91;
+const LOG_EVENT: u8 = 0x92;
+const LOG_DISCARDED: u8 = 0x93;
+const LOG_END: u8 = 0x45;
+
+fn main() -> u8 {
+    let mut h = open();
+    let m = mode(&h);
+    let kind = m % 16;
+    let status = if kind == 0 {
+        run(&mut h, m / 16 % 2 == 1, m / 32 % 2 == 1)
+    } else if kind == 1 {
+        replay(&mut h)
+    } else if kind == 2 {
+        bench(&mut h)
+    } else {
+        64
+    };
+    finish(&mut h, status)
+}
+
+/// 次に、時計の読みがいくつになるまで入力を待つか。
+fn wake(d: &Driver, now: u64, more: bool) -> u64 {
+    if more || d.pending() {
+        return now;
+    }
+    let idle = if now < 18446744073709551615 - IDLE_NS { now + IDLE_NS } else { now };
+    match d.next_due() {
+        None => idle,
+        Some(due) => {
+            if due > 18446744073709 {
+                idle
+            } else {
+                let at = due * UNIT_NS;
+                if at < idle { at } else { idle }
+            }
+        }
+    }
+}
+
+/// 観測イベントのうち、ステップ(か init)の始まりの数。tick の上限まで行ったかを知るのに使う。
+fn begun(es: &Vec<Obs>) -> u64 {
+    let mut n: u64 = 0;
+    for e in es.iter() {
+        if let Obs::StepBegan(_, _, _) = e {
+            if n < 18446744073709551615 {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// ラウンドの後の出力を、入力ログに書く本体の列にする。外界への出力、破棄した結果、観測
+/// イベントの順で、その前に数を書いた本体を置く。
+fn outputs_log(sent: &Vec<TOut>, discarded: &Vec<Reply<TMsg>>, events: &Vec<Obs>) -> Vec<Vec<u8>> {
+    let mut all = Vec::new();
+    let mut head = Vec::new();
+    put_u8(&mut head, LOG_OUTS);
+    put_u64(&mut head, sent.len() as u64);
+    put_u64(&mut head, discarded.len() as u64);
+    put_u64(&mut head, events.len() as u64);
+    all.push(head);
+    for o in sent.iter() {
+        let mut b = Vec::new();
+        put_u8(&mut b, LOG_OUT);
+        put_out(&mut b, o);
+        all.push(b);
+    }
+    for r in discarded.iter() {
+        let mut b = Vec::new();
+        put_u8(&mut b, LOG_DISCARDED);
+        put_reply(&mut b, r);
+        all.push(b);
+    }
+    for e in events.iter() {
+        let mut b = Vec::new();
+        put_u8(&mut b, LOG_EVENT);
+        put_obs(&mut b, *e);
+        all.push(b);
+    }
+    all
+}
+
+/// 2つのバイト列が等しいか。
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// 外からの入力と効果の結果を、時計の読みが `until` になるまで集める。最初の1つを待ち、その後は
+/// 待たずに、届いているものだけを集める。入力が閉じたら、真を返す。
+fn collect(
+    h: &mut Host, until: u64, buffer: &mut [u8; BUFFER], inbound: &mut Vec<Inbound<TMsg>>,
+    replies: &mut Vec<Reply<TMsg>>,
+) -> bool {
+    let mut limit = until;
+    loop {
+        if inbound.len() >= ROUND_MAX || replies.len() >= ROUND_MAX {
+            return false;
+        }
+        let n = wait(h, limit, &mut buffer[..]);
+        if n == 0 {
+            return false;
+        }
+        if n > BUFFER as u64 {
+            return true;
+        }
+        let body = &buffer[0..n as usize];
+        let source = match u8_at(body, 0) {
+            None => 255,
+            Some(s) => s,
+        };
+        let rest = &body[1..];
+        if source == 1 {
+            if let Some(r) = reply_of_effect(rest) {
+                replies.push(r);
+            }
+        } else if source == 0 {
+            match u8_at(rest, 0) {
+                Some(1) => {
+                    if let Some(i) = inbound_of(rest) {
+                        inbound.push(i);
+                    }
+                }
+                Some(2) => {
+                    if let Some(r) = reply_of(rest) {
+                        replies.push(r);
+                    }
+                }
+                Some(3) => return true,
+                _ => {}
+            }
+        }
+        limit = 0;
+    }
+}
+
+/// 入力ログに、ラウンドの入力を書く: 幅と数の本体、効果の結果、外からの入力。
+fn log_round(h: &mut Host, r: &Round<TMsg>) -> bool {
+    let mut head = Vec::new();
+    put_u8(&mut head, LOG_ROUND);
+    put_u64(&mut head, r.dt);
+    put_u64(&mut head, r.replies.len() as u64);
+    put_u64(&mut head, r.inbound.len() as u64);
+    let mut ok = record(h, head.as_slice(), false);
+    for x in r.replies.iter() {
+        let mut b = Vec::new();
+        put_reply(&mut b, x);
+        ok = record(h, b.as_slice(), false) && ok;
+    }
+    for i in r.inbound.iter() {
+        let mut b = Vec::new();
+        put_inbound(&mut b, i);
+        ok = record(h, b.as_slice(), false) && ok;
+    }
+    ok
+}
+
+/// ラウンドを続ける。入力が閉じたら、そのラウンドを行ってから 0 で終わる。
+fn run(h: &mut Host, trace: bool, logging: bool) -> u64 {
+    let mut d = Driver::new();
+    let mut buffer = [0u8; BUFFER];
+    let mut more = false;
+    loop {
+        let until = wake(&d, clock(h), more);
+        let mut inbound = Vec::new();
+        let mut replies = Vec::new();
+        let closed = collect(h, until, &mut buffer, &mut inbound, &mut replies);
+        let dt = d.dt_for(clock(h));
+        let r = Round { dt: dt, replies: replies, inbound: inbound };
+        if logging && !log_round(h, &r) {
+            return 5;
+        }
+        let (next, ok) = d.round(r);
+        d = next;
+        if !ok {
+            return 3;
+        }
+        let sent = d.take_sent();
+        let discarded = d.take_discarded();
+        let events = d.take_events();
+        more = begun(&events) >= TICKS;
+        let stamp = clock(h);
+        let time = d.time();
+        for o in sent.iter() {
+            let mut b = Vec::new();
+            if is_effect(o) {
+                put_out(&mut b, o);
+                if !effect(h, b.as_slice()) {
+                    return 6;
+                }
+            } else {
+                put_u8(&mut b, OUT);
+                put_u64(&mut b, stamp);
+                put_u64(&mut b, time);
+                put_out(&mut b, o);
+                if !emit(h, b.as_slice()) {
+                    return 4;
+                }
+            }
+        }
+        for x in discarded.iter() {
+            let mut b = Vec::new();
+            put_u8(&mut b, DISCARDED);
+            put_u64(&mut b, stamp);
+            put_u64(&mut b, time);
+            put_reply(&mut b, x);
+            if !emit(h, b.as_slice()) {
+                return 4;
+            }
+        }
+        if trace {
+            for e in events.iter() {
+                let mut b = Vec::new();
+                put_u8(&mut b, EVENT);
+                put_u64(&mut b, stamp);
+                put_u64(&mut b, time);
+                put_obs(&mut b, *e);
+                if !emit(h, b.as_slice()) {
+                    return 4;
+                }
+            }
+        }
+        if logging {
+            let mut ok = true;
+            for b in outputs_log(&sent, &discarded, &events).iter() {
+                ok = record(h, b.as_slice(), false) && ok;
+            }
+            let mut end = Vec::new();
+            put_u8(&mut end, LOG_END);
+            if !(record(h, end.as_slice(), true) && ok) {
+                return 5;
+            }
+        }
+        if closed {
+            return 0;
+        }
+    }
+}
+
+/// 入力ログの次の本体を読む。ログが終われば無し。
+fn next_body(h: &mut Host, buffer: &mut [u8; BUFFER]) -> Option<Vec<u8>> {
+    let n = wait(h, 0, &mut buffer[..]);
+    if n == 0 || n > BUFFER as u64 {
+        return None;
+    }
+    let mut b = Vec::new();
+    for x in buffer[0..n as usize].iter() {
+        b.push(*x);
+    }
+    Some(b)
+}
+
+/// 入力ログを再生する(設計書 §6.6 の「入力ログと再生」、T-22)。ラウンドの入力を読んで同じ
+/// ラウンドを行い、その出力を符号化したものが、ログに書かれた出力と同じかを、ラウンドごとに
+/// 確かめる。出力は外界へ渡さない。不一致のラウンドの数を `note` で数える。ログの形が崩れて
+/// いれば 7 で終わる。
+fn replay(h: &mut Host) -> u64 {
+    let mut d = Driver::new();
+    let mut buffer = [0u8; BUFFER];
+    loop {
+        let head = match next_body(h, &mut buffer) {
+            None => return 0,
+            Some(b) => b,
+        };
+        if u8_at(head.as_slice(), 0) != Some(LOG_ROUND) {
+            return 7;
+        }
+        let (dt, nr, ni) = match (u64_at(head.as_slice(), 1), u64_at(head.as_slice(), 9), u64_at(head.as_slice(), 17)) {
+            (Some(a), Some(b), Some(c)) => (a, b, c),
+            _ => return 7,
+        };
+        if nr > ROUND_MAX as u64 || ni > ROUND_MAX as u64 {
+            return 7;
+        }
+        let mut replies = Vec::new();
+        let mut k: u64 = 0;
+        while k < nr {
+            match next_body(h, &mut buffer) {
+                None => return 7,
+                Some(b) => match reply_of(b.as_slice()) {
+                    None => return 7,
+                    Some(r) => replies.push(r),
+                },
+            }
+            k += 1;
+        }
+        let mut inbound = Vec::new();
+        let mut k: u64 = 0;
+        while k < ni {
+            match next_body(h, &mut buffer) {
+                None => return 7,
+                Some(b) => match inbound_of(b.as_slice()) {
+                    None => return 7,
+                    Some(i) => inbound.push(i),
+                },
+            }
+            k += 1;
+        }
+        let (next, ok) = d.round(Round { dt: dt, replies: replies, inbound: inbound });
+        d = next;
+        if !ok {
+            return 3;
+        }
+        let sent = d.take_sent();
+        let discarded = d.take_discarded();
+        let events = d.take_events();
+        let mut differs = false;
+        for want in outputs_log(&sent, &discarded, &events).iter() {
+            match next_body(h, &mut buffer) {
+                None => return 7,
+                Some(got) => {
+                    if !same(got.as_slice(), want.as_slice()) {
+                        differs = true;
+                    }
+                }
+            }
+        }
+        match next_body(h, &mut buffer) {
+            None => return 7,
+            Some(end) => {
+                if u8_at(end.as_slice(), 0) != Some(LOG_END) {
+                    differs = true;
+                }
+            }
+        }
+        note(h, if differs { 1 } else { 0 });
+    }
+}
+
+/// プロセスの中の1周期を測る(設計書 §12.3)。1周期は、時計を読み、外からの入力 `Echo` を1つ
+/// 入れたラウンドを行い、出力を取り出して符号化し、時計を読むまでである。
+fn bench(h: &mut Host) -> u64 {
+    let mut d = Driver::new();
+    let mut v: u64 = 0;
+    loop {
+        let t0 = clock(h);
+        let mut inbound = Vec::new();
+        inbound.push(Inbound { policy: Policy::Keep, key: 0, worker: 0, msg: TMsg::Echo(v) });
+        let dt = d.dt_for(t0);
+        let (next, ok) = d.round(Round { dt: dt, replies: Vec::new(), inbound: inbound });
+        d = next;
+        if !ok {
+            return 3;
+        }
+        let sent = d.take_sent();
+        let _ = d.take_events();
+        let mut b = Vec::new();
+        for o in sent.iter() {
+            put_u8(&mut b, OUT);
+            put_u64(&mut b, t0);
+            put_u64(&mut b, dt);
+            put_out(&mut b, o);
+        }
+        let t1 = clock(h);
+        if sent.len() != 1 {
+            return 4;
+        }
+        if !note(h, if t1 > t0 { t1 - t0 } else { 0 }) {
+            return 0;
+        }
+        if v < 18446744073709551615 {
+            v += 1;
+        }
+    }
+}

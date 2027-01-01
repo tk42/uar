@@ -1,0 +1,480 @@
+//! 殻で駆動する例: 期限と効果の往復(docs/phase5a.md §3)。
+//!
+//! 根の Supervisor 0 の下に、2つのワーカー(位置 0 と 1)がある。どちらも同じアクター `Timers`
+//! で、init で受け取った世代を状態に持つ。
+//!
+//! - `Arm(d)` を受けると、論理時刻 `d` の期限を求める出力 `Timer(w, g, d)` を出す。出力を読む関数
+//!   (`Reads`)が、それを世代 `g` への期限(メッセージ `Fired(d)`)にする。
+//! - `Fired(d)` を受けると、`Rang(w, g, d)` を外界へ出す。
+//! - `Ask(n)` を受けると、効果の要求 `Effect(w, g, s, n)` を出す。`(w, g, s)` が効果の識別子で、
+//!   `s` は世代の中の通し番号である(設計書 §6.6)。殻は、これを効果の実行に渡し、結果を世代 `g`
+//!   への `Answer(s, v)` として返す。
+//! - `Answer(s, v)` を受けると、`Got(w, g, s, v)` を外界へ出す。
+//! - `Echo(v)` を受けると、`Echoed(w, v)` を外界へ出す。遅延の測定に使う。
+//! - `Crash` を受けると、コード 1 で失敗する。Supervisor が新しい世代で起動し直す。
+//!
+//! アクターと出力を読む関数は、このクレートの仕様(`specs/Lib.antt`)の `t_actors` と `t_read` に
+//! 等しい。`Driver` は、Kernel の設定とアダプタの状態を持ち、ラウンドを行う。その契約は refine/
+//! のアダプタの `a_round` である。入出力はしない。それは殻(`runtime/shell`)が行う。
+
+#![total]
+
+use std::marker::Model;
+use uar_adapter::{Adapter, Ask, Deadline, Inbound, Policy, Reads, Reply, Round};
+use uar_kernel::{Actors, Call, Config, Event, InitAnswer, Kernel, Mode, Obs, Shape, StepAnswer};
+use uar_wire::{place_at, put_u64, put_u8, u64_at, u8_at};
+
+// ── メッセージ、出力、状態 ──────────────────────────────────────────────────
+
+/// メッセージ。
+#[derive(Clone, Copy)]
+pub enum TMsg {
+    Arm(u64),
+    Fired(u64),
+    Ask(u64),
+    Answer(u64, u64),
+    Echo(u64),
+    Crash,
+}
+
+impl Model for TMsg {
+    ghost Value = { specs.TMsg };
+    ghost Arm = { λ d. specs.m_arm d };
+    ghost Fired = { λ d. specs.m_fired d };
+    ghost Ask = { λ n. specs.m_ask n };
+    ghost Answer = { λ s v. specs.m_answer s v };
+    ghost Echo = { λ v. specs.m_echo v };
+    ghost Crash = { specs.m_crash };
+}
+
+/// 出力。どれもワーカーの位置を持ち、`Echoed` のほかは世代を持つ。
+#[derive(Clone, Copy)]
+pub enum TOut {
+    Timer(usize, u64, u64),
+    Rang(usize, u64, u64),
+    Effect(usize, u64, u64, u64),
+    Got(usize, u64, u64, u64),
+    Echoed(usize, u64),
+}
+
+impl Model for TOut {
+    ghost Value = { specs.TOut };
+    ghost Timer = { λ w g d. specs.o_timer w g d };
+    ghost Rang = { λ w g d. specs.o_rang w g d };
+    ghost Effect = { λ w g s n. specs.o_effect w g s n };
+    ghost Got = { λ w g s v. specs.o_got w g s v };
+    ghost Echoed = { λ w v. specs.o_echoed w v };
+}
+
+/// 状態: init で受け取った世代と、次の効果の通し番号。
+#[derive(Clone, Copy)]
+pub struct TSt {
+    pub generation: u64,
+    pub seq: u64,
+}
+
+impl Model for TSt {
+    ghost Value = { specs.TSt };
+    ghost TSt = { λ generation seq. record { gen = generation; seq = seq } };
+}
+
+// ── アクターと、出力を読む関数 ──────────────────────────────────────────────
+
+/// アクター。契約からは `specs.t_actors` に見える。出力を読む関数(`specs.t_read`)も与える。
+#[derive(Clone, Copy)]
+pub struct Timers {}
+
+fn bump(s: u64) -> u64
+    ensures { result ≡ specs.t_bump s }
+{
+    if s < 18446744073709551615 { s + 1 } else { s }
+}
+
+impl Actors<TMsg, TOut, TSt> for Timers {
+    ghost actors = { λ me. specs.t_actors };
+
+    fn on_init(&self, _w: usize, g: u64) -> InitAnswer<TSt> {
+        InitAnswer::Ok(TSt { generation: g, seq: 0 })
+    }
+
+    fn on_step(&self, w: usize, st: TSt, e: Event<TMsg>) -> (Vec<Call<TMsg, TOut>>, StepAnswer<TSt>) {
+        let mut calls = Vec::new();
+        match e {
+            Event::Message(m) => match m {
+                TMsg::Arm(d) => {
+                    calls.push(Call::Emit(TOut::Timer(w, st.generation, d)));
+                    (calls, StepAnswer::Next(st))
+                }
+                TMsg::Fired(d) => {
+                    calls.push(Call::Emit(TOut::Rang(w, st.generation, d)));
+                    (calls, StepAnswer::Next(st))
+                }
+                TMsg::Ask(n) => {
+                    calls.push(Call::Emit(TOut::Effect(w, st.generation, st.seq, n)));
+                    (calls, StepAnswer::Next(TSt { generation: st.generation, seq: bump(st.seq) }))
+                }
+                TMsg::Answer(s, v) => {
+                    calls.push(Call::Emit(TOut::Got(w, st.generation, s, v)));
+                    (calls, StepAnswer::Next(st))
+                }
+                TMsg::Echo(v) => {
+                    calls.push(Call::Emit(TOut::Echoed(w, v)));
+                    (calls, StepAnswer::Next(st))
+                }
+                TMsg::Crash => (calls, StepAnswer::Fail(1)),
+            },
+            Event::Down(_, _, _) => (calls, StepAnswer::Next(st)),
+        }
+    }
+}
+
+impl Reads<TMsg, TOut> for Timers {
+    ghost reads = { λ me. specs.t_read };
+
+    fn read(&self, o: TOut) -> Ask<TMsg, TOut> {
+        match o {
+            TOut::Timer(w, g, d) => Ask::At(Deadline { worker: w, generation: g, due: d, msg: TMsg::Fired(d) }),
+            TOut::Rang(w, g, d) => Ask::Out(TOut::Rang(w, g, d)),
+            TOut::Effect(w, g, s, n) => Ask::Out(TOut::Effect(w, g, s, n)),
+            TOut::Got(w, g, s, v) => Ask::Out(TOut::Got(w, g, s, v)),
+            TOut::Echoed(w, v) => Ask::Out(TOut::Echoed(w, v)),
+        }
+    }
+}
+
+/// 効果の要求か。殻は、効果の要求を効果の実行に渡し、ほかの出力を外界へ渡す。
+pub fn is_effect(o: &TOut) -> bool
+    ensures { result ≡ specs.t_is_effect o.now }
+{
+    match o {
+        TOut::Timer(_, _, _) => false,
+        TOut::Rang(_, _, _) => false,
+        TOut::Effect(_, _, _, _) => true,
+        TOut::Got(_, _, _, _) => false,
+        TOut::Echoed(_, _) => false,
+    }
+}
+
+// ── 木と設定 ────────────────────────────────────────────────────────────────
+
+fn config() -> Config
+    ensures { result ≡ specs.tcfg }
+{
+    let mut caps = Vec::new();
+    caps.push(16);
+    caps.push(16);
+    Config::new(0, caps, 4611686018427387904, 4611686018427387904)
+}
+
+fn shape() -> Shape
+    ensures { result ≡ specs.tshape }
+{
+    let mut watches = Vec::new();
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    let mut parents = Vec::new();
+    parents.push(0);
+    parents.push(0);
+    let mut ancestors = Vec::new();
+    ancestors.push(Vec::new());
+    let mut worker_modes = Vec::new();
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    let mut sup_modes = Vec::new();
+    sup_modes.push(Mode::Permanent);
+    let mut max_restarts = Vec::new();
+    max_restarts.push(5);
+    let mut windows = Vec::new();
+    windows.push(1000);
+    Shape::new(watches, 4611686018427387904, parents, ancestors, worker_modes, sup_modes, max_restarts, windows, 64)
+}
+
+// ── ラウンドを行うもの ──────────────────────────────────────────────────────
+
+/// 論理時刻の1単位のナノ秒(1 ミリ秒)。
+pub const UNIT_NS: u64 = 1000000;
+
+/// 1つのラウンドに入れる外からの入力と効果の結果の、それぞれの上限。殻はこれを越えて集めない。
+pub const ROUND_MAX: usize = 1024;
+
+/// Kernel の設定とアダプタの状態を持ち、ラウンドを行う。殻の main はこれを1つ持つ。
+///
+/// 型の不変条件として、設定が `specs.tcfg` と `specs.tshape` であることと、Kernel の操作の
+/// `requires`(通し番号と世代の上限)を持つ。そのため、殻の main はループの不変条件を書かずに
+/// ラウンドを続けられる。`last` は、これまでに読んだ時計の最大の値(ナノ秒)である。
+#[derive(Drop)]
+pub struct Driver {
+    cfg: Config,
+    sh: Shape,
+    app: Timers,
+    s: Adapter<TMsg, TOut, TSt>,
+    last: u64,
+    ghost fixed: { (cfg ≡ specs.tcfg) × (sh ≡ specs.tshape) },
+    ghost seq: { s.acc.st.seq ≤ specs.t_max },
+    ghost bounded: { specs.gens_le specs.t_max (specs.gens s.acc.st.workers) ≡ true },
+}
+
+impl Driver {
+    /// 最初の状態: 2つのワーカーと1つの Supervisor。まだ何も行っていない。
+    pub fn new() -> Driver
+        ensures { specs.a_full specs.t_actors result.s ≡ specs.a_start (specs.c_start 2 1) }
+        ensures last { result.last ≡ 0 }
+    {
+        let cfg = config();
+        let sh = shape();
+        let s = Adapter::start(Kernel::start(&cfg, &sh, 2, 1));
+        Driver { cfg: cfg, sh: sh, app: Timers {}, s: s, last: 0 }
+    }
+
+    /// 時計の読み `reading`(ナノ秒)から、このラウンドで進める論理時間の幅(docs/phase5a.md §3.2)。
+    ///
+    /// これまでの最大の読みより小さい読み(時計が戻ったように見えるもの)は使わない。論理時刻の
+    /// 目標は、最大の読みを単位で切り捨てたものである。いまの論理時刻がそれより前なら、その差を
+    /// 返し、そうでなければ 0 を返す。したがって、論理時刻は減らず、最大の読みを越えない。
+    pub fn dt_for(&mut self, reading: u64) -> u64
+        ensures last { self.new.last ≡ specs.t_last self.old.last reading }
+        ensures { result ≡ specs.t_dt self.old.s.acc.st.now self.new.last }
+        ensures same { self.new.s ≡ self.old.s }
+    {
+        if self.last < reading {
+            self.last = reading;
+        }
+        let target = self.last / UNIT_NS;
+        let now = self.s.time();
+        if now < target { target - now } else { 0 }
+    }
+
+    /// 1つのラウンド(refine/ の a_round。設定は `specs.tcfg`、`specs.tshape`、アクターは
+    /// `specs.t_actors`、出力を読む関数は `specs.t_read`、tick は 256 回まで、待たせる入力は
+    /// 64 まで)。外からの入力が `ROUND_MAX` を越えるか、捨てた入力の数が `u64` に収まらなく
+    /// なりうるときは、ラウンドを行わずに偽を返す。
+    pub fn round(self, r: Round<TMsg>) -> (Driver, bool)
+        ensures done {
+            (result.1 ≡ true)
+            → (specs.a_full specs.t_actors result.0.s ≡ specs.t_round r (specs.a_full specs.t_actors self.s))
+        }
+        ensures refused { (result.1 ≡ false) → (result.0.s ≡ self.s) }
+        ensures last { result.0.last ≡ self.last }
+    {
+        let Driver { cfg, sh, app, s, last } = self;
+        if r.inbound.len() > ROUND_MAX || s.dropped() > 18446744073709551615 - 1024 {
+            return (Driver { cfg: cfg, sh: sh, app: app, s: s, last: last }, false);
+        }
+        let s = s.round(&cfg, &sh, &app, &app, 256, 64, r);
+        (Driver { cfg: cfg, sh: sh, app: app, s: s, last: last }, true)
+    }
+
+    /// 外界へ渡す出力を取り出す(アダプタの take_sent)。
+    pub fn take_sent(&mut self) -> Vec<TOut>
+        ensures { result ≡ self.old.s.sent }
+        ensures rest { self.new.s ≡ record self.old.s { sent = [] } }
+    {
+        self.s.take_sent()
+    }
+
+    /// 破棄した効果の結果を取り出す(アダプタの take_discarded)。
+    pub fn take_discarded(&mut self) -> Vec<Reply<TMsg>>
+        ensures { result ≡ self.old.s.discarded }
+        ensures rest { self.new.s ≡ record self.old.s { discarded = [] } }
+    {
+        self.s.take_discarded()
+    }
+
+    /// 観測イベントを取り出す(アダプタの take_events)。
+    pub fn take_events(&mut self) -> Vec<Obs>
+        ensures { result ≡ self.old.s.acc.log }
+        ensures rest { self.new.s ≡ record self.old.s { acc = record self.old.s.acc { log = [] } } }
+    {
+        self.s.take_events()
+    }
+
+    /// 論理時刻。
+    pub fn time(&self) -> u64
+        ensures { result ≡ self.now.s.acc.st.now }
+    {
+        self.s.time()
+    }
+
+    /// 最も早い期限(手がかり。アダプタの next_due)。
+    pub fn next_due(&self) -> Option<u64> {
+        self.s.next_due()
+    }
+
+    /// 待っている入力か結果があるか(手がかり。アダプタの pending)。
+    pub fn pending(&self) -> bool {
+        self.s.pending()
+    }
+
+    /// 捨てた入力の数。
+    pub fn dropped(&self) -> u64 {
+        self.s.dropped()
+    }
+}
+
+// ── 符号化 ──────────────────────────────────────────────────────────────────
+//
+// 枠の本体の形は docs/phase5a.md §4 にある。数は8バイトのビッグエンディアンである。読む関数は、
+// 決まった位置から読み、足りないか、知らない種類なら無しを返す。機能の契約は付けていない。
+
+/// メッセージ(17バイト): 種類(Arm 1、Fired 2、Ask 3、Answer 4、Echo 5、Crash 6)と2つの数。
+pub fn put_msg(out: &mut Vec<u8>, m: &TMsg) {
+    let (k, a, b) = match m {
+        TMsg::Arm(d) => (1, *d, 0),
+        TMsg::Fired(d) => (2, *d, 0),
+        TMsg::Ask(n) => (3, *n, 0),
+        TMsg::Answer(s, v) => (4, *s, *v),
+        TMsg::Echo(v) => (5, *v, 0),
+        TMsg::Crash => (6, 0, 0),
+    };
+    put_u8(out, k);
+    put_u64(out, a);
+    put_u64(out, b);
+}
+
+/// 位置 `at` からのメッセージ。
+pub fn msg_at(b: &[u8], at: usize) -> Option<TMsg> {
+    if at > 4096 {
+        return None;
+    }
+    let k = match u8_at(b, at) {
+        None => return None,
+        Some(k) => k,
+    };
+    let x = match u64_at(b, at + 1) {
+        None => return None,
+        Some(x) => x,
+    };
+    let y = match u64_at(b, at + 9) {
+        None => return None,
+        Some(y) => y,
+    };
+    if k == 1 {
+        Some(TMsg::Arm(x))
+    } else if k == 2 {
+        Some(TMsg::Fired(x))
+    } else if k == 3 {
+        Some(TMsg::Ask(x))
+    } else if k == 4 {
+        Some(TMsg::Answer(x, y))
+    } else if k == 5 {
+        Some(TMsg::Echo(x))
+    } else if k == 6 {
+        Some(TMsg::Crash)
+    } else {
+        None
+    }
+}
+
+/// 出力(33バイト): 種類(Timer 1、Rang 2、Effect 3、Got 4、Echoed 5)、位置、世代、2つの数。
+pub fn put_out(out: &mut Vec<u8>, o: &TOut) {
+    let (k, w, g, a, b) = match o {
+        TOut::Timer(w, g, d) => (1, *w, *g, *d, 0),
+        TOut::Rang(w, g, d) => (2, *w, *g, *d, 0),
+        TOut::Effect(w, g, s, n) => (3, *w, *g, *s, *n),
+        TOut::Got(w, g, s, v) => (4, *w, *g, *s, *v),
+        TOut::Echoed(w, v) => (5, *w, 0, *v, 0),
+    };
+    put_u8(out, k);
+    put_u64(out, w as u64);
+    put_u64(out, g);
+    put_u64(out, a);
+    put_u64(out, b);
+}
+
+/// 効果の実行が返した本体から、効果の結果を作る。本体は、効果の要求の出力の符号化(33バイト)を
+/// そのまま返したもので、結果は、要求を出した世代への `Answer(通し番号, 引数)` である。
+pub fn reply_of_effect(b: &[u8]) -> Option<Reply<TMsg>> {
+    match u8_at(b, 0) {
+        Some(3) => {}
+        _ => return None,
+    }
+    let w = match place_at(b, 1, 2) {
+        None => return None,
+        Some(w) => w,
+    };
+    let g = match u64_at(b, 9) {
+        None => return None,
+        Some(g) => g,
+    };
+    let s = match u64_at(b, 17) {
+        None => return None,
+        Some(s) => s,
+    };
+    let n = match u64_at(b, 25) {
+        None => return None,
+        Some(n) => n,
+    };
+    Some(Reply { worker: w, generation: g, msg: TMsg::Answer(s, n) })
+}
+
+/// 方針の番号: Keep 0、Latest 1、Discard 2。
+pub fn policy_code(p: Policy) -> u8 {
+    match p {
+        Policy::Keep => 0,
+        Policy::Latest => 1,
+        Policy::Discard => 2,
+    }
+}
+
+/// 外からの入力(35バイト): 1、方針、キー、位置、メッセージ。
+pub fn put_inbound(out: &mut Vec<u8>, i: &Inbound<TMsg>) {
+    put_u8(out, 1);
+    put_u8(out, policy_code(i.policy));
+    put_u64(out, i.key);
+    put_u64(out, i.worker as u64);
+    put_msg(out, &i.msg);
+}
+
+/// 外からの入力を読む。
+pub fn inbound_of(b: &[u8]) -> Option<Inbound<TMsg>> {
+    match u8_at(b, 0) {
+        Some(1) => {}
+        _ => return None,
+    }
+    let p = match u8_at(b, 1) {
+        Some(0) => Policy::Keep,
+        Some(1) => Policy::Latest,
+        Some(2) => Policy::Discard,
+        _ => return None,
+    };
+    let key = match u64_at(b, 2) {
+        None => return None,
+        Some(k) => k,
+    };
+    let w = match place_at(b, 10, 2) {
+        None => return None,
+        Some(w) => w,
+    };
+    match msg_at(b, 18) {
+        None => None,
+        Some(m) => Some(Inbound { policy: p, key: key, worker: w, msg: m }),
+    }
+}
+
+/// 効果の結果(34バイト): 2、位置、世代、メッセージ。
+pub fn put_reply(out: &mut Vec<u8>, r: &Reply<TMsg>) {
+    put_u8(out, 2);
+    put_u64(out, r.worker as u64);
+    put_u64(out, r.generation);
+    put_msg(out, &r.msg);
+}
+
+/// 効果の結果を読む。
+pub fn reply_of(b: &[u8]) -> Option<Reply<TMsg>> {
+    match u8_at(b, 0) {
+        Some(2) => {}
+        _ => return None,
+    }
+    let w = match place_at(b, 1, 2) {
+        None => return None,
+        Some(w) => w,
+    };
+    let g = match u64_at(b, 9) {
+        None => return None,
+        Some(g) => g,
+    };
+    match msg_at(b, 17) {
+        None => None,
+        Some(m) => Some(Reply { worker: w, generation: g, msg: m }),
+    }
+}

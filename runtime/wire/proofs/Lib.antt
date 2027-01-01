@@ -1,0 +1,2 @@
+-- 枠の本体の部品の証明。既定のタクティクだけを使う。
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

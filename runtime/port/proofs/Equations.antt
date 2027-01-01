@@ -1,0 +1,41 @@
+-- ポート形態の補題。
+from RattleGenerated.Prelude use ThisTarget
+mod Equations ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from uar_refine.Kernel use CObs, CState, c_of_init, c_of_msg, c_step_began, c_step_ended
+from uar_refine.Ops use c_fresh
+from uar_refine.Operate use COp, c_play
+from uar_refine.Tick use c_first
+from uar_refine.Declared use c_start
+from uar_refine.Scenarios use cfg2, passer, sh2, t01, t01-log
+from uar.Uar.Io use ended_init_ok, ended_next
+from Rattle.uar_kernel.specs use HostOp, c_op_of, do_inject, do_tick, with_actors
+
+-- 最初の状態の観測イベントの列は空である(`Served::open`)。
+pub fresh-is : {Msg Out St Code : Type 0} (c : CState Msg Out St Code) → c_fresh c ≡ record { st = c; log = [] }
+unfolding c_fresh
+fresh-is c = refl
+
+-- `t11_ops` の操作の列に `passer` を渡すと、refine/ の `t01` である。
+pub t11-ops :
+    with_actors passer
+      [ do_inject 0 0 3, do_tick, do_tick, do_tick, do_tick, do_tick, do_tick, do_tick ]
+    ≡ t01
+unfolding with_actors c_op_of
+t11-ops = refl
+
+-- `t11_link` の観測イベントの列は、refine/ の `t01-log` の値である。
+pub t11-log :
+    (c_play (cfg2 4 100) (sh2 2) c_first
+       (with_actors passer [ do_inject 0 0 3, do_tick, do_tick, do_tick, do_tick, do_tick, do_tick, do_tick ])
+       (c_fresh (c_start 2 1))).log
+    ≡ [ c_step_began 0 0 c_of_init, c_step_ended 0 0 ended_init_ok,
+        c_step_began 1 0 c_of_init, c_step_ended 1 0 ended_init_ok,
+        c_step_began 0 0 (c_of_msg 0), c_step_ended 0 0 ended_next,
+        c_step_began 1 0 (c_of_msg 1), c_step_ended 1 0 ended_next,
+        c_step_began 0 0 (c_of_msg 2), c_step_ended 0 0 ended_next,
+        c_step_began 1 0 (c_of_msg 3), c_step_ended 1 0 ended_next ]
+t11-log = ap (λ (ops : List (COp ℕ ℕ ℕ ℕ)). (c_play (cfg2 4 100) (sh2 2) c_first ops (c_fresh (c_start 2 1))).log) t11-ops ∙ t01-log

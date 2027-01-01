@@ -1,0 +1,10 @@
+-- ポート形態の証明。
+--
+-- 既定のタクティクに、最初の状態の補題(`Equations.antt`)を加える。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.uar_portform.crate.proofs.Equations use fresh-is, t11-log
+pub mod Equations
+
+pub ruleset default_tactic = (auto, fresh-is, t11-log)

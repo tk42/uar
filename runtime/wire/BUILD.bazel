@@ -1,0 +1,12 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# 殻の枠の本体を作る部品(docs/phase5a.md §4)。数のバイト列と、Kernel の観測イベントと
+# ホスト操作の答えの符号化。入出力はしない。
+rattle_library(
+    name = "uar_wire",
+    logic = "//uar/runtime/logic",
+    deps = [
+        "//library/std",
+        "//uar/runtime/kernel:uar_kernel",
+    ],
+)
