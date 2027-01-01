@@ -127,3 +127,11 @@ count-every-place|src/Declared.antt|s/^ncount i (x ∷ l) = cond (eqb i x) (M\.s
 first-sup-down|src/Declared.antt|s/^c_new_sup = record { up = true; history = \[\] }$/c_new_sup = record { up = false; history = [] }/|new-ssim
 first-worker-extra|src/Declared.antt|s/^  workers = c_copies n (c_new_worker n);$/  workers = c_copies (suc n) (c_new_worker n);/|init-sim
 first-queue-reversed|src/Declared.antt|s/^  queue = upto n;$/  queue = countdown n;/|init-sim
+
+# the host adapter
+deadline-early|src/Adapter.antt|s/^        (cond (ltb s\.acc\.st\.now d\.due)$/        (cond (ltb s.acc.st.now zero)/|not-due
+deadline-of-ended-fires|src/Adapter.antt|205s/^        s$/        (a_fire_due d s)/|ended-forgotten
+reply-to-new-generation|src/Adapter.antt|s/^        (record s { discarded = s\.discarded ++ \[ r \] })$/        (a_inject r.worker r.msg s)/|reply-ended
+operation-not-logged|src/Adapter.antt|s/^  a_op op s = record s { acc = c_perform cfg sh cp op s\.acc; log = s\.log ++ \[ op \] }$/  a_op op s = record s { acc = c_perform cfg sh cp op s.acc; log = s.log }/|op-logged
+latest-keeps-old|src/Adapter.antt|s/^a_keeps latest i rest = rest$/a_keeps latest i rest = i ∷ rest/|keeps-none
+hold-loses-input|src/Adapter.antt|s/^        (record s { dropped = suc s\.dropped })$/        s/|hold-kept

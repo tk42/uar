@@ -24,6 +24,9 @@ pub mod Restart
 pub mod Sample
 pub mod Scenarios
 pub mod Supervised
+pub mod Adapter
+pub mod Adapted
+pub mod Adapting
 pub mod Sim
 pub mod Started
 pub mod Tick
