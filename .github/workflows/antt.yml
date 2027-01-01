@@ -214,7 +214,12 @@ jobs:
             uar_refine.Sample.sample-reached \
             uar_refine.Sample.decl-valid \
             uar_refine.Sample.decl-first \
-            uar_refine.Sample.sample-declared
+            uar_refine.Sample.sample-declared \
+            uar_refine.Scenarios.t01-log \
+            uar_refine.Scenarios.t17-sends \
+            uar_refine.Scenarios.t19-told \
+            uar_refine.Supervised.t07-kinds \
+            uar_refine.Supervised.t18-ends
           do
             rattle/antt/target/release/antt-core --allow-native-ext nat --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
