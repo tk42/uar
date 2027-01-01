@@ -3,7 +3,8 @@
 # Bazel の crate_universe がこのファイルと Cargo.lock を読み、依存をすべて取り込む
 # (`crates.MODULE.bazel`)。Cargo でビルドするためのファイルではない。版は Cargo.lock が固定する。
 # Cargo.lock は spike/rattle/portnet の Cargo.lock から始め、使わなくなったものを除き、
-# webpki-roots を足したものである。
+# webpki-roots、tungstenite(WebSocket)、httparse(HTTP/1.1 の頭部)を足したものである
+# (docs/phase5a.md §16、docs/assumptions.md)。
 [package]
 name = "uar_netshell_crates"
 version = "0.0.0"
@@ -14,5 +15,7 @@ publish = false
 path = "host.rs"
 
 [dependencies]
+httparse = { version = "1", default-features = false, features = ["std"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 webpki-roots = "1"

@@ -1,31 +1,37 @@
-//! 接続と子プロセスを持つ殻(docs/phase5a.md §11): 設計書 §12.2.1 のサンプル(`uar_sensors`)を、
-//! 外界への接続、子プロセス、実時計の上で動かす。
+//! 接続を持つ殻(docs/phase5a.md §11、§16): WebSocket の購読と HTTP の指示のサンプル(`uar_feed`)を、
+//! 外界への接続、HTTP の要求、実時計の上で動かす。
 //!
 //! 形(b)である。main と駆動の周期は Rattle で、外部の Rust(`../host.rs`)は狭い関数の後ろにある:
-//! 時計を読む、期限まで次の入力を待つ、枠を1つ書く、接続か子プロセスを開く、子プロセスに本体を
-//! 渡す、接続か子プロセスを閉じる、入力ログに1つ書く。外部の関数ごとに公理が1つ増える。
+//! 時計を読む、期限まで次の入力を待つ、枠を1つ書く、接続を開く、接続にメッセージか ping を送る、
+//! HTTP の要求を送るか打ち切る、接続を閉じる、入力ログに1つ書く、ログを永続にする。外部の関数ごとに
+//! 公理が1つ増える。
 //!
-//! 1つの周期は `runtime/shell` と同じである(docs/phase5a.md §1.1)。そのほかに、次をする。
+//! 1つの周期は `runtime/shell` と同じである(docs/phase5a.md §1.1、§15.1)。そのほかに、次をする。
 //!
 //! - 入力。外部の Rust のスレッドが読んだものは、出どころの1バイトを前に置いて届く。標準入力の枠
-//!   (0)、接続か子プロセスの状態(1)、接続から届いた読み(2)、子プロセスが返した結果(3)。状態は、
-//!   開いた世代への効果の結果(`Up`、`Lost`)に、読みは、置換の方針のキー付きの入力に、結果は、
-//!   指示を出した世代への効果の結果にする。どれも `uar_sensors` の関数で、方針は持たない。
-//! - 世代の始まり。観測イベントで、接続か子プロセスのアクター(位置 0 と 1)の init が成功したと
-//!   分かったら、次のラウンドで、その世代へ `Start(世代, 論理時刻)` を入れる(設計書 §6.6 の
-//!   「接続の監視」)。その世代が終わったと分かったら、その世代の接続を閉じるか、子プロセスを
-//!   止める。
-//! - 効果。出力はどれも標準出力に書く。そのうち効果の要求は実行する。`Open` は、位置 0 なら接続を、
-//!   位置 1 なら子プロセスを開く。`Command` と `Cancel` は、子プロセスに渡す。
+//!   (0)、接続の状態(1)、接続から届いた WebSocket のメッセージ(2)、ping への答え(4)、HTTP の
+//!   答え(5)。どれを何にするかは `uar_feed` の関数が決める。状態は接続の世代への `Up`、`Lost` に、
+//!   メッセージは置換の方針の読みに、ping の答えは `Pong` に、HTTP の答えは `Response` にする。
+//! - 世代の始まり。観測イベントで、接続のアクター(位置 0)の init が成功したと分かったら、次の
+//!   ラウンドで、その世代へ `Start(世代, 論理時刻)` を入れる。間隔役(位置 1)の init なら、揺らぎの
+//!   種 `Seed` を入れる。接続のアクターの世代が終わったと分かったら、その世代の接続を閉じる。
+//! - 効果。出力はどれも標準出力に書く。そのうち効果の要求は実行する。`Open` は接続を開き、`Send` は
+//!   接続にメッセージを、`Ping` は ping を送り、`Command` と `Once` は HTTP の要求を送り、`Cancel` は
+//!   その要求を打ち切る。
+//! - 何も起きないラウンドは行わない。入力も、来た期限も、待っている入力も無ければ、ラウンドを
+//!   行わずに待ち直す。論理時刻は次のラウンドでまとめて進む。入力ログは、行ったラウンドだけを書く。
+//! - 入力ログのファイルがすでにあれば、落ちた後の復旧から始める(`recover`、docs/phase5a.md §16)。
 //! - Runtime が止まったら(根の予算を使い切ったなど)、そのラウンドの出力を書いてから 8 で終わる。
 
-use uar_adapter::{Adapter, Inbound, Policy, Reply, Round};
-use uar_kernel::{Ended, Obs};
-use uar_sensors::{
-    Driver, ROUND_MAX, SMsg, SOut, SSt, UNIT_NS, inbound_of, is_effect, put_inbound, put_out, put_reply, reading,
-    reply_of, result_of, run_sensors, status_of,
+use uar_adapter::{Inbound, Reply, Round};
+use uar_feed::{
+    Driver, FMsg, FOut, LINK, Lost, PACER, RESTARTED, ROUND_MAX, UNIT_NS, http_request, inbound_of, is_effect, issue,
+    kept, lost, pong_of, put_inbound, put_out, put_reply, reading, reading_of, reply_of, response_of, settle, status_of,
+    ws_text,
 };
+use uar_kernel::{Ended, Obs};
 use uar_wire::{put_obs, put_u64, put_u8, u64_at, u8_at};
+use std::mem::replace;
 
 #[rust_path = "host"]
 unsafe extern "Rust" {
@@ -40,6 +46,9 @@ unsafe extern "Rust" {
     #[rust_name = "clock"]
     safe fn clock(h: &Host) -> u64;
 
+    #[rust_name = "seed"]
+    safe fn seed(h: &mut Host) -> u64;
+
     #[rust_name = "wait"]
     safe fn wait(h: &mut Host, until: u64, buffer: &mut [u8]) -> u64;
 
@@ -49,14 +58,29 @@ unsafe extern "Rust" {
     #[rust_name = "start"]
     safe fn start(h: &mut Host, kind: u64, w: u64, g: u64) -> bool;
 
-    #[rust_name = "put"]
-    safe fn put(h: &mut Host, kind: u64, body: &[u8]) -> bool;
+    #[rust_name = "send_message"]
+    safe fn send_message(h: &mut Host, g: u64, kind: u64, body: &[u8]) -> bool;
+
+    #[rust_name = "ping"]
+    safe fn ping(h: &mut Host, g: u64, n: u64) -> bool;
+
+    #[rust_name = "request"]
+    safe fn request(h: &mut Host, w: u64, g: u64, s: u64, body: &[u8]) -> bool;
+
+    #[rust_name = "abort"]
+    safe fn abort(h: &mut Host, w: u64, g: u64, s: u64);
 
     #[rust_name = "stop"]
     safe fn stop(h: &mut Host, kind: u64, g: u64);
 
     #[rust_name = "record"]
     safe fn record(h: &mut Host, body: &[u8], end: bool) -> bool;
+
+    #[rust_name = "sync"]
+    safe fn sync(h: &mut Host, requests: u64, responses: u64) -> bool;
+
+    #[rust_name = "resume"]
+    safe fn resume(h: &mut Host, bodies: u64) -> bool;
 
     #[rust_name = "note"]
     safe fn note(h: &mut Host, value: u64);
@@ -65,8 +89,9 @@ unsafe extern "Rust" {
     safe fn finish(h: &mut Host, status: u64, rounds: u64, dropped: u64) -> u8;
 }
 
-/// 1度に読む本体の上限。
-const BUFFER: usize = 4096;
+/// 1度に読む本体の上限。WebSocket のメッセージと HTTP の答え(どちらも 65,536 バイトまで)に、
+/// 出どころと識別子を付けたものが入る。
+const BUFFER: usize = 65600;
 
 /// 期限も入力も無いときに待つ上限(100 ミリ秒)。
 const IDLE_NS: u64 = 100000000;
@@ -74,11 +99,12 @@ const IDLE_NS: u64 = 100000000;
 /// 1ラウンドの tick の上限(`Driver::round` と同じ)。
 const TICKS: u64 = 256;
 
-/// 出力の枠の種類: 外界への出力、観測イベント、破棄した効果の結果、接続の確認の結果。
+/// 出力の枠の種類: 外界への出力、観測イベント、破棄した効果の結果、接続の確認の結果、復旧を終えた。
 const OUT: u8 = 0x81;
 const EVENT: u8 = 0x82;
 const DISCARDED: u8 = 0x83;
 const PROBED: u8 = 0x85;
+const RECOVERED: u8 = 0x86;
 
 /// 入力ログの枠の種類(docs/phase5a.md §5)。ポート形態の要求と応答も同じ形である。
 const LOG_ROUND: u8 = 0x52;
@@ -101,27 +127,43 @@ fn main() -> u8 {
     let m = mode(&h);
     let kind = m % 16;
     let e = if kind == 0 {
-        run(&mut h, m / 16 % 2 == 1, m / 32 % 2 == 1)
+        run(&mut h, Driver::new(), Vec::new(), Vec::new(), 0, m / 16 % 2 == 1, m / 32 % 2 == 1)
     } else if kind == 1 {
         replay(&mut h, false)
     } else if kind == 2 {
         replay(&mut h, true)
     } else if kind == 3 {
         Ending { status: probe(&mut h), rounds: 0, dropped: 0 }
-    } else if kind == 4 {
-        Ending { status: script(&mut h), rounds: 0, dropped: 0 }
+    } else if kind == 5 {
+        recover(&mut h, m / 16 % 2 == 1)
     } else {
         Ending { status: 64, rounds: 0, dropped: 0 }
     };
     finish(&mut h, e.status, e.rounds, e.dropped)
 }
 
-/// 次に、時計の読みがいくつになるまで入力を待つか。
+/// 2つの数の和。収まらなければ上限。
+fn plus(a: u64, b: u64) -> u64 {
+    if a < 18446744073709551615 - b { a + b } else { 18446744073709551615 }
+}
+
+/// 起点 `base` からの時計の読み(ナノ秒)。復旧の後は、`base` が、ログの最後の論理時刻に当たる
+/// (`Driver::anchor`)。復旧しなければ 0 である。
+fn reading_at(h: &Host, base: u64) -> u64 {
+    plus(base, clock(h))
+}
+
+/// 起点からの読み `at` を、外部の関数 `wait` が受け取る時計の読みにする。
+fn raw(at: u64, base: u64) -> u64 {
+    if at > base { at - base } else { 0 }
+}
+
+/// 次に、時計の読み(起点から)がいくつになるまで入力を待つか。
 fn wake(d: &Driver, now: u64, more: bool) -> u64 {
     if more || d.pending() {
         return now;
     }
-    let idle = if now < 18446744073709551615 - IDLE_NS { now + IDLE_NS } else { now };
+    let idle = plus(now, IDLE_NS);
     match d.next_due() {
         None => idle,
         Some(due) => {
@@ -140,35 +182,33 @@ fn begun(es: &Vec<Obs>) -> u64 {
     let mut n: u64 = 0;
     for e in es.iter() {
         if let Obs::StepBegan(_, _, _) = e {
-            if n < 18446744073709551615 {
-                n += 1;
-            }
+            n = plus(n, 1);
         }
     }
     n
 }
 
-/// 観測イベントのうち、接続か子プロセスのアクター(位置 0 と 1)の init が成功したもの。殻は、
-/// 次のラウンドで、その世代へ `Start` を入れる。
+/// 観測イベントのうち、接続のアクターか間隔役(位置 0 と 1)の init が成功したもの。殻は、次の
+/// ラウンドで、接続のアクターの世代へ `Start` を、間隔役へ `Seed` を入れる。
 fn starting(es: &Vec<Obs>, out: &mut Vec<(usize, u64)>) {
     for e in es.iter() {
         if let Obs::StepEnded(w, g, Ended::InitOk) = e {
-            if *w < 2 {
+            if *w == LINK || *w == PACER {
                 out.push((*w, *g));
             }
         }
     }
 }
 
-/// 観測イベントのうち、接続か子プロセスのアクターの世代が終わったもの。殻は、その世代の接続を
-/// 閉じるか、子プロセスを止める。Runtime が止まったかも返す。
+/// 観測イベントのうち、接続のアクターの世代が終わったもの。殻は、その世代の接続を閉じる。Runtime が
+/// 止まったかも返す。
 fn ending(h: &mut Host, es: &Vec<Obs>) -> bool {
     let mut halted = false;
     for e in es.iter() {
         match e {
             Obs::Exited(w, g, _) => {
-                if *w < 2 {
-                    stop(h, *w as u64, *g);
+                if *w == LINK {
+                    stop(h, 0, *g);
                 }
             }
             Obs::RuntimeStopped(_) => halted = true,
@@ -178,8 +218,21 @@ fn ending(h: &mut Host, es: &Vec<Obs>) -> bool {
     halted
 }
 
+/// 出力のうち、HTTP の要求(`Command` と `Once`)の数。
+fn requests_in(sent: &Vec<FOut>) -> u64 {
+    let mut n: u64 = 0;
+    for o in sent.iter() {
+        match o {
+            FOut::Command(_, _, _, _, _) => n = plus(n, 1),
+            FOut::Once(_, _, _, _, _) => n = plus(n, 1),
+            _ => {}
+        }
+    }
+    n
+}
+
 /// ラウンドの後の出力を、入力ログに書く本体の列にする(`runtime/shell` と同じ形)。
-fn outputs_log(sent: &Vec<SOut>, discarded: &Vec<Reply<SMsg>>, events: &Vec<Obs>) -> Vec<Vec<u8>> {
+fn outputs_log(sent: &Vec<FOut>, discarded: &Vec<Reply<FMsg>>, events: &Vec<Obs>) -> Vec<Vec<u8>> {
     let mut all = Vec::new();
     let mut head = Vec::new();
     put_u8(&mut head, LOG_OUTS);
@@ -205,9 +258,6 @@ fn outputs_log(sent: &Vec<SOut>, discarded: &Vec<Reply<SMsg>>, events: &Vec<Obs>
         put_obs(&mut b, *e);
         all.push(b);
     }
-    let mut end = Vec::new();
-    put_u8(&mut end, LOG_END);
-    all.push(end);
     all
 }
 
@@ -226,16 +276,22 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
+/// 1ラウンドに集めたもの。状態は時刻を付ける前の本体、読みはキーと値である。
+#[derive(Drop)]
+struct Gathered {
+    inbound: Vec<Inbound<FMsg>>,
+    replies: Vec<Reply<FMsg>>,
+    statuses: Vec<Vec<u8>>,
+    readings: Vec<(u64, u64)>,
+    responses: u64,
+}
+
 /// 時計の読みが `until` になるまで、入力を集める。最初の1つを待ち、その後は待たずに、届いている
-/// ものだけを集める。標準入力が閉じたら、真を返す。接続から届いた読みは、キーと値の組として
-/// `readings` に置く(時刻は、論理時間を進めた後に付ける)。
-fn collect(
-    h: &mut Host, until: u64, buffer: &mut [u8; BUFFER], inbound: &mut Vec<Inbound<SMsg>>,
-    replies: &mut Vec<Reply<SMsg>>, readings: &mut Vec<(u64, u64)>,
-) -> bool {
+/// ものだけを集める。標準入力が閉じたら、真を返す。
+fn collect(h: &mut Host, until: u64, buffer: &mut [u8; BUFFER], got: &mut Gathered) -> bool {
     let mut limit = until;
     loop {
-        if inbound.len() + readings.len() >= ROUND_MAX || replies.len() >= ROUND_MAX {
+        if got.inbound.len() + got.readings.len() >= ROUND_MAX || got.replies.len() + got.statuses.len() >= ROUND_MAX {
             return false;
         }
         let n = wait(h, limit, &mut buffer[..]);
@@ -255,35 +311,42 @@ fn collect(
             match u8_at(rest, 0) {
                 Some(1) => {
                     if let Some(i) = inbound_of(rest) {
-                        inbound.push(i);
+                        got.inbound.push(i);
                     }
                 }
                 Some(2) => {
                     if let Some(r) = reply_of(rest) {
-                        replies.push(r);
+                        got.replies.push(r);
                     }
                 }
                 Some(3) => return true,
                 _ => {}
             }
         } else if source == 1 {
-            if let Some(r) = status_of(rest) {
-                replies.push(r);
+            if rest.len() == 24 {
+                let mut b = Vec::new();
+                for x in rest.iter() {
+                    b.push(*x);
+                }
+                got.statuses.push(b);
             }
         } else if source == 2 {
-            if rest.len() == 16 {
-                match (u64_at(rest, 0), u64_at(rest, 8)) {
-                    (Some(k), Some(v)) => {
-                        if k < 2 {
-                            readings.push((k, v));
-                        }
+            if rest.len() > 16 {
+                if let Some(i) = reading_of(&rest[16..], 0) {
+                    match i.msg {
+                        FMsg::Reading(k, v, _) => got.readings.push((k, v)),
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
-        } else if source == 3 {
-            if let Some(r) = result_of(rest) {
-                replies.push(r);
+        } else if source == 4 {
+            if let Some(r) = pong_of(rest) {
+                got.replies.push(r);
+            }
+        } else if source == 5 {
+            if let Some(r) = response_of(rest) {
+                got.replies.push(r);
+                got.responses = plus(got.responses, 1);
             }
         }
         limit = 0;
@@ -291,7 +354,7 @@ fn collect(
 }
 
 /// 入力ログに、ラウンドの入力を書く: 幅と数の本体、効果の結果、外からの入力。
-fn log_round(h: &mut Host, r: &Round<SMsg>) -> bool {
+fn log_round(h: &mut Host, r: &Round<FMsg>) -> bool {
     let mut head = Vec::new();
     put_u8(&mut head, LOG_ROUND);
     put_u64(&mut head, r.dt);
@@ -311,66 +374,170 @@ fn log_round(h: &mut Host, r: &Round<SMsg>) -> bool {
     ok
 }
 
-/// 出力を実行する。どれも標準出力に書き、効果の要求は実行する。
-fn hand_out(h: &mut Host, sent: &Vec<SOut>, stamp: u64, time: u64) -> bool {
+/// 効果の要求を1つ実行する。
+fn execute(h: &mut Host, o: &FOut) {
+    match o {
+        FOut::Open(w, g) => {
+            if *w == LINK {
+                let _ = start(h, 0, *w as u64, *g);
+            }
+        }
+        FOut::Send(_, g, _, _) => {
+            let body = ws_text(o);
+            let _ = send_message(h, *g, 1, body.as_slice());
+        }
+        FOut::Ping(_, g, n) => {
+            let _ = ping(h, *g, *n);
+        }
+        FOut::Command(w, g, s, _, _) => {
+            let body = http_request(o);
+            let _ = request(h, *w as u64, *g, *s, body.as_slice());
+        }
+        FOut::Once(w, g, s, _, _) => {
+            let body = http_request(o);
+            let _ = request(h, *w as u64, *g, *s, body.as_slice());
+        }
+        FOut::Cancel(w, g, s) => abort(h, *w as u64, *g, *s),
+        _ => {}
+    }
+}
+
+/// 出力を1つ、時計の読みと論理時刻を付けて標準出力に書く。
+fn emit_out(h: &mut Host, o: &FOut, stamp: u64, time: u64) -> bool {
+    let mut b = Vec::new();
+    put_u8(&mut b, OUT);
+    put_u64(&mut b, stamp);
+    put_u64(&mut b, time);
+    put_out(&mut b, o);
+    emit(h, b.as_slice())
+}
+
+/// 外界へ渡す出力、破棄した結果、(有効なら)観測イベントを渡す。出力はどれも標準出力に書き、効果の
+/// 要求は、`effects` が真のときだけ実行する(復旧で渡し直す効果は、アプリケーションの決めで別に
+/// 扱う)。失敗すれば、その終了コード。
+fn hand_out(
+    h: &mut Host, sent: &Vec<FOut>, discarded: &Vec<Reply<FMsg>>, events: &Vec<Obs>, stamp: u64, time: u64,
+    trace: bool, effects: bool,
+) -> u64 {
     for o in sent.iter() {
+        if is_effect(o) {
+            if effects {
+                if !emit_out(h, o, stamp, time) {
+                    return 4;
+                }
+                execute(h, o);
+            }
+        } else if !emit_out(h, o, stamp, time) {
+            return 4;
+        }
+    }
+    for x in discarded.iter() {
         let mut b = Vec::new();
-        put_u8(&mut b, OUT);
+        put_u8(&mut b, DISCARDED);
         put_u64(&mut b, stamp);
         put_u64(&mut b, time);
-        put_out(&mut b, o);
+        put_reply(&mut b, x);
         if !emit(h, b.as_slice()) {
-            return false;
+            return 4;
         }
-        if is_effect(o) {
-            match o {
-                SOut::Open(w, g) => {
-                    if *w < 2 {
-                        let _ = start(h, *w as u64, *w as u64, *g);
-                    }
-                }
-                _ => {
-                    let mut body = Vec::new();
-                    put_out(&mut body, o);
-                    let _ = put(h, 1, body.as_slice());
-                }
+    }
+    if trace {
+        for e in events.iter() {
+            let mut b = Vec::new();
+            put_u8(&mut b, EVENT);
+            put_u64(&mut b, stamp);
+            put_u64(&mut b, time);
+            put_obs(&mut b, *e);
+            if !emit(h, b.as_slice()) {
+                return 4;
             }
         }
     }
-    true
+    0
 }
 
-/// ラウンドを続ける。標準入力が閉じたら、そのラウンドを行ってから 0 で終わる。
-fn run(h: &mut Host, trace: bool, logging: bool) -> Ending {
-    let mut d = Driver::new();
+/// ラウンドの出力を入力ログに書き、終わりの本体を置いて、ファイルへ書き出す(永続にはしない)。
+/// 外界へ渡し終えた後に書くので、これがそのラウンドの「渡し終えた」の印になる。
+fn log_outputs(h: &mut Host, sent: &Vec<FOut>, discarded: &Vec<Reply<FMsg>>, events: &Vec<Obs>) -> bool {
+    let mut ok = true;
+    for b in outputs_log(sent, discarded, events).iter() {
+        ok = record(h, b.as_slice(), false) && ok;
+    }
+    let mut end = Vec::new();
+    put_u8(&mut end, LOG_END);
+    record(h, end.as_slice(), true) && ok
+}
+
+/// ラウンドを続ける。標準入力が閉じたら、そのラウンドを行ってから 0 で終わる。`first` は最初の
+/// ラウンドに入れる効果の結果(復旧で入れる「分からない」と「失われた」)、`first_starts` は最初の
+/// ラウンドで始める世代、`base` は時計の起点である。
+///
+/// 入力ログが有効なら、先に書く規則を守る(docs/phase5a.md §15.1)。ラウンドの入力をログに書き、
+/// ラウンドを行い、入力か外界へ渡すものがあれば、ログを永続にしてから(`sync`)外界へ渡す。
+/// 渡し終えたら、出力をログに書く。
+fn run(
+    h: &mut Host, d: Driver, first: Vec<Reply<FMsg>>, first_starts: Vec<(usize, u64)>, base: u64, trace: bool,
+    logging: bool,
+) -> Ending {
+    let mut d = d;
     let mut buffer = [0u8; BUFFER];
-    let mut more = false;
-    let mut starts: Vec<(usize, u64)> = Vec::new();
+    // 最初のラウンドは必ず行う(init はそこで走る)。
+    let mut more = true;
+    let mut carried = first;
+    let mut starts = first_starts;
     let mut rounds: u64 = 0;
     loop {
-        let until = wake(&d, clock(h), more || starts.len() > 0);
-        let mut got = Vec::new();
+        let until = wake(&d, reading_at(h, base), more || !starts.is_empty() || !carried.is_empty());
+        let mut got = Gathered {
+            inbound: Vec::new(),
+            replies: replace(&mut carried, Vec::new()),
+            statuses: Vec::new(),
+            readings: Vec::new(),
+            responses: 0,
+        };
+        let closed = collect(h, raw(until, base), &mut buffer, &mut got);
+        let dt = d.dt_for(reading_at(h, base));
+        let t = plus(d.time(), dt);
+        let due = match d.next_due() {
+            None => false,
+            Some(x) => x <= t,
+        };
+        let busy = !got.inbound.is_empty() || !got.replies.is_empty() || !got.statuses.is_empty() || !got.readings.is_empty();
+        if !(busy || closed || more || due || d.pending() || !starts.is_empty()) {
+            // 何も起きないラウンドは行わない。論理時刻は、次のラウンドでまとめて進む。
+            continue;
+        }
         let mut replies = Vec::new();
-        let mut readings = Vec::new();
-        let closed = collect(h, until, &mut buffer, &mut got, &mut replies, &mut readings);
-        let dt = d.dt_for(clock(h));
-        let now = d.time();
-        let t = if now < 18446744073709551615 - dt { now + dt } else { now };
+        for b in got.statuses.iter() {
+            if let Some(r) = status_of(b.as_slice(), t) {
+                replies.push(r);
+            }
+        }
+        let mut rest = replace(&mut got.replies, Vec::new());
+        while rest.len() > 0 {
+            replies.push(rest.remove(0));
+        }
         let mut inbound = Vec::new();
-        for p in starts.iter() {
-            inbound.push(Inbound { policy: Policy::Keep, key: 0, worker: p.0, msg: SMsg::Start(p.1, t) });
+        let begin = replace(&mut starts, Vec::new());
+        for p in begin.iter() {
+            if p.0 == LINK {
+                inbound.push(kept(LINK, FMsg::Start(p.1, t)));
+            } else {
+                let x = seed(h);
+                inbound.push(kept(PACER, FMsg::Seed(x)));
+            }
         }
-        starts = Vec::new();
-        let mut got = got;
-        while got.len() > 0 {
-            let i = got.remove(0);
-            inbound.push(i);
+        let mut outside = replace(&mut got.inbound, Vec::new());
+        while outside.len() > 0 {
+            inbound.push(outside.remove(0));
         }
-        for p in readings.iter() {
+        for p in got.readings.iter() {
             if p.0 < 2 {
                 inbound.push(reading(p.0, p.1, t));
             }
         }
+        let inputs = !replies.is_empty() || !inbound.is_empty();
+        let responses = got.responses;
         let r = Round { dt: dt, replies: replies, inbound: inbound };
         if logging && !log_round(h, &r) {
             return Ending { status: 5, rounds: rounds, dropped: d.dropped() };
@@ -380,53 +547,24 @@ fn run(h: &mut Host, trace: bool, logging: bool) -> Ending {
         if !ok {
             return Ending { status: 3, rounds: rounds, dropped: d.dropped() };
         }
-        if rounds < 18446744073709551615 {
-            rounds += 1;
-        }
+        rounds = plus(rounds, 1);
         let sent = d.take_sent();
         let discarded = d.take_discarded();
         let events = d.take_events();
         more = begun(&events) >= TICKS;
         starting(&events, &mut starts);
+        if logging && (inputs || !sent.is_empty() || !discarded.is_empty()) && !sync(h, requests_in(&sent), responses) {
+            return Ending { status: 5, rounds: rounds, dropped: d.dropped() };
+        }
         let halted = ending(h, &events);
-        let stamp = clock(h);
+        let stamp = reading_at(h, base);
         let time = d.time();
-        if !hand_out(h, &sent, stamp, time) {
-            return Ending { status: 4, rounds: rounds, dropped: d.dropped() };
+        let status = hand_out(h, &sent, &discarded, &events, stamp, time, trace, true);
+        if status != 0 {
+            return Ending { status: status, rounds: rounds, dropped: d.dropped() };
         }
-        for x in discarded.iter() {
-            let mut b = Vec::new();
-            put_u8(&mut b, DISCARDED);
-            put_u64(&mut b, stamp);
-            put_u64(&mut b, time);
-            put_reply(&mut b, x);
-            if !emit(h, b.as_slice()) {
-                return Ending { status: 4, rounds: rounds, dropped: d.dropped() };
-            }
-        }
-        if trace {
-            for e in events.iter() {
-                let mut b = Vec::new();
-                put_u8(&mut b, EVENT);
-                put_u64(&mut b, stamp);
-                put_u64(&mut b, time);
-                put_obs(&mut b, *e);
-                if !emit(h, b.as_slice()) {
-                    return Ending { status: 4, rounds: rounds, dropped: d.dropped() };
-                }
-            }
-        }
-        if logging {
-            let all = outputs_log(&sent, &discarded, &events);
-            let mut ok = true;
-            let mut i = 0;
-            while i < all.len() {
-                ok = record(h, all[i].as_slice(), i + 1 == all.len()) && ok;
-                i += 1;
-            }
-            if !ok {
-                return Ending { status: 5, rounds: rounds, dropped: d.dropped() };
-            }
+        if logging && !log_outputs(h, &sent, &discarded, &events) {
+            return Ending { status: 5, rounds: rounds, dropped: d.dropped() };
         }
         if halted {
             return Ending { status: 8, rounds: rounds, dropped: d.dropped() };
@@ -455,29 +593,30 @@ fn next_body(h: &mut Host, buffer: &mut [u8; BUFFER], tagged: bool) -> Option<Ve
     Some(b)
 }
 
-/// ラウンドの入力を1つ読む。入力が終われば (無し, 0)、形が崩れていれば (無し, 7)。
-fn read_round(h: &mut Host, buffer: &mut [u8; BUFFER], tagged: bool) -> (Option<Round<SMsg>>, u64) {
+/// ラウンドの入力を1つ読む。入力がそこで終わっていれば(途中で切れていれば)無し。形が崩れて
+/// いれば、偽と無し。
+fn read_round(h: &mut Host, buffer: &mut [u8; BUFFER], tagged: bool) -> (bool, Option<Round<FMsg>>) {
     let head = match next_body(h, buffer, tagged) {
-        None => return (None, 0),
+        None => return (true, None),
         Some(b) => b,
     };
     if u8_at(head.as_slice(), 0) != Some(LOG_ROUND) {
-        return (None, 7);
+        return (false, None);
     }
     let (dt, nr, ni) = match (u64_at(head.as_slice(), 1), u64_at(head.as_slice(), 9), u64_at(head.as_slice(), 17)) {
         (Some(a), Some(b), Some(c)) => (a, b, c),
-        _ => return (None, 7),
+        _ => return (false, None),
     };
     if nr > ROUND_MAX as u64 || ni > ROUND_MAX as u64 {
-        return (None, 7);
+        return (false, None);
     }
     let mut replies = Vec::new();
     let mut k: u64 = 0;
     while k < nr {
         match next_body(h, buffer, tagged) {
-            None => return (None, 7),
+            None => return (true, None),
             Some(b) => match reply_of(b.as_slice()) {
-                None => return (None, 7),
+                None => return (false, None),
                 Some(r) => replies.push(r),
             },
         }
@@ -487,31 +626,34 @@ fn read_round(h: &mut Host, buffer: &mut [u8; BUFFER], tagged: bool) -> (Option<
     let mut k: u64 = 0;
     while k < ni {
         match next_body(h, buffer, tagged) {
-            None => return (None, 7),
+            None => return (true, None),
             Some(b) => match inbound_of(b.as_slice()) {
-                None => return (None, 7),
+                None => return (false, None),
                 Some(i) => inbound.push(i),
             },
         }
         k += 1;
     }
-    (Some(Round { dt: dt, replies: replies, inbound: inbound }), 0)
+    (true, Some(Round { dt: dt, replies: replies, inbound: inbound }))
 }
 
 /// 入力ログを再生する(`served` が偽)か、ポート形態で別のプロセスに駆動される(`served` が真)。
 ///
 /// どちらも、ラウンドの入力を読んで同じラウンドを行う。再生は、その出力を符号化したものが、ログに
 /// 書かれた出力と同じかを、ラウンドごとに確かめる(設計書 §6.6 の「入力ログと再生」、T-22)。外界
-/// へは何も渡さない。ポート形態は、その出力を標準出力に書く。要求と応答の形は、入力ログのラウンド
-/// の入力と出力と同じである。
+/// へは何も渡さない。ポート形態は、その出力と終わりの本体を標準出力に書く。要求と応答の形は、入力
+/// ログのラウンドの入力と出力と同じである。
 fn replay(h: &mut Host, served: bool) -> Ending {
     let mut d = Driver::new();
     let mut buffer = [0u8; BUFFER];
     let mut rounds: u64 = 0;
     loop {
-        let (r, code) = read_round(h, &mut buffer, served);
+        let (well, r) = read_round(h, &mut buffer, served);
+        if !well {
+            return Ending { status: 7, rounds: rounds, dropped: d.dropped() };
+        }
         let r = match r {
-            None => return Ending { status: code, rounds: rounds, dropped: d.dropped() },
+            None => return Ending { status: 0, rounds: rounds, dropped: d.dropped() },
             Some(r) => r,
         };
         let (next, ok) = d.round(r);
@@ -519,9 +661,7 @@ fn replay(h: &mut Host, served: bool) -> Ending {
         if !ok {
             return Ending { status: 3, rounds: rounds, dropped: d.dropped() };
         }
-        if rounds < 18446744073709551615 {
-            rounds += 1;
-        }
+        rounds = plus(rounds, 1);
         let sent = d.take_sent();
         let discarded = d.take_discarded();
         let events = d.take_events();
@@ -531,6 +671,11 @@ fn replay(h: &mut Host, served: bool) -> Ending {
                 if !emit(h, b.as_slice()) {
                     return Ending { status: 4, rounds: rounds, dropped: d.dropped() };
                 }
+            }
+            let mut end = Vec::new();
+            put_u8(&mut end, LOG_END);
+            if !emit(h, end.as_slice()) {
+                return Ending { status: 4, rounds: rounds, dropped: d.dropped() };
             }
         } else {
             let mut differs = false;
@@ -544,9 +689,176 @@ fn replay(h: &mut Host, served: bool) -> Ending {
                     }
                 }
             }
+            match next_body(h, &mut buffer, false) {
+                None => return Ending { status: 7, rounds: rounds, dropped: d.dropped() },
+                Some(end) => {
+                    if u8_at(end.as_slice(), 0) != Some(LOG_END) {
+                        differs = true;
+                    }
+                }
+            }
             note(h, if differs { 1 } else { 0 });
         }
     }
+}
+
+/// 落ちた後の復旧(docs/phase5a.md §15.3、§16)。`runtime/shell` の `recover` と同じ手順である。
+///
+/// 1. 各ラウンドの入力を読み、その効果の結果を、済んでいない効果の列から除く(`settle`)。ラウンドを
+///    行い、外界へ渡した出力を列に反映する(`issue`)。出力がログに書かれたものと同じかを確かめる。
+///    違えば 9 で終わる。接続のアクターの、開いた(`Open` を渡した)まま終わっていない世代を覚える。
+/// 2. 最後のラウンドの出力がログに無ければ、そのラウンドは渡し終えたか分からない。
+/// 3. ログを使った部分までに切り詰め、永続にし、追記で開いて、入力を起こす(`resume`)。
+/// 4. 渡し終えたか分からないラウンドの、効果の要求でない出力と破棄を、もう一度渡す。その出力を
+///    ログに書く。
+/// 5. 済んでいない効果ごとに、アプリケーションの決め(`lost`)を実行する。渡し直す効果は、同じ
+///    本体(同じ識別子)で実行する。知らせる結果は、最初のラウンドの効果の結果にする。
+/// 6. 開いたまま終わっていない接続の世代には、その接続はもう無いので、`Lost(RESTARTED)` を最初の
+///    ラウンドの効果の結果にする(5 で同じ世代へ知らせていなければ)。アクターは失敗し、Supervisor
+///    が予算の範囲で再起動し、通常の手順で開き直す(docs/phase5a.md §15.7)。
+/// 7. 最後のラウンドで init が成功した世代には、最初のラウンドで `Start` か `Seed` を入れる。
+/// 8. 復旧の枠を出し、時計の起点を最後の論理時刻に当てて(`Driver::anchor`)、ラウンドを続ける。
+fn recover(h: &mut Host, trace: bool) -> Ending {
+    let mut d = Driver::new();
+    let mut buffer = [0u8; BUFFER];
+    let mut open: Vec<FOut> = Vec::new();
+    let mut bodies: u64 = 0;
+    let mut rounds: u64 = 0;
+    let mut marked = true;
+    let mut link: Option<u64> = None;
+    let mut last_sent: Vec<FOut> = Vec::new();
+    let mut last_discarded: Vec<Reply<FMsg>> = Vec::new();
+    let mut last_events: Vec<Obs> = Vec::new();
+    loop {
+        let (well, got) = read_round(h, &mut buffer, false);
+        if !well {
+            return Ending { status: 7, rounds: rounds, dropped: d.dropped() };
+        }
+        let r = match got {
+            None => break,
+            Some(r) => r,
+        };
+        for x in r.replies.iter() {
+            open = settle(x, open);
+        }
+        let inputs = plus(1, plus(r.replies.len() as u64, r.inbound.len() as u64));
+        let (next, ok) = d.round(r);
+        d = next;
+        if !ok {
+            return Ending { status: 3, rounds: rounds, dropped: d.dropped() };
+        }
+        let sent = d.take_sent();
+        let discarded = d.take_discarded();
+        let events = d.take_events();
+        for o in sent.iter() {
+            open = issue(o, open);
+            if let FOut::Open(w, g) = o {
+                if *w == LINK {
+                    link = Some(*g);
+                }
+            }
+        }
+        for e in events.iter() {
+            if let Obs::Exited(w, g, _) = e {
+                if *w == LINK && link == Some(*g) {
+                    link = None;
+                }
+            }
+        }
+        rounds = plus(rounds, 1);
+        let want = outputs_log(&sent, &discarded, &events);
+        let mut complete = true;
+        for w in want.iter() {
+            if complete {
+                match next_body(h, &mut buffer, false) {
+                    None => complete = false,
+                    Some(got) => {
+                        if !same(got.as_slice(), w.as_slice()) {
+                            return Ending { status: 9, rounds: rounds, dropped: d.dropped() };
+                        }
+                    }
+                }
+            }
+        }
+        if complete {
+            match next_body(h, &mut buffer, false) {
+                None => complete = false,
+                Some(end) => {
+                    if u8_at(end.as_slice(), 0) != Some(LOG_END) {
+                        return Ending { status: 9, rounds: rounds, dropped: d.dropped() };
+                    }
+                }
+            }
+        }
+        last_sent = sent;
+        last_discarded = discarded;
+        last_events = events;
+        if !complete {
+            bodies = plus(bodies, inputs);
+            marked = false;
+            break;
+        }
+        bodies = plus(bodies, plus(inputs, plus(want.len() as u64, 1)));
+    }
+    if !resume(h, bodies) {
+        return Ending { status: 5, rounds: rounds, dropped: d.dropped() };
+    }
+    let base = d.anchor();
+    let stamp = reading_at(h, base);
+    let time = d.time();
+    if !marked {
+        let status = hand_out(h, &last_sent, &last_discarded, &last_events, stamp, time, trace, false);
+        if status != 0 {
+            return Ending { status: status, rounds: rounds, dropped: d.dropped() };
+        }
+        if !log_outputs(h, &last_sent, &last_discarded, &last_events) {
+            return Ending { status: 5, rounds: rounds, dropped: d.dropped() };
+        }
+    }
+    let mut told: Vec<Reply<FMsg>> = Vec::new();
+    let mut retried: u64 = 0;
+    for o in open.iter() {
+        match lost(o) {
+            Lost::Retry => {
+                if !emit_out(h, o, stamp, time) {
+                    return Ending { status: 4, rounds: rounds, dropped: d.dropped() };
+                }
+                execute(h, o);
+                retried = plus(retried, 1);
+            }
+            Lost::Tell(r) => told.push(r),
+        }
+    }
+    let mut cut: u64 = 18446744073709551615;
+    if let Some(g) = link {
+        cut = g;
+        let mut known = false;
+        for r in told.iter() {
+            if r.worker == LINK && r.generation == g {
+                known = true;
+            }
+        }
+        if !known {
+            told.push(Reply { worker: LINK, generation: g, msg: FMsg::Lost(RESTARTED) });
+        }
+    }
+    let mut starts: Vec<(usize, u64)> = Vec::new();
+    starting(&last_events, &mut starts);
+    let mut b = Vec::new();
+    put_u8(&mut b, RECOVERED);
+    put_u64(&mut b, stamp);
+    put_u64(&mut b, time);
+    put_u64(&mut b, rounds);
+    put_u64(&mut b, open.len() as u64);
+    put_u64(&mut b, retried);
+    put_u64(&mut b, told.len() as u64);
+    put_u64(&mut b, if marked { 0 } else { 1 });
+    put_u64(&mut b, cut);
+    if !emit(h, b.as_slice()) {
+        return Ending { status: 4, rounds: rounds, dropped: d.dropped() };
+    }
+    let e = run(h, d, told, starts, base, trace, true);
+    Ending { status: e.status, rounds: plus(rounds, e.rounds), dropped: e.dropped }
 }
 
 /// 接続を1度だけ開く(設計書 §6.6 の「公開の認証局を信頼の元にすること」の確認)。開いた結果を
@@ -557,8 +869,7 @@ fn probe(h: &mut Host) -> u64 {
         return 6;
     }
     let mut buffer = [0u8; BUFFER];
-    let now = clock(h);
-    let until = if now < 18446744073709551615 - 10000000000 { now + 10000000000 } else { now };
+    let until = plus(clock(h), 10000000000);
     loop {
         if clock(h) >= until {
             stop(h, 0, 0);
@@ -570,7 +881,6 @@ fn probe(h: &mut Host) -> u64 {
             return 9;
         }
         if n > BUFFER as u64 {
-            // 標準入力が閉じた(確認では読まない)。
             continue;
         }
         let body = &buffer[0..n as usize];
@@ -590,39 +900,4 @@ fn probe(h: &mut Host) -> u64 {
             return if code == 0 { 0 } else if code < 200 { 20 + code } else { 255 };
         }
     }
-}
-
-/// refine/ の筋書き(`run_sensors`。契約は `sensors_run`)を行い、外界へ渡した出力、破棄した結果、
-/// 観測イベントを、殻と同じ枠で標準出力に書く。
-fn script(h: &mut Host) -> u64 {
-    let mut s: Adapter<SMsg, SOut, SSt> = run_sensors();
-    let sent = s.take_sent();
-    let discarded = s.take_discarded();
-    let events = s.take_events();
-    let time = s.time();
-    for o in sent.iter() {
-        let mut b = Vec::new();
-        put_u8(&mut b, OUT);
-        put_u64(&mut b, 0);
-        put_u64(&mut b, time);
-        put_out(&mut b, o);
-        let _ = emit(h, b.as_slice());
-    }
-    for x in discarded.iter() {
-        let mut b = Vec::new();
-        put_u8(&mut b, DISCARDED);
-        put_u64(&mut b, 0);
-        put_u64(&mut b, time);
-        put_reply(&mut b, x);
-        let _ = emit(h, b.as_slice());
-    }
-    for e in events.iter() {
-        let mut b = Vec::new();
-        put_u8(&mut b, EVENT);
-        put_u64(&mut b, 0);
-        put_u64(&mut b, time);
-        put_obs(&mut b, *e);
-        let _ = emit(h, b.as_slice());
-    }
-    0
 }

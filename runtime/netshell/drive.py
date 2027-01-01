@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""接続と子プロセスを持つ殻(`uar_netshell`)の試験(docs/phase5a.md §11、§12)。
+"""接続と子プロセスを持つ殻(`uar_netshell_sensors`。`sensors/`)の試験(docs/phase5a.md §11、§12)。
 
   drive.py BINARY links SCHEME CERTS     接続の監視: 切断を続け、再接続が予算に従い、エスカレーションすることを見る
   drive.py BINARY sample CERTS DIR       設計書 §12.2.1 のサンプルを、TLS の接続と子プロセスで動かし、ログを再生する

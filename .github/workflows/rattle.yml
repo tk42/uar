@@ -3,9 +3,10 @@ name: rattle
 # Builds the Rattle crates uar_kernel (runtime/kernel), uar_adapter
 # (runtime/adapter), uar_facade (runtime/facade), uar_jobs
 # (runtime/samples/jobs), uar_wire (runtime/wire), uar_timer
-# (runtime/samples/timer), uar_sensors (runtime/samples/sensors), and the
-# executables uar_shell (runtime/shell), uar_portform (runtime/port) and
-# uar_netshell (runtime/netshell) in the upstream Bazel workspace at a pinned commit, as the
+# (runtime/samples/timer), uar_sensors (runtime/samples/sensors), uar_feed
+# (runtime/samples/feed), and the executables uar_shell (runtime/shell),
+# uar_portform (runtime/port), uar_netshell (runtime/netshell) and
+# uar_netshell_sensors (runtime/netshell/sensors) in the upstream Bazel workspace at a pinned commit, as the
 # VM does (spike/rattle/vm.sh). The build checks the contracts, the theorem and
 # the typing of each crate; a proof that does not go through fails it.
 #
@@ -187,9 +188,10 @@ jobs:
             //uar/runtime/kernel:uar_kernel //uar/runtime/adapter:uar_adapter \
             //uar/runtime/facade:uar_facade //uar/runtime/samples/jobs:uar_jobs \
             //uar/runtime/wire:uar_wire //uar/runtime/samples/timer:uar_timer \
-            //uar/runtime/samples/sensors:uar_sensors \
+            //uar/runtime/samples/sensors:uar_sensors //uar/runtime/samples/feed:uar_feed \
             //uar/runtime/shell:uar_shell //uar/runtime/port:uar_portform \
-            //uar/runtime/netshell:uar_netshell 2>&1 | tee "$RUNNER_TEMP/build.log"
+            //uar/runtime/netshell:uar_netshell \
+            //uar/runtime/netshell/sensors:uar_netshell_sensors 2>&1 | tee "$RUNNER_TEMP/build.log"
           echo "seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
           # Whether any action ran here, rather than coming from the disk cache.
           grep -E '^INFO: [0-9]+ process' "$RUNNER_TEMP/build.log" |
