@@ -23,8 +23,8 @@ deadline=$((SECONDS + budget))
 self=$(realpath "$0")
 
 # The longest that each whole stage may take on a runner (4 vCPU), in seconds: about twice what it
-# took on 2027-01-01 (stage 0 13 minutes, stage 2 44, stage 3 9, stage 4 5, stage 5 4; stage 1 took
-# 3 hours 16 minutes). A stage starts only if this much time is left. Stage 1 is not listed: it may
+# took on 2027-01-01 (stage 0 13 minutes, stage 2 44, stage 3 9, stage 4 5, stage 5 3; stage 1 took
+# 3 hours 4 minutes). A stage starts only if this much time is left. Stage 1 is not listed: it may
 # stop at any step.
 declare -A need=([0]=1800 [2]=5400 [3]=1200 [4]=900 [5]=600)
 

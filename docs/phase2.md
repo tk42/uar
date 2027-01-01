@@ -22,7 +22,7 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 | --- | --- | --- | --- | --- |
 | モデル | `proofs/` | 単項 | 抽象的な型 `S.Worker` の値。状態は関数 `S.Worker → …` | GitHub Actions |
 | ネイティブな数の上の Kernel | `refine/` | ネイティブ | 列の中の位置。状態は列 | GitHub Actions |
-| 実装 | Rattle(`runtime/kernel`) | `u64`、`usize` | `Vec` の添字 | VM |
+| 実装 | Rattle(`runtime/kernel`) | `u64`、`usize` | `Vec` の添字 | GitHub Actions(§5)、VM |
 
 - Kernel の関数は、モデルの手続きを、同じ場合分けのまま書き直したものである。名前はモデルの名前に `c_` を付けた。
 - Rattle の契約は、この層の関数に対して述べる。この層は Rattle の契約が見る型(ネイティブな数、列、`Option`、`Bool`)だけで書いてある。deliver では、層の定義の式を補題にしてタクティクの規則に加えると、契約の証明は既定のタクティクが解いた(§2.1)。
@@ -380,7 +380,7 @@ escalate の契約が `c_climb` を使うのは、`refine/` が escalate(s) を�
 
 ## 3. まだ確かめていないこと
 
-- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick の入力の4つと、tick を除くホスト操作である(§2.1〜§2.4)。ホストから見た tick(`op_tick`)は、Rattle の側にはまだ無い。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。Rattle の側は GitHub Actions では検査されず、VM でだけビルドする。
+- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick の入力の4つと、tick を除くホスト操作である(§2.1〜§2.4)。ホストから見た tick(`op_tick`)は、Rattle の側にはまだ無い。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。
 - **アクターの対応。** ホストから見た tick の定理は、Kernel の側のアクターとモデルのアクターが同じことをする(`ActSim`)と仮定する。Kernel の側のアクターからモデルのアクターを作ることはしていない。作るには、位置からワーカーへの逆の番号付けと、送信の宛先がメッセージを受け付けるという証明(モデルの `Call` が持つ)が要る。Kernel は受け付けるかを確かめない。
 - **番号付けを作ること。** `Frame` は例の木について手で作った。設定(ツリーの宣言)から `Spec` と `Frame` を作り、モデルの整形式性(`WellFormed`)を示すことは、まだしていない。
 - **モデルの性質を実装へ移すこと。** Phase 1 の定理(I-1〜I-12 など)はモデルの状態について述べてある。`Sim` を通して Kernel の状態についての言明にすることは、まだしていない。
@@ -390,3 +390,21 @@ escalate の契約が `c_climb` を使うのは、`refine/` が escalate(s) を�
 1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick の入力の4つと、tick を除くホスト操作を書いた(§2.1〜§2.4)。次は、ホストから見た tick(`op_tick`)を、同じ方法で Rattle の側に書く。
 2. Kernel の手続き、ホスト操作、操作の列は、すべて `refine/` に書いて一致を証明した。
 3. 設定から `Spec` と `Frame` を作る。
+
+## 5. GitHub Actions での Rattle の側の検査
+
+Rattle の側も、GitHub Actions のワークフロー `rattle`(`.github/workflows/rattle.yml`)で検査する。上流を固定したコミット(`3237c14`)で取得し、`spike/rattle/vm.sh sync` と同じ配置を `infra/ci/rattle-layout.sh` で作って、上流のワークスペースで `bazel build //uar/runtime/kernel:uar_kernel` を実行する。契約、定理、型付けの検査はこのビルドに含まれ、1つでも通らなければ失敗する。`runtime/`、`refine/`、`proofs/`、`spike/rattle/` を変える push と pull request で動く。
+
+- **コンパイラ。** 上流はコンパイラのバイナリを配布していないので、ランナーでブートストラップ(`rattle/bootstrap.sh` の Stage 0〜5)を行う。標準のランナーのジョブは6時間で止まるので、`infra/ci/rattle-bootstrap.sh` が段階を時間の内に進められるだけ進め、残りを次のジョブに渡す(最大4ジョブ、`.github/workflows/rattle-bootstrap.yml`)。Stage 1 は途中から続けられる。ほかの段階は、残りの時間が足りなければ次のジョブで初めから行う。できた `build/rattle` は、固定したコミットを鍵にして actions/cache に置き、次からはブートストラップを行わない。7日使われないキャッシュは消されるので、週に1回ワークフローを動かす。
+- **Bazel のキャッシュ。** リポジトリキャッシュとディスクキャッシュを actions/cache に置く。鍵は、固定したコミットと、`uar/` が足すモジュール(`spike/rattle/*/NAME.MODULE.bazel` と `Cargo.lock`)である。ディスクキャッシュは圧縮して約 1.5 GB ある。すべての結果がキャッシュから得られた実行では、保存し直さない。
+- **ミュータント。** `runtime/negative/mutants.sh` は、Actions のタブから入力 `mutants` を付けて起動したときだけ動かす。87通りを4つのランナーに分けて同時に動かす。1つでも受理されれば失敗する。
+- **ディスクとメモリ。** 2027-01-01 のランナーのイメージは、ディスクに 89 GB の空きがあった。ブートストラップが使ったのは約 23 GB である。空きが 40 GB を切るときだけ、使わないツールチェーンを消す。メモリは 16 GiB なので、16 GiB のスワップを足す。
+
+**時間**(2027-01-01。AMD EPYC 7763、4 vCPU、16 GiB)。
+
+| 実行 | キャッシュ | 全体 | 内訳 |
+| --- | --- | --- | --- |
+| [53046616381](https://github.com/tk42/uar/actions/runs/53046616381) | なし | 4時間39分 | ブートストラップ 4時間18分(Stage 0 が13分、Stage 1 が3時間4分、Stage 2 が44分、Stage 3 が9分、Stage 4 が5分、Stage 5 が3分。2ジョブ)。`bazel build` 12分37秒(上流の標準ライブラリと論理の検査を含む74アクション) |
+| [53078500864](https://github.com/tk42/uar/actions/runs/53078500864) | あり | 2分 | `bazel build` 25秒(74アクションのうち66がディスクキャッシュから、8が Bazel の内部のもの) |
+
+ブートストラップは VM(12 vCPU)の 4時間8分とほぼ同じだった。この実行では、Stage 2 を次のジョブに回す見積もりが大きすぎたので、2ジョブになった。見積もりを直したので、同じ速さなら1ジョブに収まる。

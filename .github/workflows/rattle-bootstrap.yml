@@ -2,8 +2,8 @@ name: rattle-bootstrap
 
 # One part of the bootstrap of the Rattle compiler. rattle.yml calls this up
 # to four times in a row, since a job on a standard runner stops after six
-# hours. On 2027-01-01 the bootstrap took 4 hours 30 minutes on one, which
-# fits in the first part; a slower runner may need more. Each part goes on
+# hours. On 2027-01-01 the stages took 4 hours 18 minutes on one, which fits
+# in the first part; a slower runner may need more. Each part goes on
 # from the build/ folder that the one before it left
 # (infra/ci/rattle-bootstrap.sh). The part that ends puts build/rattle in the
 # cache, under a key that names the pinned commit.
