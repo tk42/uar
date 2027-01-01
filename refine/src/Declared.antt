@@ -467,25 +467,29 @@ mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) (ok : d_valid d ≡ 
 abbrev pub c_new_sup : CSup
 c_new_sup = record { up = true; history = [] }
 
-mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) where
-  abbrev pub c_new_worker : CWorker Msg St Code
-  c_new_worker = record { gen = zero; life = c_live created [] (c_empties d.count) }
+-- a new worker among `n` workers: created, no messages, an empty slot for each
+abbrev pub c_new_worker : {Msg St Code : Type 0} → ℕ → CWorker Msg St Code
+c_new_worker n = record { gen = zero; life = c_live created [] (c_empties n) }
 
-  abbrev pub c_init : CState Msg Out St Code
-  c_init = record {
-    phase = active;
-    now = zero;
-    seq = zero;
-    workers = c_copies d.count c_new_worker;
-    sups = c_copies d.nsups c_new_sup;
-    queue = upto d.count;
-    running = none;
-    outbox = []
-  }
+-- the first state of a kernel with `n` workers and `m` supervisors
+abbrev pub c_start : {Msg Out St Code : Type 0} → ℕ → ℕ → CState Msg Out St Code
+c_start n m = record {
+  phase = active;
+  now = zero;
+  seq = zero;
+  workers = c_copies n (c_new_worker n);
+  sups = c_copies m c_new_sup;
+  queue = upto n;
+  running = none;
+  outbox = []
+}
+
+abbrev pub c_init : {Msg Out St Code : Type 0} → Decl Msg Out St Code → CState Msg Out St Code
+c_init d = c_start d.count d.nsups
 
 mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) (ok : d_valid d ≡ true) where
   new-wsim : (w : Fin d.count)
-      → WSim (spec_of d) (frame_of d ok) w (c_new_worker d) ((init (spec_of d)).worker w)
+      → WSim (spec_of d) (frame_of d ok) w (c_new_worker d.count) ((init (spec_of d)).worker w)
   unfolding init LSim mb_up slot_up
   new-wsim w =
       (refl,
@@ -507,11 +511,11 @@ mod _ {Msg Out St Code : Type 0} (d : Decl Msg Out St Code) (ok : d_valid d ≡ 
     seq = refl;
     worker = λ w.
         subst (λ (cw : CWorker Msg St Code). WSim (spec_of d) (frame_of d ok) w cw ((init (spec_of d)).worker w))
-          (sym (copies-at d.count w.val (c_new_worker d) c_dead (is_lt w)))
+          (sym (copies-at d.count w.val (c_new_worker d.count) c_dead (is_lt w)))
           (new-wsim w);
     inside = λ w.
-        subst (λ (m : ℕ). w.val < m) (sym (length-copies d.count (c_new_worker d))) (is_lt w);
-    size = length-copies d.count (c_new_worker d);
+        subst (λ (m : ℕ). w.val < m) (sym (length-copies d.count (c_new_worker d.count))) (is_lt w);
+    size = length-copies d.count (c_new_worker d.count);
     sup = λ t.
         subst (λ (cs : CSup). SSim cs ((init (spec_of d)).sup t))
           (sym (copies-at d.nsups t.val c_new_sup c_sdead (is_lt t)))
