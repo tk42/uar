@@ -1,0 +1,353 @@
+-- refine/ のホストから見た tick と操作の列(`uar_refine.Actors`、`uar_refine.Operate`)の
+-- 定義の式と、それが使う補題。
+--
+-- `Equations.antt` と同じく、定義の式を1つずつ補題にし、`Lib.antt` でタクティクの規則に
+-- 加える。
+from RattleGenerated.Prelude use ThisTarget
+mod Operate ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+from native.List use get_or, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Host use
+    InitAnswer, StepAnswer, answer_err, answer_fail, answer_next, answer_ok, answer_stop
+from uar.Uar.Io use
+    EmitResult, HostOut, SendResult, StepResult, fail, init_err, init_ok, next, stop_self, tick_idle,
+    tick_progress, tick_stopped
+from uar.Uar.Types use Phase, StopReason, active, stopped, stopping
+from uar_refine.Kernel use CAcc, CDest, CObs, CState, CWorker, Config, c_dead
+from uar_refine.Ops use CResult, c_advance, c_drain, c_fresh, c_inject, c_shutdown
+from uar_refine.Tick use
+    CEvent, CInternal, CStepInput, c_ctx_emit_in, c_ctx_send_in, c_done, c_emit_result,
+    c_invalid, c_no_step, c_send_result, c_start_init, c_start_step, c_step, c_tick_begin,
+    c_tick_begin_in, c_tick_end_in
+from uar_refine.Watch use Shape
+from uar_refine.Actors use
+    CActors, CCall, c_apply, c_begins, c_body, c_call_emit, c_call_input, c_call_send,
+    c_init_result, c_reply, c_run, c_step_result, c_tick, c_tick_inputs, c_tick_out
+from uar_refine.Operate use
+    COp, c_after, c_answers, c_op_advance, c_op_drain, c_op_inject, c_op_shutdown, c_op_tick,
+    c_operate, c_perform, c_play
+from Rattle.uar_kernel.specs use gens, with_actors
+from Rattle.uar_kernel.crate.proofs.Supervision use append-nil
+
+-- ── 世代の列 ────────────────────────────────────────────────────────────────
+
+-- 世代を変えずにワーカーを書き換えても、世代の列は変わらない。Rattle の `get_mut` で
+-- ワーカーの中身を書き換えたときの形。
+pub gens-set :
+    {Msg St Code : Type 0} (ws : List (CWorker Msg St Code)) (x : ℕ) (v : CWorker Msg St Code)
+    → v.gen ≡ (get_or ws x c_dead).gen
+    → gens (set ws x v) ≡ gens ws
+unfolding gens
+gens-set [] x v h = refl
+gens-set (w ∷ ws) zero v h = ap (λ (g : ℕ). g ∷ gens ws) h
+gens-set (w ∷ ws) (suc x) v h = ap (λ (t : List ℕ). w.gen ∷ t) (gens-set ws x v h)
+
+-- ── 列 ──────────────────────────────────────────────────────────────────────
+
+app-assoc : {A : Type 0} (l m n : List A) → (l ++ m) ++ n ≡ l ++ (m ++ n)
+app-assoc [] m n = refl
+app-assoc {A = A} (y ∷ ys) m n = ap (λ (r : List A). y ∷ r) (app-assoc ys m n)
+
+-- ── アクターの答え ──────────────────────────────────────────────────────────
+
+pub init_result-ok : {St Code : Type 0} (st : St) → c_init_result {Code = Code} (answer_ok st) ≡ init_ok st
+unfolding c_init_result
+init_result-ok st = refl
+
+pub init_result-err : {St Code : Type 0} (c : Code) → c_init_result {St = St} (answer_err c) ≡ init_err c
+unfolding c_init_result
+init_result-err c = refl
+
+pub step_result-next : {St Code : Type 0} (st : St) → c_step_result {Code = Code} (answer_next st) ≡ next st
+unfolding c_step_result
+step_result-next st = refl
+
+pub step_result-stop : {St Code : Type 0} → c_step_result {St = St} {Code = Code} answer_stop ≡ stop_self
+unfolding c_step_result
+step_result-stop = refl
+
+pub step_result-fail : {St Code : Type 0} (c : Code) → c_step_result {St = St} (answer_fail c) ≡ fail c
+unfolding c_step_result
+step_result-fail c = refl
+
+-- ── TickBegin の答えから続く入力 ────────────────────────────────────────────
+
+pub call_input-send :
+    {Msg Out St Code : Type 0} (d : CDest) (m : Msg)
+    → c_call_input {Out = Out} {St = St} {Code = Code} (c_call_send d m) ≡ c_ctx_send_in d m
+unfolding c_call_input
+call_input-send d m = refl
+
+pub call_input-emit :
+    {Msg Out St Code : Type 0} (o : Out)
+    → c_call_input {Msg = Msg} {St = St} {Code = Code} (c_call_emit o) ≡ c_ctx_emit_in o
+unfolding c_call_input
+call_input-emit o = refl
+
+pub body-nil :
+    {Msg Out St Code : Type 0} (r : StepResult St Code)
+    → c_body {Msg = Msg} {Out = Out} [] r ≡ [ c_tick_end_in r ]
+unfolding c_body
+body-nil r = refl
+
+pub body-cons :
+    {Msg Out St Code : Type 0} (x : CCall Msg Out) (xs : List (CCall Msg Out)) (r : StepResult St Code)
+    → c_body (x ∷ xs) r ≡ c_call_input x ∷ c_body xs r
+unfolding c_body
+body-cons x xs r = refl
+
+pub reply-start_init :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (w g : ℕ)
+    → c_reply act (c_start_init w g) ≡ [ c_tick_end_in (c_init_result (act.on_init w g)) ]
+unfolding c_reply
+reply-start_init act w g = refl
+
+pub reply-start_step :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (w : ℕ) (st : St) (e : CEvent Msg Code)
+    → c_reply act (c_start_step w st e)
+      ≡ c_body (act.on_step w st e).0 (c_step_result (act.on_step w st e).1)
+unfolding c_reply
+reply-start_step act w st e = refl
+
+pub reply-no_step : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → c_reply act c_no_step ≡ []
+unfolding c_reply
+reply-no_step act = refl
+
+pub reply-send_result :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (r : SendResult Msg)
+    → c_reply act (c_send_result r) ≡ []
+unfolding c_reply
+reply-send_result act r = refl
+
+pub reply-emit_result :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (r : EmitResult Out)
+    → c_reply act (c_emit_result r) ≡ []
+unfolding c_reply
+reply-emit_result act r = refl
+
+pub reply-done : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → c_reply act c_done ≡ []
+unfolding c_reply
+reply-done act = refl
+
+pub reply-invalid : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → c_reply act c_invalid ≡ []
+unfolding c_reply
+reply-invalid act = refl
+
+pub begins-start_init :
+    {Msg Out St Code : Type 0} (w g : ℕ)
+    → c_begins {Msg = Msg} {Out = Out} {St = St} {Code = Code} (c_start_init w g) ≡ true
+unfolding c_begins
+begins-start_init w g = refl
+
+pub begins-start_step :
+    {Msg Out St Code : Type 0} (w : ℕ) (st : St) (e : CEvent Msg Code)
+    → c_begins {Out = Out} (c_start_step w st e) ≡ true
+unfolding c_begins
+begins-start_step w st e = refl
+
+pub begins-no_step :
+    {Msg Out St Code : Type 0} → c_begins {Msg = Msg} {Out = Out} {St = St} {Code = Code} c_no_step ≡ false
+unfolding c_begins
+begins-no_step = refl
+
+pub begins-send_result :
+    {Msg Out St Code : Type 0} (r : SendResult Msg)
+    → c_begins {Out = Out} {St = St} {Code = Code} (c_send_result r) ≡ false
+unfolding c_begins
+begins-send_result r = refl
+
+pub begins-emit_result :
+    {Msg Out St Code : Type 0} (r : EmitResult Out)
+    → c_begins {Msg = Msg} {St = St} {Code = Code} (c_emit_result r) ≡ false
+unfolding c_begins
+begins-emit_result r = refl
+
+pub begins-done :
+    {Msg Out St Code : Type 0} → c_begins {Msg = Msg} {Out = Out} {St = St} {Code = Code} c_done ≡ false
+unfolding c_begins
+begins-done = refl
+
+pub begins-invalid :
+    {Msg Out St Code : Type 0} → c_begins {Msg = Msg} {Out = Out} {St = St} {Code = Code} c_invalid ≡ false
+unfolding c_begins
+begins-invalid = refl
+
+pub tick_out-active :
+    {Msg Out : Type 0} (ran : Bool) → c_tick_out {Msg = Msg} {Out = Out} ran active ≡ cond ran tick_progress tick_idle
+unfolding c_tick_out
+tick_out-active ran = refl
+
+pub tick_out-stopping :
+    {Msg Out : Type 0} (ran : Bool) (r : StopReason)
+    → c_tick_out {Msg = Msg} {Out = Out} ran (stopping r) ≡ cond ran tick_progress tick_idle
+unfolding c_tick_out
+tick_out-stopping ran r = refl
+
+pub tick_out-stopped :
+    {Msg Out : Type 0} (ran : Bool) (r : StopReason)
+    → c_tick_out {Msg = Msg} {Out = Out} ran (stopped r) ≡ tick_stopped r
+unfolding c_tick_out
+tick_out-stopped ran r = refl
+
+-- ── 入力の列と tick ─────────────────────────────────────────────────────────
+
+pub apply-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (i : CStepInput Msg Out St Code) (a : CAcc Msg Out St Code)
+    → c_apply cfg sh cp i a
+      ≡ record { st = (c_step cfg sh cp i a.st).state; log = a.log ++ (c_step cfg sh cp i a.st).obs }
+unfolding c_apply
+apply-is cfg sh cp i a = refl
+
+pub run-nil :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (a : CAcc Msg Out St Code)
+    → c_run cfg sh cp [] a ≡ a
+unfolding c_run
+run-nil cfg sh cp a = refl
+
+pub run-cons :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (i : CStepInput Msg Out St Code) (ins : List (CStepInput Msg Out St Code)) (a : CAcc Msg Out St Code)
+    → c_run cfg sh cp (i ∷ ins) a ≡ c_run cfg sh cp ins (c_apply cfg sh cp i a)
+unfolding c_run
+run-cons cfg sh cp i ins a = refl
+
+pub tick_inputs-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (act : CActors Msg Out St Code) (c : CState Msg Out St Code)
+    → c_tick_inputs cfg sh cp act c ≡ c_tick_begin_in ∷ c_reply act (c_tick_begin sh cp c).out
+unfolding c_tick_inputs
+tick_inputs-is cfg sh cp act c = refl
+
+pub tick-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (act : CActors Msg Out St Code) (c : CState Msg Out St Code)
+    → c_tick cfg sh cp act c
+      ≡ record {
+          state = (c_run cfg sh cp (c_tick_inputs cfg sh cp act c) (c_fresh c)).st;
+          out =
+            c_tick_out (c_begins (c_tick_begin sh cp c).out)
+              (c_run cfg sh cp (c_tick_inputs cfg sh cp act c) (c_fresh c)).st.phase;
+          obs = (c_run cfg sh cp (c_tick_inputs cfg sh cp act c) (c_fresh c)).log
+        }
+unfolding c_tick
+tick-is cfg sh cp act c = refl
+
+-- 入力の列を行うと、それまでの観測イベントの後ろに、列の観測イベントが続く。
+run-shift :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (ins : List (CStepInput Msg Out St Code)) (s : CState Msg Out St Code) (l m : List (CObs Code))
+    → c_run cfg sh cp ins (record { st = s; log = l ++ m })
+      ≡ record {
+          st = (c_run cfg sh cp ins (record { st = s; log = m })).st;
+          log = l ++ (c_run cfg sh cp ins (record { st = s; log = m })).log
+        }
+unfolding c_run c_apply
+run-shift cfg sh cp [] s l m = refl
+run-shift {Msg = Msg} {Out = Out} {St = St} {Code = Code} cfg sh cp (i ∷ ins) s l m =
+    ap (λ (t : List (CObs Code)). c_run cfg sh cp ins (record { st = (c_step cfg sh cp i s).state; log = t }))
+      (app-assoc l m (c_step cfg sh cp i s).obs)
+    ∙ run-shift cfg sh cp ins (c_step cfg sh cp i s).state l (m ++ (c_step cfg sh cp i s).obs)
+
+-- ── 操作の列 ────────────────────────────────────────────────────────────────
+
+pub after-is :
+    {Msg Out St Code : Type 0} (r : CResult Msg Out St Code) (a : CAcc Msg Out St Code)
+    → c_after r a ≡ record { st = r.state; log = a.log ++ r.obs }
+unfolding c_after
+after-is r a = refl
+
+pub operate-tick :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (act : CActors Msg Out St Code) (c : CState Msg Out St Code)
+    → c_operate cfg sh cp (c_op_tick act) c ≡ c_tick cfg sh cp act c
+unfolding c_operate
+operate-tick cfg sh cp act c = refl
+
+pub operate-advance :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (dt : ℕ) (c : CState Msg Out St Code)
+    → c_operate cfg sh cp (c_op_advance dt) c ≡ c_advance cfg dt c
+unfolding c_operate
+operate-advance cfg sh cp dt c = refl
+
+pub operate-inject :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (r w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    → c_operate cfg sh cp (c_op_inject r w m) c ≡ c_inject cfg r w m c
+unfolding c_operate
+operate-inject cfg sh cp r w m c = refl
+
+pub operate-drain :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (c : CState Msg Out St Code)
+    → c_operate cfg sh cp c_op_drain c ≡ c_drain c
+unfolding c_operate
+operate-drain cfg sh cp c = refl
+
+pub operate-shutdown :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (c : CState Msg Out St Code)
+    → c_operate cfg sh cp c_op_shutdown c ≡ c_shutdown c
+unfolding c_operate
+operate-shutdown cfg sh cp c = refl
+
+-- 操作を Acc の上で行うことは、その状態から操作を行い、答えの観測イベントを足すことである。
+-- tick では、入力の列の観測イベントが、それまでの観測イベントの後ろに続く(`run-shift`)。
+pub perform-after :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (op : COp Msg Out St Code) (a : CAcc Msg Out St Code)
+    → c_perform cfg sh cp op a ≡ c_after (c_operate cfg sh cp op a.st) a
+unfolding c_perform c_after c_operate c_tick c_fresh
+perform-after {Code = Code} cfg sh cp (c_op_tick act) a =
+    ap (λ (t : List (CObs Code)). c_run cfg sh cp (c_tick_inputs cfg sh cp act a.st) (record { st = a.st; log = t }))
+      (sym (append-nil a.log))
+    ∙ run-shift cfg sh cp (c_tick_inputs cfg sh cp act a.st) a.st a.log []
+perform-after cfg sh cp (c_op_advance dt) a = refl
+perform-after cfg sh cp (c_op_inject r w m) a = refl
+perform-after cfg sh cp c_op_drain a = refl
+perform-after cfg sh cp c_op_shutdown a = refl
+
+pub play-nil :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (a : CAcc Msg Out St Code)
+    → c_play cfg sh cp [] a ≡ a
+unfolding c_play
+play-nil cfg sh cp a = refl
+
+pub play-cons :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (op : COp Msg Out St Code) (ops : List (COp Msg Out St Code)) (a : CAcc Msg Out St Code)
+    → c_play cfg sh cp (op ∷ ops) a ≡ c_play cfg sh cp ops (c_perform cfg sh cp op a)
+unfolding c_play
+play-cons cfg sh cp op ops a = refl
+
+pub answers-nil :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (a : CAcc Msg Out St Code)
+    → c_answers cfg sh cp [] a ≡ []
+unfolding c_answers
+answers-nil cfg sh cp a = refl
+
+pub answers-cons :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (op : COp Msg Out St Code) (ops : List (COp Msg Out St Code)) (a : CAcc Msg Out St Code)
+    → c_answers cfg sh cp (op ∷ ops) a
+      ≡ (c_operate cfg sh cp op a.st).out ∷ c_answers cfg sh cp ops (c_perform cfg sh cp op a)
+unfolding c_answers
+answers-cons cfg sh cp op ops a = refl
+
+pub with_actors-nil :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors act [] ≡ []
+unfolding with_actors
+with_actors-nil act = refl
+
+pub with_actors-cons :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code)
+    (o : CActors Msg Out St Code → COp Msg Out St Code) (os : List (CActors Msg Out St Code → COp Msg Out St Code))
+    → with_actors act (o ∷ os) ≡ o act ∷ with_actors act os
+unfolding with_actors
+with_actors-cons act o os = refl

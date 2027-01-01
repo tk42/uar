@@ -315,6 +315,8 @@ impl Kernel {
     pub fn deliver(&mut self, cfg: &Config, d: Dest, m: u64) -> SendResult
         requires { self.old.seq ≤ cfg.now.seq_max }
         ensures { (self.new, result) ≡ specs.c_deliver cfg.now d m self.old }
+        ensures seq { self.new.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens self.new.workers ≡ specs.gens self.old.workers }
     {
         if d.rid() != cfg.rid {
             return SendResult::WrongRuntime(m);
@@ -520,6 +522,7 @@ impl Acc {
     pub fn end_generation(&mut self, w: usize, r: Reason)
         ensures { self.new ≡ specs.c_end_generation w r self.old }
         ensures seq { self.new.st.seq ≡ self.old.st.seq }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
     {
         let g = match self.st.workers.get(w) {
             None => 0,
@@ -591,6 +594,8 @@ impl Acc {
     /// Stopping なら halt する。
     fn halt_if_stopping(&mut self)
         ensures { self.new ≡ specs.c_halt_if_stopping self.old.st.phase self.old }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
     {
         if let Phase::Stopping(sr) = self.st.phase {
             self.halt(sr);
@@ -653,6 +658,8 @@ impl Kernel {
     /// 時刻を `dt` 進める。上限を越えるなら、停止する。
     pub fn advance(self, cfg: &Config, dt: u64) -> Outcome
         ensures { result ≡ specs.c_advance cfg.now dt self }
+        ensures seq { result.state.seq ≡ self.seq }
+        ensures gens { specs.gens result.state.workers ≡ specs.gens self.workers }
     {
         if let Some(_) = self.running {
             return idle(HostOut::Invalid, self);
@@ -677,6 +684,8 @@ impl Kernel {
     pub fn inject(self, cfg: &Config, r: u64, w: usize, m: u64) -> Outcome
         requires { self.seq ≤ cfg.now.seq_max }
         ensures { result ≡ specs.c_inject cfg.now r w m self }
+        ensures seq { result.state.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens result.state.workers ≡ specs.gens self.workers }
     {
         if let Some(_) = self.running {
             return idle(HostOut::Invalid, self);
@@ -692,6 +701,8 @@ impl Kernel {
     /// Outbox を渡し、空にする。
     pub fn drain(self) -> Outcome
         ensures { result ≡ specs.c_drain self }
+        ensures seq { result.state.seq ≡ self.seq }
+        ensures gens { specs.gens result.state.workers ≡ specs.gens self.workers }
     {
         if let Some(_) = self.running {
             return idle(HostOut::Invalid, self);
@@ -713,6 +724,8 @@ impl Kernel {
     /// 停止する。停止済みなら、そのまま答える。
     pub fn shutdown(self) -> Outcome
         ensures { result ≡ specs.c_shutdown self }
+        ensures seq { result.state.seq ≡ self.seq }
+        ensures gens { specs.gens result.state.workers ≡ specs.gens self.workers }
     {
         if let Some(_) = self.running {
             return idle(HostOut::Invalid, self);
@@ -934,6 +947,7 @@ impl Acc {
         requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_start_worker sh.now x self.old }
         ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
     {
         if let Phase::Stopped(_) = self.st.phase {
             return;
@@ -958,6 +972,7 @@ impl Acc {
         requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_start_below sh.now s (specs.upto k) self.old }
         ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
     {
         if k == 0 {
             return;
@@ -973,6 +988,8 @@ impl Acc {
     pub fn start_subtree(&mut self, sh: &Shape, s: usize)
         requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_start_subtree sh.now s self.old }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
     {
         raise(sh, s, &mut self.st.sups);
         let n = self.st.workers.len();
@@ -1092,6 +1109,8 @@ impl Acc {
     fn start_node(&mut self, sh: &Shape, c: Node)
         requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_start_node sh.now c self.old }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
     {
         match c {
             Node::AWorker(w) => self.start_worker(sh, w),
@@ -1103,6 +1122,8 @@ impl Acc {
     fn do_restart(&mut self, sh: &Shape, s: usize, c: Node)
         requires { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_do_restart sh.now s c self.old }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
     {
         let win = match sh.windows.get(s) {
             None => 0,
@@ -1219,6 +1240,8 @@ impl Acc {
         requires seq { self.old.st.seq ≤ cfg.now.seq_max }
         requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_climb cfg.now sh.now s (specs.drop i above.now) self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
     {
         self.kill_subtree(cfg, sh, s);
         let p = match above.get(i) {
@@ -1248,6 +1271,8 @@ impl Acc {
         requires seq { self.old.st.seq ≤ cfg.now.seq_max }
         requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_climb cfg.now sh.now s (specs.get_or sh.now.ancestors s []) self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
     {
         let nothing = Vec::new();
         let above = match sh.ancestors.get(s) {
@@ -1262,6 +1287,8 @@ impl Acc {
         requires seq { self.old.st.seq ≤ cfg.now.seq_max }
         requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_decide cfg.now sh.now s c r self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
     {
         let d = self.st.decision(sh, s, c, r);
         self.log.push(Obs::Decided(s, c, d));
@@ -1280,6 +1307,8 @@ impl Acc {
         requires seq { self.old.st.seq ≤ cfg.now.seq_max }
         requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_terminate cfg.now sh.now w r self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
     {
         let g = self.st.gen_of(w);
         self.end_generation(w, r);
@@ -1510,6 +1539,8 @@ impl Kernel {
     /// 実行キューから選んだワーカー `w` の事象を始める。
     fn begin_life(self, sh: &Shape, w: usize) -> Step
         ensures { result ≡ specs.c_begin_life sh.now w self (specs.get_or self.workers w specs.c_dead).life }
+        ensures seq { result.state.seq ≡ self.seq }
+        ensures gens { specs.gens result.state.workers ≡ specs.gens self.workers }
     {
         let g = self.gen_of(w);
         let (stage, next) = match self.workers.get(w) {
@@ -1592,6 +1623,8 @@ impl Kernel {
     /// TickBegin(Core Semantics §5.1)。次に動かすワーカーは、実行キューの先頭である。
     pub fn tick_begin(self, sh: &Shape) -> Step
         ensures { result ≡ specs.c_tick_begin sh.now specs.c_first self }
+        ensures seq { result.state.seq ≡ self.seq }
+        ensures gens { specs.gens result.state.workers ≡ specs.gens self.workers }
     {
         if let Some(_) = self.running {
             return sidle(Internal::Invalid, self);
@@ -1616,6 +1649,8 @@ impl Kernel {
     pub fn ctx_send(self, cfg: &Config, d: Dest, m: u64) -> Step
         requires seq { self.seq ≤ cfg.now.seq_max }
         ensures { result ≡ specs.c_ctx_send cfg.now d m self }
+        ensures seq { result.state.seq ≤ cfg.now.seq_max }
+        ensures gens { specs.gens result.state.workers ≡ specs.gens self.workers }
     {
         if !self.in_step() {
             return sidle(Internal::Invalid, self);
@@ -1628,6 +1663,8 @@ impl Kernel {
     /// CtxEmit(Core Semantics §5.2)。
     pub fn ctx_emit(self, sh: &Shape, o: u64) -> Step
         ensures { result ≡ specs.c_ctx_emit sh.now o self }
+        ensures seq { result.state.seq ≡ self.seq }
+        ensures gens { specs.gens result.state.workers ≡ specs.gens self.workers }
     {
         if !self.in_step() {
             return sidle(Internal::Invalid, self);
@@ -1717,6 +1754,8 @@ impl Acc {
     /// ワーカー `w` の世代が状態 `st` で続く。`act` で、取るものがあれば実行キューに戻す。
     fn settle(&mut self, sh: &Shape, w: usize, st: u64, act: bool)
         ensures { self.new ≡ specs.c_settle sh.now w st act self.old }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
     {
         // 生存していないワーカーには触れない(refine/ の c_settle_life は状態をそのまま返す)。
         let due = match self.st.workers.get(w) {
@@ -1742,6 +1781,8 @@ impl Acc {
         requires seq { self.old.st.seq ≤ cfg.now.seq_max }
         requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_end_active cfg.now sh.now w r self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
     {
         match r {
             StepResult::InitOk(st) => self.settle(sh, w, st, true),
@@ -1755,6 +1796,8 @@ impl Acc {
     /// Stopping の間: 結果をそのまま記録し、runtime を止める。
     fn end_stopping(&mut self, cfg: &Config, sh: &Shape, w: usize, sr: StopReason, r: StepResult)
         ensures { self.new ≡ specs.c_end_stopping cfg.now sh.now w sr r self.old }
+        ensures seq { self.new.st.seq ≡ self.old.st.seq }
+        ensures gens { specs.gens self.new.st.workers ≡ specs.gens self.old.st.workers }
     {
         match r {
             StepResult::InitOk(_) => {}
@@ -1778,6 +1821,8 @@ impl Acc {
         requires seq { self.old.st.seq ≤ cfg.now.seq_max }
         requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.old.st.workers) ≡ true }
         ensures { self.new ≡ specs.c_end_phase cfg.now sh.now w r phase self.old }
+        ensures seq { self.new.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens self.new.st.workers) ≡ true }
     {
         match phase {
             Phase::Active => self.end_active(cfg, sh, w, r),
@@ -1794,6 +1839,8 @@ impl Kernel {
         requires seq { self.seq ≤ cfg.now.seq_max }
         requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.workers) ≡ true }
         ensures { result ≡ specs.c_tick_end cfg.now sh.now r self }
+        ensures seq { result.state.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.state.workers) ≡ true }
     {
         let w = match self.running {
             None => return sidle(Internal::Invalid, self),
@@ -1830,6 +1877,8 @@ impl Kernel {
         requires seq { self.seq ≤ cfg.now.seq_max }
         requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.workers) ≡ true }
         ensures { result ≡ specs.c_step cfg.now sh.now specs.c_first i self }
+        ensures seq { result.state.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.state.workers) ≡ true }
     {
         match i {
             Input::TickBegin => self.tick_begin(sh),
@@ -1837,5 +1886,326 @@ impl Kernel {
             Input::CtxEmit(o) => self.ctx_emit(sh, o),
             Input::TickEnd(r) => self.tick_end(cfg, sh, r),
         }
+    }
+}
+
+// ── ホストから見た tick(Core Semantics §3.3) ──────────────────────────────────
+//
+// tick は、TickBegin を行い、その答えに応じてアクターを呼び、アクターの答えを入力の列にして
+// TickEnd まで順に行う(refine/ の c_tick)。
+//
+// アクターは trait `Actors` を実装する型の値である。契約からは、refine/ のアクター
+// (`CActors`)に見える。trait のメンバー `actors` がそれを与え、2つのメソッドは、その
+// フィールド(`on_init`、`on_step`)と等しい答えを返すことを契約に持つ。Kernel の手続きは
+// `A: Actors` についてジェネリックで、どの実装についても1度だけ証明される。Kernel の証明は
+// アクターについて、メソッドがそのメンバーと一致することだけを仮定する。公理は使わない。
+// 実装の側は、自分のメソッドがメンバーと一致することを、自分のクレートで証明する。
+
+/// アクターが文脈に対して行う呼び出し: 送信と出力。
+#[derive(Clone, Copy)]
+pub enum Call {
+    Send(Dest, u64),
+    Emit(u64),
+}
+
+impl Model for Call {
+    ghost Value = { specs.CCall ℕ ℕ };
+    ghost Send = { λ d m. specs.c_call_send d m };
+    ghost Emit = { λ o. specs.c_call_emit o };
+}
+
+/// init の終わり方。
+#[derive(Clone, Copy)]
+pub enum InitAnswer {
+    Ok(u64),
+    Err(u64),
+}
+
+impl Model for InitAnswer {
+    ghost Value = { specs.InitAnswer ℕ ℕ };
+    ghost Ok = { λ st. specs.answer_ok st };
+    ghost Err = { λ c. specs.answer_err c };
+}
+
+/// ステップの終わり方。
+#[derive(Clone, Copy)]
+pub enum StepAnswer {
+    Next(u64),
+    Stop,
+    Fail(u64),
+}
+
+impl Model for StepAnswer {
+    ghost Value = { specs.StepAnswer ℕ ℕ };
+    ghost Next = { λ st. specs.answer_next st };
+    ghost Stop = { specs.answer_stop };
+    ghost Fail = { λ c. specs.answer_fail c };
+}
+
+/// アクター。ワーカーを位置 `w` で受け取る。init は世代 `g` を、ステップは状態 `st` と事象
+/// `e` を受け取る。ステップは、呼び出しの列と終わり方を返す。
+pub trait Actors {
+    /// 契約から見たアクター(refine/ の `CActors`)。
+    ghost actors: { Self → specs.CActors ℕ ℕ ℕ ℕ };
+
+    fn on_init(&self, w: usize, g: u64) -> InitAnswer
+        ensures { result ≡ (actors self.now).on_init w g };
+
+    fn on_step(&self, w: usize, st: u64, e: Event) -> (Vec<Call>, StepAnswer)
+        ensures { result ≡ (actors self.now).on_step w st e };
+}
+
+/// 例のアクター(refine/ の `Sample.antt` の `c_quiet`)。init は状態 0 で成功し、ステップは
+/// 何も呼ばずに状態を保つ。実装がメンバー `actors` と一致することは、ここで証明される。
+#[derive(Clone, Copy)]
+pub struct Quiet {}
+
+impl Actors for Quiet {
+    ghost actors = {
+        λ me. record { on_init = λ w g. specs.answer_ok 0; on_step = λ w st e. ([], specs.answer_next st) }
+    };
+
+    fn on_init(&self, _w: usize, _g: u64) -> InitAnswer {
+        InitAnswer::Ok(0)
+    }
+
+    fn on_step(&self, _w: usize, st: u64, _e: Event) -> (Vec<Call>, StepAnswer) {
+        (Vec::new(), StepAnswer::Next(st))
+    }
+}
+
+fn init_result(a: InitAnswer) -> StepResult
+    ensures { result ≡ specs.c_init_result a }
+{
+    match a {
+        InitAnswer::Ok(st) => StepResult::InitOk(st),
+        InitAnswer::Err(c) => StepResult::InitErr(c),
+    }
+}
+
+fn step_result(a: StepAnswer) -> StepResult
+    ensures { result ≡ specs.c_step_result a }
+{
+    match a {
+        StepAnswer::Next(st) => StepResult::Next(st),
+        StepAnswer::Stop => StepResult::StopSelf,
+        StepAnswer::Fail(c) => StepResult::Fail(c),
+    }
+}
+
+fn call_input(c: Call) -> Input
+    ensures { result ≡ specs.c_call_input c }
+{
+    match c {
+        Call::Send(d, m) => Input::CtxSend(d, m),
+        Call::Emit(o) => Input::CtxEmit(o),
+    }
+}
+
+/// init かステップを始めたか。
+fn begins(out: &Internal) -> bool
+    ensures { result ≡ specs.c_begins out.now }
+{
+    match out {
+        Internal::StartInit(_, _) => true,
+        Internal::StartStep(_, _, _) => true,
+        _ => false,
+    }
+}
+
+/// 終わりに停止していれば Stopped。そうでなければ、init かステップを行ったなら Progress、
+/// どちらも無ければ Idle。
+fn tick_out(ran: bool, phase: Phase) -> HostOut
+    ensures { result ≡ specs.c_tick_out ran phase }
+{
+    match phase {
+        Phase::Stopped(r) => HostOut::TickStopped(r),
+        _ => if ran { HostOut::TickProgress } else { HostOut::TickIdle },
+    }
+}
+
+// tick の入力は、通し番号の上限と世代の上限を呼ぶ側が示す(CtxSend と TickEnd と同じ。モデルの
+// 不変条件 I-1)。入力の後もそれが成り立つことを契約に書き、次の入力がそれを使う。
+
+impl Acc {
+    /// 入力を1つ行い、その観測イベントを足す(refine/ の c_apply)。
+    fn apply(self, cfg: &Config, sh: &Shape, i: Input) -> Acc
+        requires seq { self.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.st.workers) ≡ true }
+        ensures { result ≡ specs.c_apply cfg.now sh.now specs.c_first i self }
+        ensures seq { result.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.st.workers) ≡ true }
+    {
+        let Acc { st, log } = self;
+        let Step { state, out: _, obs } = st.step(cfg, sh, i);
+        let mut log = log;
+        let mut obs = obs;
+        log.append(&mut obs);
+        Acc { st: state, log: log }
+    }
+
+    /// 呼び出しの列 `calls` の `i` 番目から後ろを入力にして順に行い、最後に結果 `r` で
+    /// TickEnd を行う(refine/ の c_body と c_run)。
+    fn run_body(self, cfg: &Config, sh: &Shape, calls: &Vec<Call>, i: usize, r: StepResult) -> Acc
+        requires seq { self.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.st.workers) ≡ true }
+        ensures {
+            result ≡ specs.c_run cfg.now sh.now specs.c_first (specs.c_body (specs.drop i calls.now) r) self
+        }
+        ensures seq { result.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.st.workers) ≡ true }
+    {
+        let c = match calls.get(i) {
+            None => return self.apply(cfg, sh, Input::TickEnd(r)),
+            Some(c) => *c,
+        };
+        let a = self.apply(cfg, sh, call_input(c));
+        a.run_body(cfg, sh, calls, i + 1, r)
+    }
+
+    /// TickBegin の答え `out` に応じてアクターを呼び、続く入力を行う(refine/ の c_reply と
+    /// c_run)。
+    fn reply<A: Actors>(self, cfg: &Config, sh: &Shape, act: &A, out: Internal) -> Acc
+        requires seq { self.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.st.workers) ≡ true }
+        ensures {
+            result ≡ specs.c_run cfg.now sh.now specs.c_first (specs.c_reply (A-Actors.actors act.now) out) self
+        }
+        ensures seq { result.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.st.workers) ≡ true }
+    {
+        match out {
+            Internal::StartInit(w, g) => {
+                let r = init_result(act.on_init(w, g));
+                self.apply(cfg, sh, Input::TickEnd(r))
+            }
+            Internal::StartStep(w, st, e) => {
+                let (calls, answer) = act.on_step(w, st, e);
+                self.run_body(cfg, sh, &calls, 0, step_result(answer))
+            }
+            _ => self,
+        }
+    }
+}
+
+impl Kernel {
+    /// tick(Core Semantics §3.3)。次に動かすワーカーは、実行キューの先頭である。
+    pub fn tick<A: Actors>(self, cfg: &Config, sh: &Shape, act: &A) -> Outcome
+        requires seq { self.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.workers) ≡ true }
+        ensures { result ≡ specs.c_tick cfg.now sh.now specs.c_first (A-Actors.actors act.now) self }
+        ensures seq { result.state.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.state.workers) ≡ true }
+    {
+        let Step { state, out, obs } = self.tick_begin(sh);
+        let ran = begins(&out);
+        let a = Acc { st: state, log: obs };
+        let Acc { st, log } = a.reply(cfg, sh, act, out);
+        let o = tick_out(ran, st.phase);
+        Outcome { state: st, out: o, obs: log }
+    }
+}
+
+// ── 操作の列(Core Semantics §3.3) ────────────────────────────────────────────
+
+/// ホスト操作。tick はアクターを持たない。契約からは、アクターを受け取って refine/ の操作
+/// (`COp`)になる関数に見え、列を行う手続きが、どの tick にも同じアクターを渡す。
+#[derive(Clone, Copy)]
+pub enum Op {
+    Tick,
+    Advance(u64),
+    /// (runtime, アドレス, メッセージ)
+    Inject(u64, usize, u64),
+    Drain,
+    Shutdown,
+}
+
+impl Model for Op {
+    ghost Value = { specs.CActors ℕ ℕ ℕ ℕ → specs.COp ℕ ℕ ℕ ℕ };
+    ghost Tick = { λ act. specs.c_op_tick act };
+    ghost Advance = { λ dt act. specs.c_op_advance dt };
+    ghost Inject = { λ r w m act. specs.c_op_inject r w m };
+    ghost Drain = { λ act. specs.c_op_drain };
+    ghost Shutdown = { λ act. specs.c_op_shutdown };
+}
+
+impl Kernel {
+    /// 操作を1つ、ステップの間の状態から行う(refine/ の c_operate)。
+    pub fn operate<A: Actors>(self, cfg: &Config, sh: &Shape, act: &A, op: Op) -> Outcome
+        requires seq { self.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.workers) ≡ true }
+        ensures { result ≡ specs.c_operate cfg.now sh.now specs.c_first (op (A-Actors.actors act.now)) self }
+        ensures seq { result.state.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.state.workers) ≡ true }
+    {
+        match op {
+            Op::Tick => self.tick(cfg, sh, act),
+            Op::Advance(dt) => self.advance(cfg, dt),
+            Op::Inject(r, w, m) => self.inject(cfg, r, w, m),
+            Op::Drain => self.drain(),
+            Op::Shutdown => self.shutdown(),
+        }
+    }
+}
+
+impl Acc {
+    /// 操作を1つ行い、その観測イベントを足す(refine/ の c_perform)。ホストへの答えも返す。
+    pub fn perform<A: Actors>(self, cfg: &Config, sh: &Shape, act: &A, op: Op) -> (Acc, HostOut)
+        requires seq { self.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.st.workers) ≡ true }
+        ensures {
+            result
+            ≡ (specs.c_perform cfg.now sh.now specs.c_first (op (A-Actors.actors act.now)) self,
+               (specs.c_operate cfg.now sh.now specs.c_first (op (A-Actors.actors act.now)) self.st).out)
+        }
+        ensures seq { result.0.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.0.st.workers) ≡ true }
+    {
+        let Acc { st, log } = self;
+        let Outcome { state, out, obs } = st.operate(cfg, sh, act, op);
+        let mut log = log;
+        let mut obs = obs;
+        log.append(&mut obs);
+        (Acc { st: state, log: log }, out)
+    }
+
+    /// 操作の列 `ops` の `i` 番目から後ろを順に行い、ホストへの答えを `outs` の末尾に足す。
+    fn play_from<A: Actors>(self, cfg: &Config, sh: &Shape, act: &A, ops: &Vec<Op>, i: usize, outs: &mut Vec<HostOut>) -> Acc
+        requires seq { self.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.st.workers) ≡ true }
+        ensures {
+            result
+            ≡ specs.c_play cfg.now sh.now specs.c_first
+                (specs.with_actors (A-Actors.actors act.now) (specs.drop i ops.now)) self
+        }
+        ensures answers {
+            outs.new
+            ≡ outs.old
+              ++ specs.c_answers cfg.now sh.now specs.c_first
+                   (specs.with_actors (A-Actors.actors act.now) (specs.drop i ops.now)) self
+        }
+    {
+        let op = match ops.get(i) {
+            None => return self,
+            Some(op) => *op,
+        };
+        let (a, out) = self.perform(cfg, sh, act, op);
+        outs.push(out);
+        a.play_from(cfg, sh, act, ops, i + 1, outs)
+    }
+
+    /// 操作の列を順に行う(refine/ の c_play)。ホストへの答えの列(refine/ の c_answers)も返す。
+    pub fn play<A: Actors>(self, cfg: &Config, sh: &Shape, act: &A, ops: &Vec<Op>) -> (Acc, Vec<HostOut>)
+        requires seq { self.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.st.workers) ≡ true }
+        ensures {
+            result
+            ≡ (specs.c_play cfg.now sh.now specs.c_first (specs.with_actors (A-Actors.actors act.now) ops.now) self,
+               specs.c_answers cfg.now sh.now specs.c_first (specs.with_actors (A-Actors.actors act.now) ops.now) self)
+        }
+    {
+        let mut outs = Vec::new();
+        let a = self.play_from(cfg, sh, act, ops, 0, &mut outs);
+        (a, outs)
     }
 }

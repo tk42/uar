@@ -170,6 +170,44 @@ mutant step-skips-begin kernel src/lib.rt 's/^            Input::TickBegin => se
 mutant model-began-swaps kernel src/lib.rt 's/ghost StepBegan = \{ λ w g k\. specs\.c_step_began w g k \};/ghost StepBegan = { λ w g k. specs.c_step_began g w k };/'
 mutant rules-without-first-is kernel proofs/Lib.antt '/^pub ruleset/,$ s/ first-is,//'
 
+# ホストから見た tick (Core Semantics §3.3)。契約は refine/ の c_tick、c_reply、c_run、c_body、c_apply。
+mutant apply-drops-obs kernel src/lib.rt '/fn apply\(self/,/^    \}$/{/^        log\.append\(&mut obs\);$/d}'
+mutant body-skips-end kernel src/lib.rt 's/^            None => return self\.apply\(cfg, sh, Input::TickEnd\(r\)\),$/            None => return self,/'
+mutant body-skips-call kernel src/lib.rt 's/^        let a = self\.apply\(cfg, sh, call_input\(c\)\);$/        let a = self;/'
+mutant call-send-as-emit kernel src/lib.rt 's/^        Call::Send\(d, m\) => Input::CtxSend\(d, m\),$/        Call::Send(_, m) => Input::CtxEmit(m),/'
+mutant reply-init-generation-zero kernel src/lib.rt 's/let r = init_result\(act\.on_init\(w, g\)\);/let r = init_result(act.on_init(w, 0));/'
+mutant reply-step-state-zero kernel src/lib.rt 's/act\.on_step\(w, st, e\);/act.on_step(w, 0, e);/'
+mutant init-err-as-fail kernel src/lib.rt 's/^        InitAnswer::Err\(c\) => StepResult::InitErr\(c\),$/        InitAnswer::Err(c) => StepResult::Fail(c),/'
+mutant step-stop-as-fail kernel src/lib.rt 's/^        StepAnswer::Stop => StepResult::StopSelf,$/        StepAnswer::Stop => StepResult::Fail(0),/'
+mutant begins-not-step kernel src/lib.rt 's/^        Internal::StartStep\(_, _, _\) => true,$/        Internal::StartStep(_, _, _) => false,/'
+mutant tick-stopped-is-progress kernel src/lib.rt 's/^        Phase::Stopped\(r\) => HostOut::TickStopped\(r\),$/        Phase::Stopped(_) => HostOut::TickProgress,/'
+mutant tick-idle-is-progress kernel src/lib.rt 's/if ran \{ HostOut::TickProgress \} else \{ HostOut::TickIdle \}/HostOut::TickProgress/'
+mutant tick-drops-begin-obs kernel src/lib.rt 's/^        let a = Acc \{ st: state, log: obs \};$/        let a = Acc { st: state, log: Vec::new() };/'
+mutant tick-no-bound kernel src/lib.rt '/pub fn tick</,/^    \{$/{/requires bounded/d}'
+mutant apply-no-bound kernel src/lib.rt '/fn apply\(self/,/^    \{$/{/requires seq/d}'
+
+# 操作の列 (Core Semantics §3.3)。契約は refine/ の c_operate、c_perform、c_play、c_answers。
+mutant operate-drain-shuts-down kernel src/lib.rt 's/^            Op::Drain => self\.drain\(\),$/            Op::Drain => self.shutdown(),/'
+mutant operate-inject-first-place kernel src/lib.rt 's/^            Op::Inject\(r, w, m\) => self\.inject\(cfg, r, w, m\),$/            Op::Inject(r, _, m) => self.inject(cfg, r, 0, m),/'
+mutant perform-drops-obs kernel src/lib.rt '/pub fn perform</,/^    \}$/{/^        log\.append\(&mut obs\);$/d}'
+mutant play-forgets-answer kernel src/lib.rt '/^        outs\.push\(out\);$/d'
+mutant play-skips-op kernel src/lib.rt 's/^        a\.play_from\(cfg, sh, act, ops, i \+ 1, outs\)$/        a.play_from(cfg, sh, act, ops, i + 2, outs)/'
+mutant play-from-second kernel src/lib.rt 's/let a = self\.play_from\(cfg, sh, act, ops, 0, &mut outs\);/let a = self.play_from(cfg, sh, act, ops, 1, \&mut outs);/'
+
+# アクター、契約から見た値、規則。
+mutant actor-step-unspecified kernel src/lib.rt '/^        ensures \{ result ≡ \(actors self\.now\)\.on_step w st e \};$/d' 's/^    fn on_step\(&self, w: usize, st: u64, e: Event\) -> \(Vec<Call>, StepAnswer\)$/    fn on_step(\&self, w: usize, st: u64, e: Event) -> (Vec<Call>, StepAnswer);/'
+mutant actor-breaks-member kernel src/lib.rt 's/^        InitAnswer::Ok\(0\)$/        InitAnswer::Ok(1)/'
+mutant model-inject-swaps kernel src/lib.rt 's/ghost Inject = \{ λ r w m act\. specs\.c_op_inject r w m \};/ghost Inject = { λ r w m act. specs.c_op_inject w r m };/'
+mutant rules-without-perform-after kernel proofs/Lib.antt '/^pub ruleset/,$ s/ perform-after,//'
+mutant rules-without-gens-set kernel proofs/Lib.antt '/^pub ruleset/,$ s/ gens-set,//'
+
+# 上限が保たれること (tick と操作の列が、次の入力と次の操作の `requires` に使う)。
+mutant deliver-forgets-gens kernel src/lib.rt '/pub fn deliver/,/^    \{$/{/ensures gens/d}'
+mutant terminate-forgets-seq kernel src/lib.rt '/pub fn terminate/,/^    \{$/{/ensures seq/d}'
+mutant start-forgets-seq kernel src/lib.rt '/pub fn start_worker/,/^    \{$/{/ensures seq/d}'
+mutant begin-forgets-gens kernel src/lib.rt '/pub fn tick_begin/,/^    \{$/{/ensures gens/d}'
+mutant step-forgets-bounded kernel src/lib.rt '/pub fn step\(/,/^    \{$/{/ensures bounded/d}'
+
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"
 [ "$accepted" = 0 ]

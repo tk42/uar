@@ -75,3 +75,10 @@ impl-Acc-5-climb-size self cfg sh s above i = length above.now - i
 -- least_from は、watch する位置の列を1つずつ進めて自分を呼ぶ。
 abbrev pub least_from-size {𝓁} : given.least_from-size-type {𝓁}
 least_from-size watched i slots = length watched.now - i
+
+-- 呼び出しの列と操作の列を前から読む再帰(run_body、play_from)の大きさは、残りの長さである。
+abbrev pub impl-Acc-7-run_body-size {𝓁} : given.impl-Acc-7-run_body-size-type {𝓁}
+impl-Acc-7-run_body-size self cfg sh calls i r = length calls.now - i
+
+abbrev pub impl-Acc-8-play_from-size {𝓁} : given.impl-Acc-8-play_from-size-type {𝓁}
+impl-Acc-8-play_from-size A A-Actors self cfg sh act ops i outs = length ops.now - i

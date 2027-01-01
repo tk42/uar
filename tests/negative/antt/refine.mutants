@@ -116,3 +116,14 @@ operation-drops-observations|src/Operate.antt|s/^  c_after r a = record { st = r
 play-skips-operation|src/Operate.antt|s/^  c_play (op ∷ ops) a = c_play ops (c_perform op a)$/  c_play (op ∷ ops) a = c_play ops a/|play-sim
 answers-from-the-start|src/Operate.antt|s/(c_operate op a\.st)\.out ∷ c_answers ops (c_perform op a)$/(c_operate op a.st).out ∷ c_answers ops a/|answers-sim
 drain-shuts-down|src/Operate.antt|s/^  c_perform c_op_drain a = c_after (c_drain a\.st) a$/  c_perform c_op_drain a = c_after (c_shutdown a.st) a/|host-perform-sim
+
+# a tree declared by numbers
+declared-skips-chain|src/Declared.antt|s/^  d_valid = v_watches && (v_parents && (v_ancestors && v_chain))$/  d_valid = v_watches \&\& (v_parents \&\& v_ancestors)/|rest-ok
+declared-skips-parents|src/Declared.antt|s/^  v_parents = all_upto (λ w\. ltb (get_or d\.shape\.parents w zero) d\.nsups) d\.count$/  v_parents = true/|parents-ok
+watched-unchecked|src/Declared.antt|s/^all_below n (x ∷ l) = ltb x n && all_below n l$/all_below n (x ∷ l) = all_below n l/|to-fins-places
+empty-ancestors-match|src/Declared.antt|s/^list_eqb \[\] (y ∷ k) = false$/list_eqb [] (y ∷ k) = true/|list-sound
+places-in-wrong-order|src/Declared.antt|s/^fins (suc k) = weakens (fins k) ++ \[ mk k (lt-self k) \]$/fins (suc k) = mk k (lt-self k) ∷ weakens (fins k)/|fins-places
+count-every-place|src/Declared.antt|s/^ncount i (x ∷ l) = cond (eqb i x) (M\.suc (ncount i l)) (ncount i l)$/ncount i (x ∷ l) = M.suc (ncount i l)/|count-vals
+first-sup-down|src/Declared.antt|s/^c_new_sup = record { up = true; history = \[\] }$/c_new_sup = record { up = false; history = [] }/|new-ssim
+first-worker-extra|src/Declared.antt|s/^    workers = c_copies d\.count c_new_worker;$/    workers = c_copies (suc d.count) c_new_worker;/|init-sim
+first-queue-reversed|src/Declared.antt|s/^    queue = upto d\.count;$/    queue = countdown d.count;/|init-sim
