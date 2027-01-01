@@ -16,13 +16,24 @@
 //!
 //! 環境変数。`UAR_TRACE=1` で観測イベントも標準出力に出す。`UAR_LOG=FILE` で入力ログを FILE に
 //! 書く。FILE がすでにあって空でなければ、落ちた後の復旧から始める(docs/phase5a.md §15)。
-//! `UAR_SYNC` は、入力ログを永続にする方法: `data`(既定。fdatasync)、`full`(fsync)、`none`
-//! (OS に渡すだけ。プロセスが落ちても残るが、OS が落ちるか電源が切れれば失われうる)。
+//! `UAR_SYNC` は、入力ログを永続にする方法: `none`(既定。`write(2)` で OS に渡すだけ。プロセスが
+//! 落ちても残るが、OS が落ちるか電源が切れれば末尾が失われうる)、`data`(fdatasync)、`full`
+//! (fsync)。ほかの値なら 64 で終わる。`none` では、別のスレッドが `UAR_SYNC_INTERVAL_MS`(既定
+//! 1,000。0 なら行わない)ごとにログを fdatasync する(docs/phase5a.md §17)。
+//!
+//! 止める合図(SIGTERM、SIGINT、SIGHUP、SIGQUIT、SIGPWR、SIGXCPU)は、どのスレッドでも受けないように
+//! 塞ぎ、1つのスレッドが `sigwait` で受ける。受けたら、新しい入力を取らず、いまのラウンドを終えて
+//! (渡し終えた印まで書いて)、ログを fdatasync して、128 + シグナルの番号で終わる。カーネルの
+//! Shutdown は入れない(起こし直せば、落ちた後と同じに復旧して続ける)。主スレッドが
+//! `UAR_STOP_GRACE_MS`(既定 5,000。0 なら待つ上限なし)のうちに終わらないか、2つ目の合図が来れば、
+//! 合図のスレッドがログを fdatasync して 65 で終わる。パニックのフックも、abort の前にログを
+//! fdatasync する。
 //! `UAR_EFFECT_DELAY_MS` は、偽の効果の実行が結果を返すまでのミリ秒(既定 20)。
 //! `UAR_EFFECTS=stdout` なら、効果の要求を、偽の効果の実行ではなく標準出力へ `[0x84][出力]` の枠で
 //! 書く。結果は、外の実行者が標準入力へ効果の結果の枠として返す。
 //!
-//! 試験のための `UAR_CRASH=EVENT:K` は、K 回目の EVENT で、自分に SIGKILL を送る。EVENT は
+//! 試験のための `UAR_CRASH=EVENT:K` は、K 回目の EVENT で、自分に SIGKILL を送る。`EVENT:K:SIG` なら、
+//! シグナル SIG を送って、そのまま続ける(ラウンドの途中で止める合図が届く試験)。EVENT は
 //! `before-sync`(ログを書き出す前)、`after-sync`(永続にした後、外界へ渡す前)、`after-effect`
 //! (効果の要求を渡した後)、`at-reply`(標準入力から効果の結果を受け取った時、ログに書く前)。
 //!
@@ -31,7 +42,9 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 入力の出どころ: 標準入力の枠、効果の結果。`wait` は、本体の前にこの1バイトを置く。
@@ -49,6 +62,15 @@ enum Durability {
     Full,
 }
 
+fn durability() -> Option<Durability> {
+    match std::env::var("UAR_SYNC").as_deref() {
+        Err(_) | Ok("none") => Some(Durability::None),
+        Ok("data") => Some(Durability::Data),
+        Ok("full") => Some(Durability::Full),
+        Ok(_) => None,
+    }
+}
+
 /// 試験のために、自分に SIGKILL を送る時。
 #[derive(Clone, Copy, PartialEq)]
 enum Crash {
@@ -60,6 +82,147 @@ enum Crash {
 
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
+    fn sigemptyset(set: *mut SigSet) -> i32;
+    fn sigaddset(set: *mut SigSet, signal: i32) -> i32;
+    fn pthread_sigmask(how: i32, set: *const SigSet, old: *mut SigSet) -> i32;
+    fn sigwait(set: *const SigSet, signal: *mut i32) -> i32;
+    fn sigtimedwait(set: *const SigSet, info: *mut u8, timeout: *const TimeSpec) -> i32;
+    fn _exit(status: i32) -> !;
+}
+
+/// glibc の `sigset_t`(x86-64 の Linux で 1,024 ビット)。中身は `sigemptyset` と `sigaddset` だけが触る。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SigSet {
+    bits: [u64; 16],
+}
+
+#[repr(C)]
+struct TimeSpec {
+    seconds: i64,
+    nanoseconds: i64,
+}
+
+const SIG_BLOCK: i32 = 0;
+
+/// 止める合図: SIGHUP、SIGINT、SIGQUIT、SIGTERM、SIGXCPU、SIGPWR(x86-64 の Linux の番号)。
+const STOP_SIGNALS: [i32; 6] = [1, 2, 3, 15, 24, 30];
+
+/// 猶予のうちに主スレッドが終わらないか、2つ目の合図が来たときの終了コード。
+const FORCED: i32 = 65;
+
+// ── 止める合図とログの書き出し(主スレッドの外から触るもの) ──────────────────────
+
+/// 止める合図のシグナルの番号。0 なら来ていない。
+static STOP: AtomicI32 = AtomicI32::new(0);
+/// 主スレッドの `wait` を起こすための、チャネルの送り手。
+static WAKE: Mutex<Option<Sender<Item>>> = Mutex::new(None);
+/// 入力ログの写し(同じファイルの別の記述子)。背後の同期、合図のスレッド、パニックのフックが使う。
+static LOG_COPY: OnceLock<File> = OnceLock::new();
+/// 入力ログを OS に渡した回数と、背後の同期が済ませた回数。
+static FLUSHES: AtomicU64 = AtomicU64::new(0);
+static BACKGROUND_SYNCS: AtomicU64 = AtomicU64::new(0);
+/// `full` なら 2(fsync)。ほかは fdatasync。
+static FULL_SYNC: AtomicU8 = AtomicU8::new(0);
+
+/// 入力ログの写しを永続にする(主スレッドの外から)。ログが無ければ真。
+fn sync_copy() -> bool {
+    match LOG_COPY.get() {
+        Some(file) => {
+            if FULL_SYNC.load(Ordering::SeqCst) == 2 { file.sync_all().is_ok() } else { file.sync_data().is_ok() }
+        }
+        None => true,
+    }
+}
+
+/// 止める合図を、どのスレッドでも受けないように塞ぎ、1つのスレッドが `sigwait` で受ける。ハンドラは
+/// 置かないので、シグナルの文脈で動くコードは無い。主スレッドの `open` で、ほかのスレッドを起こす前に
+/// 呼ぶ(後で起こすスレッドは、塞いだ集まりを受け継ぐ)。この殻は子プロセスを起こさない(塞ぎは exec
+/// をまたいで受け継がれるので、起こすなら exec の前に解く。`runtime/netshell` の `run_child`)。
+///
+/// 1つ目の合図で `STOP` を立て、主スレッドの `wait` を起こす。主スレッドは、いまのラウンドを終えて
+/// から `finish` で終わる。猶予 `grace` が過ぎるか、2つ目の合図が来れば、ログを永続にして `FORCED` で
+/// 終わる(主スレッドが外界への書き込みで止まっている場合)。
+fn watch_signals(grace: Option<Duration>) {
+    let mut set = SigSet { bits: [0; 16] };
+    unsafe {
+        sigemptyset(&mut set);
+        for signal in STOP_SIGNALS {
+            sigaddset(&mut set, signal);
+        }
+        pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+    std::thread::Builder::new()
+        .name("uar-signals".into())
+        .spawn(move || {
+            let mut signal: i32 = 0;
+            if unsafe { sigwait(&set, &mut signal) } != 0 {
+                return;
+            }
+            STOP.store(signal, Ordering::SeqCst);
+            if let Ok(wake) = WAKE.lock() {
+                if let Some(to_main) = wake.as_ref() {
+                    let _ = to_main.send(Item::Closed);
+                }
+            }
+            let second = match grace {
+                Some(grace) => {
+                    let timeout = TimeSpec { seconds: grace.as_secs() as i64, nanoseconds: grace.subsec_nanos() as i64 };
+                    unsafe { sigtimedwait(&set, std::ptr::null_mut(), &timeout) }
+                }
+                None => {
+                    let mut again: i32 = 0;
+                    unsafe { sigwait(&set, &mut again) };
+                    again
+                }
+            };
+            let synced = sync_copy();
+            let why = if second > 0 { format!("a second signal {second}") } else { "the grace period ended".to_string() };
+            eprintln!("uar_shell: stop forced by {why} after signal {signal}; input log synced: {synced}; exit {FORCED}");
+            unsafe { _exit(FORCED) }
+        })
+        .expect("a thread for the signals");
+}
+
+/// `UAR_SYNC=none` のとき、`interval` ごとに入力ログを fdatasync するスレッド。前の回から OS に
+/// 渡したものが無ければ、何もしない。主スレッドを待たせない(別の記述子で、ロックを共有しない)。
+fn start_background_sync(interval: Duration) {
+    if interval.is_zero() || LOG_COPY.get().is_none() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("uar-log-sync".into())
+        .spawn(move || {
+            let mut done = 0;
+            loop {
+                std::thread::sleep(interval);
+                let now = FLUSHES.load(Ordering::SeqCst);
+                if now != done && sync_copy() {
+                    done = now;
+                    BACKGROUND_SYNCS.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        })
+        .expect("a thread for the log sync");
+}
+
+/// 入力ログの、まだ OS に渡していないものを `write(2)` で渡す。
+fn flush_log(log: &mut BufWriter<File>) -> bool {
+    if log.buffer().is_empty() {
+        return true;
+    }
+    let ok = log.flush().is_ok();
+    FLUSHES.fetch_add(1, Ordering::SeqCst);
+    ok
+}
+
+/// 外界へ何かを渡す前に呼ぶ。入力ログのうち殻のバッファにあるものを、先に OS に渡す。これで、
+/// 外界へ渡したものより前のログは、どの時点でもプロセスの外(OS のキャッシュ)にある。
+fn log_before_handing_out(host: &mut Host) -> bool {
+    match host.log.as_mut() {
+        Some(log) => flush_log(log),
+        None => true,
+    }
 }
 
 /// `wait` の答え。0 は期限まで何も来なかったこと。
@@ -80,9 +243,10 @@ pub struct Host {
     log: Option<BufWriter<File>>,
     log_path: Option<String>,
     sync: Durability,
+    interval: Duration,
     syncs: Vec<u64>,
     to_stdout: bool,
-    crash: Option<(Crash, u64)>,
+    crash: Option<(Crash, u64, i32)>,
     counts: [u64; 4],
     replay: Option<BufReader<File>>,
     samples: Vec<u64>,
@@ -90,9 +254,10 @@ pub struct Host {
     warm_up: usize,
 }
 
-/// 試験の時 `what` を数え、K 回目なら自分に SIGKILL を送る。
+/// 試験の時 `what` を数え、K 回目なら自分に SIGKILL を送る。シグナルの指定があれば、それを送って
+/// 続ける。
 fn crash_at(host: &mut Host, what: Crash) {
-    let Some((when, at)) = host.crash else { return };
+    let Some((when, at, signal)) = host.crash else { return };
     if when != what {
         return;
     }
@@ -101,7 +266,10 @@ fn crash_at(host: &mut Host, what: Crash) {
     if host.counts[slot] == at {
         let _ = std::io::stdout().flush();
         unsafe {
-            kill(std::process::id() as i32, 9);
+            kill(std::process::id() as i32, signal);
+        }
+        if signal != 9 {
+            return;
         }
         loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -134,6 +302,7 @@ fn tagged(source: u8, body: &[u8]) -> Vec<u8> {
 fn start_threads(host: &mut Host) {
     let (to_main, inputs) = channel();
     let from_effects = to_main.clone();
+    let to_main_copy = to_main.clone();
     std::thread::Builder::new()
         .name("uar-input".into())
         .spawn(move || {
@@ -161,6 +330,9 @@ fn start_threads(host: &mut Host) {
             }
         })
         .expect("a thread for the effects");
+    if let Ok(mut wake) = WAKE.lock() {
+        *wake = Some(to_main_copy);
+    }
     host.inputs = Some(inputs);
     host.effects = Some(effects);
 }
@@ -170,12 +342,15 @@ fn start_threads(host: &mut Host) {
 /// 復旧では、スレッドは `resume` で起こす。
 pub fn open() -> Host {
     // どのスレッドのパニックも、プロセスごと止める(docs/phase5a.md §11.7)。既定では、主スレッド
-    // 以外のパニックはそのスレッドだけを終わらせ、主スレッドは入力の来ないまま待ち続ける。
+    // 以外のパニックはそのスレッドだけを終わらせ、主スレッドは入力の来ないまま待ち続ける。abort の
+    // 前に、入力ログを永続にする(§17)。
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         report(info);
+        let _ = sync_copy();
         std::process::abort();
     }));
+    let sync = durability();
     let words: Vec<String> = std::env::args().collect();
     let mut host = Host {
         origin: Instant::now(),
@@ -187,23 +362,27 @@ pub fn open() -> Host {
         ),
         log: None,
         log_path: None,
-        sync: match std::env::var("UAR_SYNC").as_deref() {
-            Ok("none") => Durability::None,
-            Ok("full") => Durability::Full,
-            _ => Durability::Data,
-        },
+        sync: sync.unwrap_or(Durability::None),
+        interval: Duration::from_millis(
+            std::env::var("UAR_SYNC_INTERVAL_MS").ok().and_then(|it| it.parse().ok()).unwrap_or(1000),
+        ),
         syncs: Vec::new(),
         to_stdout: std::env::var("UAR_EFFECTS").map(|it| it == "stdout").unwrap_or(false),
         crash: std::env::var("UAR_CRASH").ok().and_then(|it| {
-            let (what, at) = it.split_once(':')?;
-            let what = match what {
+            let mut parts = it.split(':');
+            let what = match parts.next()? {
                 "before-sync" => Crash::BeforeSync,
                 "after-sync" => Crash::AfterSync,
                 "after-effect" => Crash::AfterEffect,
                 "at-reply" => Crash::AtReply,
                 _ => return None,
             };
-            Some((what, at.parse().ok()?))
+            let at = parts.next()?.parse().ok()?;
+            let signal = match parts.next() {
+                Some(signal) => signal.parse().ok()?,
+                None => 9,
+            };
+            Some((what, at, signal))
         }),
         counts: [0; 4],
         replay: None,
@@ -232,6 +411,14 @@ pub fn open() -> Host {
         }
         None => {}
     }
+    if sync.is_none() {
+        eprintln!("uar_shell: UAR_SYNC must be none, data or full");
+        host.mode = 15;
+        return host;
+    }
+    FULL_SYNC.store(if host.sync == Durability::Full { 2 } else { 1 }, Ordering::SeqCst);
+    let grace = std::env::var("UAR_STOP_GRACE_MS").ok().and_then(|it| it.parse().ok()).unwrap_or(5000);
+    watch_signals(if grace == 0 { None } else { Some(Duration::from_millis(grace)) });
     if std::env::var("UAR_TRACE").map(|it| it == "1").unwrap_or(false) {
         host.mode |= 0x10;
     }
@@ -251,9 +438,15 @@ pub fn open() -> Host {
         }
         match File::create(&path) {
             Ok(file) => {
+                if let Ok(copy) = file.try_clone() {
+                    let _ = LOG_COPY.set(copy);
+                }
                 host.log = Some(BufWriter::new(file));
                 host.log_path = Some(path);
                 host.mode |= 0x20;
+                if host.sync == Durability::None {
+                    start_background_sync(host.interval);
+                }
             }
             Err(_) => host.mode = 15,
         }
@@ -262,8 +455,9 @@ pub fn open() -> Host {
     host
 }
 
-/// 復旧の終わり。入力ログを、最初の `bodies` 個の本体までに切り詰め、(`UAR_SYNC` が `none` で
-/// なければ)永続にし、追記で開く。再生の読み手を閉じ、入力と効果の実行のスレッドを起こす。
+/// 復旧の終わり。入力ログを、最初の `bodies` 個の本体までに切り詰め、永続にし(`UAR_SYNC` に
+/// よらない。起動のときの1度だけである)、追記で開く。再生の読み手を閉じ、入力と効果の実行の
+/// スレッドを起こす。
 pub fn resume(host: &mut Host, bodies: u64) -> bool {
     host.replay = None;
     let Some(path) = host.log_path.clone() else { return false };
@@ -286,10 +480,16 @@ pub fn resume(host: &mut Host, bodies: u64) -> bool {
     if file.set_len(offset).is_err() || file.seek(SeekFrom::Start(offset)).is_err() {
         return false;
     }
-    if host.sync != Durability::None && file.sync_all().is_err() {
+    if file.sync_all().is_err() {
         return false;
     }
+    if let Ok(copy) = file.try_clone() {
+        let _ = LOG_COPY.set(copy);
+    }
     host.log = Some(BufWriter::new(file));
+    if host.sync == Durability::None {
+        start_background_sync(host.interval);
+    }
     start_threads(host);
     true
 }
@@ -313,6 +513,10 @@ pub fn wait(host: &mut Host, until: u64, buffer: &mut [u8]) -> u64 {
             None => Item::Closed,
         }
     } else {
+        // 止める合図の後は、新しい入力を取らない。
+        if STOP.load(Ordering::SeqCst) != 0 {
+            return CLOSED;
+        }
         let Some(inputs) = host.inputs.as_ref() else { return CLOSED };
         let now = clock(host);
         let timeout = Duration::from_nanos(until.saturating_sub(now));
@@ -341,7 +545,10 @@ pub fn wait(host: &mut Host, until: u64, buffer: &mut [u8]) -> u64 {
 }
 
 /// 本体を1つ、長さを前に置いた枠で標準出力に書く。
-pub fn emit(_host: &mut Host, body: &[u8]) -> bool {
+pub fn emit(host: &mut Host, body: &[u8]) -> bool {
+    if !log_before_handing_out(host) {
+        return false;
+    }
     let mut output = std::io::stdout().lock();
     write_frame(&mut output, body) && output.flush().is_ok()
 }
@@ -349,6 +556,9 @@ pub fn emit(_host: &mut Host, body: &[u8]) -> bool {
 /// 効果の要求を、偽の効果の実行に渡す。決めた時間の後に、本体がそのまま結果として戻る。
 /// `UAR_EFFECTS=stdout` なら、`[0x84][本体]` の枠で標準出力へ書く。
 pub fn effect(host: &mut Host, body: &[u8]) -> bool {
+    if !log_before_handing_out(host) {
+        return false;
+    }
     let ok = if host.to_stdout {
         let mut output = std::io::stdout().lock();
         write_frame(&mut output, &tagged(EFFECT_OUT, body)) && output.flush().is_ok()
@@ -362,22 +572,23 @@ pub fn effect(host: &mut Host, body: &[u8]) -> bool {
     ok
 }
 
-/// 入力ログに本体を1つ足す。`end` なら、ファイルへ書き出す(ラウンドの終わり)。
+/// 入力ログに本体を1つ足す。`end` なら、ファイルへ書き出す(ラウンドの終わり。`write(2)` で OS に
+/// 渡す)。
 pub fn record(host: &mut Host, body: &[u8], end: bool) -> bool {
     match host.log.as_mut() {
-        Some(log) => write_frame(log, body) && (!end || log.flush().is_ok()),
+        Some(log) => write_frame(log, body) && (!end || flush_log(log)),
         None => true,
     }
 }
 
-/// 入力ログを書き出し、`UAR_SYNC` に従って永続にする(先に書く規則、docs/phase5a.md §15.1)。
-/// かかった時間を記録する。
+/// 入力ログを書き出し(`write(2)`)、`UAR_SYNC` に従って永続にする(先に書く規則、
+/// docs/phase5a.md §15.1。`none` では OS に渡すだけ)。かかった時間を記録する。
 pub fn sync(host: &mut Host) -> bool {
     crash_at(host, Crash::BeforeSync);
     let start = Instant::now();
     let ok = match host.log.as_mut() {
         Some(log) => {
-            log.flush().is_ok()
+            flush_log(log)
                 && match host.sync {
                     Durability::None => true,
                     Durability::Data => log.get_ref().sync_data().is_ok(),
@@ -416,11 +627,20 @@ fn report(name: &str, samples: &mut [u64]) {
     );
 }
 
-/// 終わりの処理。ログを書き出し、測定なら統計を、再生なら不一致の数を標準エラーに書く。
-/// `status` を終了コードにする。
+/// 終わりの処理。ログを書き出して永続にし(`UAR_SYNC` によらず fdatasync、`full` なら fsync)、
+/// 測定なら統計を、再生なら不一致の数を標準エラーに書く。`status` を終了コードにする。止める合図で
+/// 終わるなら(`status` が 0 なら)、128 + シグナルの番号にする。
 pub fn finish(host: &mut Host, status: u64) -> u8 {
+    let signal = STOP.load(Ordering::SeqCst);
     if let Some(log) = host.log.as_mut() {
-        let _ = log.flush();
+        let written = flush_log(log);
+        let synced = if host.sync == Durability::Full { log.get_ref().sync_all() } else { log.get_ref().sync_data() };
+        eprintln!(
+            "input log at exit: written {written}, synced ({}) {}; background syncs {}",
+            if host.sync == Durability::Full { "fsync" } else { "fdatasync" },
+            synced.is_ok(),
+            BACKGROUND_SYNCS.load(Ordering::SeqCst),
+        );
     }
     if !host.syncs.is_empty() {
         let mut syncs = std::mem::take(&mut host.syncs);
@@ -437,6 +657,11 @@ pub fn finish(host: &mut Host, status: u64) -> u8 {
             report("in-process cycle (clock, round with one inbound Echo, take_sent, encode, clock)", &mut host.samples[warm_up..]);
         }
         _ => {}
+    }
+    if signal != 0 {
+        let code = if status == 0 { 128 + signal as u64 } else { status.min(255) };
+        eprintln!("uar_shell: stopped by signal {signal} (status {status}); exit {code}");
+        return code as u8;
     }
     status.min(255) as u8
 }

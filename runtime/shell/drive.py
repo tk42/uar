@@ -4,18 +4,26 @@
   drive.py BINARY t20           期限(T-20): 実時計で、指定した時刻より前に届かない。終わった世代の期限は届かない
   drive.py BINARY t21           効果の往復(T-21): 再起動の前の世代への結果は、新しい世代に届かず、破棄が記録される
   drive.py BINARY log DIR       入力ログと再生(T-22): 記録した実行を再生し、出力が同じかを確かめる
-  drive.py BINARY pipe [N [DIR SYNC]]
+  drive.py BINARY pipe [N [DIR [SYNC [INTERVAL]]]]
                                 標準入出力の往復: Echo を送り、その出力を読むまでの時間を N 回測る。
-                                DIR があれば入力ログを DIR に書き、SYNC(data、full、none)で永続にする
+                                DIR があれば入力ログを DIR に書き、SYNC(none(既定)、data、full)で
+                                永続にする。INTERVAL は背後の同期の間隔(UAR_SYNC_INTERVAL_MS)
   drive.py BINARY recovery-time LOG
                                 すでにあるログ LOG から起こし、復旧の枠が来るまでの時間を測る(LOG は書き換わる)
   drive.py BINARY recover DIR   落ちた後の復旧(docs/phase5a.md §15): 決めた時点で SIGKILL し、起こし
                                 直して、ログの入力が失われないこと、状態、効果の扱い、時計を確かめる
+  drive.py BINARY signals DIR   止める合図(docs/phase5a.md §17): 各シグナルを、何もしていない時、
+                                効果が済んでいない時、ラウンドの途中に送り、終了コード、終わる前の
+                                fdatasync(strace があれば)、ログ、起こし直した後の復旧を確かめる。
+                                主スレッドが止まっている時の猶予と2つ目の合図、入力を閉じた時も
+  drive.py BINARY bgsync DIR    背後の同期のスレッドが、決めた間隔で fdatasync することを strace で見る
 
 枠は「4バイトの長さ(ビッグエンディアン)と本体」である。本体の形は docs/phase5a.md §4 にある。
 終了コードは、すべての確認が通れば 0。
 """
 import os
+import shutil
+import signal as signals
 import struct
 import subprocess
 import sys
@@ -251,7 +259,7 @@ def t22(binary, folder):
         check("a log with a changed output does not replay the same", "mismatched=1" in result.stderr, result.stderr.strip())
 
 
-def pipe(binary, rounds, folder=None, sync="data"):
+def pipe(binary, rounds, folder=None, sync="none", interval=None):
     """殻の標準入出力の往復: Echo を1つ送り、その出力を読み終えるまで。`folder` があれば、入力ログを
     書き、各ラウンドの入力を `sync` の方法で永続にしてから出力を渡す(先に書く規則)。"""
     env = {}
@@ -260,6 +268,8 @@ def pipe(binary, rounds, folder=None, sync="data"):
         if os.path.exists(path):
             os.remove(path)
         env = {"UAR_LOG": path, "UAR_SYNC": sync}
+        if interval is not None:
+            env["UAR_SYNC_INTERVAL_MS"] = str(interval)
     shell = Shell(binary, env=env)
     warm_up = 1000
     samples = []
@@ -277,7 +287,7 @@ def pipe(binary, rounds, folder=None, sync="data"):
     samples.sort()
     n = len(samples)
     at = lambda q: samples[min(n - 1, n * q // 1000)] / 1000
-    what = f"log, sync {sync}" if folder else "no log"
+    what = f"log, sync {sync}, interval {interval if interval is not None else 'default'}" if folder else "no log"
     print(f"shell pipe round trip (one Echo in, its output out; {what}): n={n} median={at(500):.2f}us "
           f"p99={at(990):.2f}us p99.9={at(999):.2f}us max={samples[-1] / 1000:.2f}us "
           f"mean={sum(samples) / n / 1000:.2f}us")
@@ -547,6 +557,315 @@ def recover(binary, folder):
     crash_clock(binary, folder)
 
 
+# ── 止める合図(docs/phase5a.md §17) ──────────────────────────────────────────
+
+SIGNALS = [("TERM", signals.SIGTERM), ("INT", signals.SIGINT), ("HUP", signals.SIGHUP), ("QUIT", signals.SIGQUIT),
+           ("PWR", signals.SIGPWR), ("XCPU", signals.SIGXCPU)]
+FORCED = 65
+STRACE = shutil.which("strace")
+
+
+class Traced(Shell):
+    """strace の下で殻を起こす(strace が無ければ、そのまま)。`pid` は殻のプロセスの番号。"""
+
+    def __init__(self, binary, env, trace):
+        self.trace = trace if STRACE else None
+        if self.trace:
+            if os.path.exists(trace):
+                os.remove(trace)
+            super().__init__(STRACE, args=("-f", "-q", "-o", trace, "-e",
+                                           "trace=fdatasync,fsync,rt_sigtimedwait,exit_group", "--", binary), env=env)
+            self.pid = None
+            end = time.monotonic() + 5
+            while self.pid is None and time.monotonic() < end:
+                try:
+                    kids = open(f"/proc/{self.child.pid}/task/{self.child.pid}/children").read().split()
+                except OSError:
+                    kids = []
+                if kids:
+                    self.pid = int(kids[0])
+                else:
+                    time.sleep(0.01)
+        else:
+            super().__init__(binary, env=env)
+            self.pid = self.child.pid
+
+    def signal(self, number):
+        os.kill(self.pid, number)
+
+
+def trace_says(trace, pid, number, code, main_only=True):
+    """strace の記録で、合図を受けた(`rt_sigtimedwait` が番号を返した)後に、ログの fdatasync(か fsync)
+    が成功し、その後に `exit_group(code)` が来たか。`main_only` なら、同期は主スレッド(番号 `pid`)の
+    もの。合図が無ければ(`number` が None)、最初の同期から。"""
+    if not trace or not os.path.exists(trace):
+        return None, "no strace"
+    lines = open(trace).read().splitlines()
+    got = 0 if number is None else None
+    for i, line in enumerate(lines):
+        if number is not None and got is None and "rt_sigtimedwait" in line and f"= {int(number)} (" in line:
+            got = i
+    if got is None:
+        return False, "the signal was not taken by sigwait"
+    synced = None
+    for i in range(got, len(lines)):
+        line = lines[i]
+        if ("fdatasync" in line or "fsync" in line) and line.rstrip().endswith("= 0") and \
+                (not main_only or line.split()[0] == str(pid)):
+            synced = i
+            break
+    ended = [i for i, line in enumerate(lines) if f"exit_group({code})" in line or f"exit_group({code} <unfinished" in line]
+    if synced is None:
+        return False, "no successful sync after the signal"
+    if not ended or ended[0] < synced:
+        return False, f"exit_group({code}) missing or before the sync"
+    return True, f"{lines[got].strip()[:80]} | {lines[synced].strip()[:60]} | {lines[ended[0]].strip()[:40]}"
+
+
+def wait_exit(shell, executor=None, timeout=10.0):
+    """殻が終わるまで、出力を読みながら待つ(効果の要求は、`executor` があれば実行する)。"""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and shell.child.poll() is None:
+        try:
+            if executor:
+                serving(shell, executor, lambda item: False, 0.05)
+            else:
+                shell.until(lambda item: False, 0.05)
+        except EOFError:
+            break
+    try:
+        status = shell.child.wait(timeout=max(0.1, end - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        shell.child.kill()
+        status = None
+    return status, shell.child.stderr.read().decode(errors="replace")
+
+
+def replays_clean(binary, path):
+    result = subprocess.run([binary, "replay", path], capture_output=True, text=True, timeout=60)
+    line = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ""
+    return result.returncode == 0 and "mismatched=0" in line, line
+
+
+def after_stop(binary, path, label, ex, pre, want_open, policy=None, w=1, want_unmarked=0):
+    """合図で終わった後に起こし直す。復旧し、済んでいない効果と印の数が期待どおりで、状態が続き、
+    ログの入力が失われないことを確かめる。"""
+    env = {"UAR_LOG": path, "UAR_EFFECTS": "stdout", "UAR_TRACE": "1"}
+    shell = Shell(binary, env=env)
+    rec = serving(shell, ex, lambda item: item["kind"] == RECOVERED, 3.0)
+    check(f"{label} restarted: recovered", rec is not None)
+    if rec is None:
+        shell.child.kill()
+        return
+    check(f"{label} restarted: outstanding effects {want_open}, last round unmarked {want_unmarked}",
+          rec["outstanding"] == want_open and rec["unmarked"] == want_unmarked,
+          f"rounds={rec['rounds']} outstanding={rec['outstanding']} retried={rec['retried']} told={rec['told']} "
+          f"unmarked={rec['unmarked']}")
+    if policy is not None:
+        serving(shell, ex, lambda item: False, 0.4)
+        got = [i for i in shell.seen if is_out(GOT, w=w)(i)]
+        unknown = [i for i in shell.seen if is_out(UNKNOWN_OUT, w=w)(i)]
+        if policy == ASK_ONCE:
+            check(f"{label} restarted: told unknown once, nothing retried, no result",
+                  rec["told"] == 1 and rec["retried"] == 0 and len(unknown) == 1 and not got,
+                  str([i["out"] for i in got + unknown]))
+        else:
+            check(f"{label} restarted: retried with the same id, the result came once",
+                  rec["retried"] == 1 and len(got) == 1 and not unknown, str([i["out"] for i in got + unknown]))
+    # 状態が続いている: ワーカー 0 の次の効果は、次の通し番号。
+    shell.send(inbound(0, msg(ASK, 50)))
+    e0 = serving(shell, ex, lambda item: is_out(GOT, w=0)(item) and item["out"][4] == 1050, 2.0)
+    check(f"{label} restarted: worker 0 goes on with its next effect number", e0 is not None and e0["out"][3] >= 1,
+          str(e0 and e0["out"]))
+    status, err, _ = shell.close()
+    check(f"{label} restarted: ended with 0", status == 0, f"{status} {err.strip()[-200:]}")
+    post = logged_rounds(path)
+    check(f"{label} no logged input was lost", post[:len(pre)] == pre, f"{len(pre)} rounds before, {len(post)} after")
+    ok, line = replays_clean(binary, path)
+    check(f"{label} the whole log replays the same", ok, line)
+
+
+def stop_case(binary, folder, name, number, how, policy=None):
+    """合図 `number` を `how` の時に送る。idle: 何もしていない時。open: 効果を渡して、結果を返さない時。
+    inside: ラウンドの途中(永続にした後、効果を渡す前。殻が自分に送る)。"""
+    label = f"[signal {name} {how}{'' if policy is None else ' ' + ('retry' if policy == ASK else 'once')}]"
+    path = os.path.join(folder, f"uar-signal-{name}-{how}.log")
+    trace = os.path.join(folder, f"uar-signal-{name}-{how}.trace")
+    if os.path.exists(path):
+        os.remove(path)
+    ex = Executor()
+    env = {"UAR_LOG": path, "UAR_EFFECTS": "stdout", "UAR_TRACE": "1"}
+    if how == "inside":
+        env["UAR_CRASH"] = f"after-sync:1:{int(number)}"
+    shell = Traced(binary, env, trace)
+    if how == "inside":
+        # 1 回目の永続は Ask(10) のラウンド。その後、効果を渡す前に合図が届く。
+        shell.send(inbound(0, msg(ASK, 10)))
+        handed = shell.until(lambda item: item["kind"] == EFFECT_OUT, 3.0)
+        check(f"{label} the round went on after the signal: its effect was handed out", handed is not None)
+    else:
+        shell.send(inbound(0, msg(ECHO, 1)))
+        shell.until(is_out(ECHOED), 2.0)
+        shell.send(inbound(0, msg(ASK, 10)))
+        got = serving(shell, ex, is_out(GOT, w=0), 2.0)
+        check(f"{label} worker 0 got its result before the signal", got is not None)
+        if how == "open":
+            shell.send(inbound(1, msg(policy, 30)))
+            handed = shell.until(lambda item: item["kind"] == EFFECT_OUT and item["effect"][1] == 1, 2.0)
+            check(f"{label} the effect for worker 1 was handed out and left without a result", handed is not None)
+        time.sleep(0.2)
+        shell.signal(number)
+    # strace の下では、strace が殻の終了コードで終わる。
+    status, err = wait_exit(shell)
+    check(f"{label} exit code {128 + int(number)}", status == 128 + int(number), f"{status} {err.strip()[-300:]}")
+    check(f"{label} the shell synced the log at exit", "synced (fdatasync) true" in err, err.strip()[-200:])
+    said, detail = trace_says(shell.trace, shell.pid, number, 128 + int(number))
+    if said is not None:
+        check(f"{label} strace: the signal, then fdatasync on the main thread, then exit_group", said, detail)
+    pre = logged_rounds(path)
+    ok, line = replays_clean(binary, path)
+    check(f"{label} the log is a valid prefix: every round marked, replays the same", ok, line)
+    if how == "open":
+        after_stop(binary, path, label, ex, pre, 1, policy, w=1)
+    elif how == "inside":
+        after_stop(binary, path, label, ex, pre, 1, ASK, w=0)
+    else:
+        after_stop(binary, path, label, ex, pre, 0)
+
+
+def forced_case(binary, folder, second):
+    """主スレッドが標準出力への書き込みで止まっている時(読み手が読まない)。猶予が過ぎるか、2つ目の合図で、
+    合図のスレッドがログを fdatasync して 65 で終わる。"""
+    name = "second" if second else "grace"
+    label = f"[signal forced {name}]"
+    path = os.path.join(folder, f"uar-signal-forced-{name}.log")
+    trace = os.path.join(folder, f"uar-signal-forced-{name}.trace")
+    if os.path.exists(path):
+        os.remove(path)
+    env = {"UAR_LOG": path, "UAR_EFFECTS": "stdout", "UAR_STOP_GRACE_MS": "0" if second else "300"}
+    shell = Traced(binary, env, trace)
+    # 標準出力の管を小さくし(4,096 バイト)、読まずに Echo を送り続けて、主スレッドを書き込みで止める。
+    import fcntl
+    fcntl.fcntl(shell.from_child, fcntl.F_SETPIPE_SZ, 4096)
+    for i in range(400):
+        shell.send(inbound(0, msg(ECHO, i)))
+        if i % 20 == 19:
+            time.sleep(0.005)
+    time.sleep(0.5)
+    blocked = open(f"/proc/{shell.pid}/task/{shell.pid}/wchan").read().strip() if os.path.exists(f"/proc/{shell.pid}") else "?"
+    print(f"note {label} the main thread waits in {blocked}")
+    start = time.monotonic()
+    shell.signal(signals.SIGTERM)
+    if second:
+        time.sleep(0.3)
+        check(f"{label} still running while the main thread is blocked", shell.child.poll() is None)
+        shell.signal(signals.SIGINT)
+    try:
+        status = shell.child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        shell.child.kill()
+        status = None
+    took = time.monotonic() - start
+    err = shell.child.stderr.read().decode(errors="replace")
+    check(f"{label} exit code {FORCED} after {took * 1000:.0f} ms", status == FORCED, f"{status} {err.strip()[-300:]}")
+    why = "a second signal 2" if second else "the grace period ended"
+    check(f"{label} the signal thread synced the log", f"stop forced by {why}" in err and "input log synced: true" in err,
+          err.strip()[-200:])
+    said, detail = trace_says(shell.trace, shell.pid, signals.SIGTERM, FORCED, main_only=False)
+    if said is not None:
+        check(f"{label} strace: the signal, then fdatasync, then exit_group({FORCED})", said, detail)
+    pre = logged_rounds(path)
+    # 起こし直す。切れたラウンドがあれば使わず、印の無いラウンドの出力をもう一度渡す。
+    shell = Shell(binary, env={"UAR_LOG": path, "UAR_EFFECTS": "stdout"})
+    rec = shell.until(lambda item: item["kind"] == RECOVERED, 10.0)
+    check(f"{label} restarted: recovered", rec is not None, str(rec and {k: rec[k] for k in ("rounds", "unmarked")}))
+    status, err, _ = shell.close()
+    check(f"{label} restarted: ended with 0", status == 0, err.strip()[-200:])
+    post = logged_rounds(path)
+    check(f"{label} no logged input was lost", post[:len(pre)] == pre, f"{len(pre)} rounds before, {len(post)} after")
+    ok, line = replays_clean(binary, path)
+    check(f"{label} the whole log replays the same", ok, line)
+
+
+def eof_case(binary, folder):
+    """入力を閉じて普通に終わる時も、主スレッドがログを fdatasync してから終わる。"""
+    label = "[exit on end of input]"
+    path = os.path.join(folder, "uar-signal-eof.log")
+    trace = os.path.join(folder, "uar-signal-eof.trace")
+    if os.path.exists(path):
+        os.remove(path)
+    shell = Traced(binary, {"UAR_LOG": path}, trace)
+    shell.send(inbound(0, msg(ECHO, 1)))
+    shell.until(is_out(ECHOED), 2.0)
+    status, err, _ = shell.close()
+    check(f"{label} exit code 0 and the log synced", status == 0 and "synced (fdatasync) true" in err, err.strip()[-200:])
+    said, detail = trace_says(shell.trace, shell.pid, None, 0)
+    if said is not None:
+        check(f"{label} strace: fdatasync on the main thread, then exit_group(0)", said, detail)
+
+
+def stop_signals(binary, folder):
+    print(f"note strace: {STRACE or 'not found; checked by the report on stderr only'}")
+    for name, number in SIGNALS:
+        stop_case(binary, folder, name, number, "idle")
+        stop_case(binary, folder, name, number, "open", ASK if number != signals.SIGINT else ASK_ONCE)
+        stop_case(binary, folder, name, number, "inside")
+    stop_case(binary, folder, "TERM-once", signals.SIGTERM, "open", ASK_ONCE)
+    forced_case(binary, folder, False)
+    forced_case(binary, folder, True)
+    eof_case(binary, folder)
+
+
+def bgsync(binary, folder):
+    """背後の同期: `UAR_SYNC_INTERVAL_MS` ごとに、主スレッドでないスレッドが fdatasync する。0 なら無い。"""
+    if not STRACE:
+        print("note strace not found; skipped")
+        return
+    for interval in (200, 1000, 0):
+        label = f"[background sync {interval} ms]"
+        path = os.path.join(folder, f"uar-bgsync-{interval}.log")
+        trace = os.path.join(folder, f"uar-bgsync-{interval}.trace")
+        if os.path.exists(path):
+            os.remove(path)
+        if os.path.exists(trace):
+            os.remove(trace)
+        full = dict(os.environ)
+        full.update({"UAR_LOG": path, "UAR_SYNC_INTERVAL_MS": str(interval)})
+        child = subprocess.Popen([STRACE, "-f", "-q", "-tt", "-o", trace, "-e", "trace=fdatasync", "--", binary],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=full)
+        time.sleep(0.2)
+        kids = open(f"/proc/{child.pid}/task/{child.pid}/children").read().split()
+        pid = kids[0] if kids else "?"
+        end = time.monotonic() + 4.2
+        i = 0
+        while time.monotonic() < end:
+            child.stdin.write(frame(inbound(0, msg(ECHO, i))))
+            i += 1
+            time.sleep(0.02)
+        child.stdin.write(frame(bytes([3])))
+        child.stdin.close()
+        child.stdout.read()
+        child.wait(timeout=10)
+        err = child.stderr.read().decode(errors="replace")
+        stamps = []
+        for line in open(trace).read().splitlines():
+            parts = line.split()
+            if len(parts) > 2 and parts[0] != pid and "fdatasync" in line and "resumed" not in line:
+                h, m, sec = parts[1].split(":")
+                stamps.append(int(h) * 3600 + int(m) * 60 + float(sec))
+        gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+        line = [x for x in err.splitlines() if "background syncs" in x]
+        detail = (f"{len(stamps)} fdatasync from other threads in about 4.4 s, gaps "
+                  f"{min(gaps) * 1000 if gaps else 0:.0f}..{max(gaps) * 1000 if gaps else 0:.0f} ms; {line[-1] if line else ''}")
+        if interval == 0:
+            check(f"{label} no fdatasync from another thread", not stamps, detail)
+        else:
+            want = 4.2 / (interval / 1000)
+            check(f"{label} about one fdatasync per interval from another thread",
+                  want * 0.7 <= len(stamps) <= want + 2 and all(abs(g - interval / 1000) < 0.05 + interval / 1000 * 0.2
+                                                                for g in gaps), detail)
+
+
 def main():
     binary, what = sys.argv[1], sys.argv[2]
     if what == "t20":
@@ -557,11 +876,16 @@ def main():
         t22(binary, sys.argv[3] if len(sys.argv) > 3 else "/tmp")
     elif what == "pipe":
         pipe(binary, int(sys.argv[3]) if len(sys.argv) > 3 else 100000,
-             sys.argv[4] if len(sys.argv) > 4 else None, sys.argv[5] if len(sys.argv) > 5 else "data")
+             sys.argv[4] if len(sys.argv) > 4 else None, sys.argv[5] if len(sys.argv) > 5 else "none",
+             int(sys.argv[6]) if len(sys.argv) > 6 else None)
     elif what == "recovery-time":
         recovery_time(binary, sys.argv[3])
     elif what == "recover":
         recover(binary, sys.argv[3] if len(sys.argv) > 3 else "/tmp")
+    elif what == "signals":
+        stop_signals(binary, sys.argv[3] if len(sys.argv) > 3 else "/tmp")
+    elif what == "bgsync":
+        bgsync(binary, sys.argv[3] if len(sys.argv) > 3 else "/tmp")
     else:
         print(__doc__)
         sys.exit(2)

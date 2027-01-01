@@ -146,7 +146,7 @@ log written ahead of the outputs and the recovery from it after a crash.
       src/main.rt        and its rounds in Rattle: wait for inputs up to the
                          next deadline, read the clock, round, hand effects
                          to the executor and the rest to stdout; also the
-                         input log (`UAR_LOG`), made durable before a
+                         input log (`UAR_LOG`), handed to the OS before a
                          round's outputs go out (`UAR_SYNC`), its replay
                          (`replay FILE`), the recovery from an existing
                          log (replay, then the open effects by the
@@ -156,12 +156,18 @@ log written ahead of the outputs and the recovery from it after a crash.
                          each an axiom (docs/phase5a.md sections 2 and
                          15.8); a stdin reader thread and a fake effect
                          executor, or effects to stdout for an executor
-                         outside (`UAR_EFFECTS=stdout`); a SIGKILL of its
-                         own at a chosen point, for tests (`UAR_CRASH`)
+                         outside (`UAR_EFFECTS=stdout`); a SIGKILL (or
+                         another signal) of its own at a chosen point, for
+                         tests (`UAR_CRASH`); the stop signals taken by one
+                         thread with `sigwait`, a background fdatasync of
+                         the log, a fdatasync before every exit and before
+                         the abort of a panic (docs/phase5a.md section 17)
       drive.py           T-20, T-21, T-22, the stdin round trip (with the
-                         log and each `UAR_SYNC`), and the crash tests of
+                         log and each `UAR_SYNC`), the crash tests of
                          recovery, with an executor outside that dedups
-                         by effect id
+                         by effect id, the stop signals (`signals`) and
+                         the background sync (`bgsync`), checked with
+                         strace when it is there
     port/                the executable `uar_portform`: the port form, one
                          host operation per frame and its answer and events
                          back; `frames.rs` reads and writes frames (two
@@ -192,7 +198,10 @@ log written ahead of the outputs and the recovery from it after a crash.
                          (`UAR_CHANNEL`) to the main thread; rustls,
                          webpki-roots, tungstenite and httparse through
                          crate_universe (`Cargo.toml`, `Cargo.lock`,
-                         `crates.MODULE.bazel`); a panic anywhere aborts
+                         `crates.MODULE.bazel`); a panic anywhere aborts,
+                         after a fdatasync of the log; stop signals as in
+                         `shell/`, and a close frame 1001 on the WebSocket
+                         at exit
       actuator.py        the child process: answers commands
       reference.py       a separate model of the sample's decisions, checked
                          against an input log
@@ -205,7 +214,8 @@ log written ahead of the outputs and the recovery from it after a crash.
                          server on 127.0.0.1; subscription, resubscription,
                          keepalive, oversize messages, close frames, backoff
                          and jitter, HTTP answers, deadlines and refusals,
-                         recovery after SIGKILL, latency; each run's log
+                         recovery after SIGKILL, stop signals and panics
+                         (`signals`), latency; each run's log
                          replayed and played again in the port form
     logic/               the model and refine/ as AnTT libraries, added to
                          Rattle's logic; their src/ is copied at sync
@@ -213,6 +223,36 @@ log written ahead of the outputs and the recovery from it after a crash.
                          the build has to refuse; among them, actors and
                          `read`s whose methods do not end (T-12 of the
                          design)
+
+## Environment of the shells
+
+Both shells (`uar_shell`, `uar_netshell`, `uar_netshell_sensors`) read:
+
+    UAR_LOG=FILE              write the input log to FILE; if FILE exists and
+                              is not empty, recover from it first
+    UAR_SYNC=none|data|full   how a round's log record is kept before its
+                              outputs go out. `none` (the default): write(2),
+                              into the OS page cache; a process kill (even
+                              SIGKILL) loses nothing logged, a power loss or an
+                              OS crash may lose the last rounds. `data`:
+                              fdatasync per round with inputs or outputs;
+                              `full`: fsync. Any other value: exit 64
+    UAR_SYNC_INTERVAL_MS=N    with `none`, a background thread fdatasyncs the
+                              log every N ms (default 1000; 0 turns it off);
+                              this bounds what a power loss can take
+    UAR_STOP_GRACE_MS=N       after a stop signal (SIGTERM, SIGINT, SIGHUP,
+                              SIGQUIT, SIGPWR, SIGXCPU), how long the main
+                              loop may take to end its round (default 5000;
+                              0: no limit); after that, or on a second
+                              signal, the log is fdatasynced and the shell
+                              exits with 65
+
+On a stop signal the shell takes no new input, ends the current round
+(outputs handed out, the round marked), fdatasyncs the log, closes its
+connections and children and exits with 128 + the signal number. It does
+not shut the kernel down: a restart recovers and goes on as after a crash.
+Every other exit fdatasyncs the log too, and a panic does so before it
+aborts (docs/phase5a.md section 17).
 
 ## Building
 
@@ -242,9 +282,12 @@ The shell and the port form are run on the VM too, from the workspace
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell t21'
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell log /tmp'
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell recover /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell signals /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell bgsync /tmp'
     spike/rattle/vm.sh sh 'python3 uar/runtime/port/drive.py bazel-bin/uar/runtime/port/uar_portform t24'
     spike/rattle/vm.sh sh 'bazel-bin/uar/runtime/shell/uar_shell bench 100000'
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell pipe 100000'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell pipe 100000 /tmp'
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell pipe 10000 /tmp data'
     spike/rattle/vm.sh sh 'python3 uar/runtime/port/drive.py bazel-bin/uar/runtime/port/uar_portform bench 100000'
 
@@ -257,6 +300,7 @@ handshake. `uar_netshell` (WebSocket and HTTP):
     spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell ws wss /tmp/uar-certs /tmp'
     spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell http /tmp/uar-certs /tmp'
     spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell recover /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell signals /tmp'
     spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell latency /tmp'
 
 `uar_netshell_sensors` (framed connections and a child process):
