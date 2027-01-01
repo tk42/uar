@@ -1,0 +1,705 @@
+-- The sample of docs/design.md, section 12.2: supervised job processing, on
+-- the typed facade (Facade.antt), run by the host adapter (Adapter.antt).
+--
+-- This is what the Rattle sample (runtime/samples/jobs) computes: its
+-- actors are the ones here (`j_actors`), and its contract says that the
+-- adapter's state, at the end of the rounds below, is `jobs_run`. What that
+-- state is, is computed here: each test holds by `refl`.
+--
+-- The tree. The root supervisor 0 has the dispatcher (the place 0), the
+-- supervisor 1 and the aggregator (the place 3). The supervisor 1 has the
+-- two workers (the places 1 and 2). Each place has a role, the kind of the
+-- messages that it takes: 1 for the dispatcher, 2 for a worker, 3 for the
+-- aggregator.
+--
+-- - The host hands in jobs (`d_submit`) to the dispatcher, and an `g_ack` to
+--   the aggregator, and takes the results out.
+-- - The dispatcher sends each job to a worker's Addr, with the aggregator's
+--   Pid to reply to, and tells the aggregator that the job is at the worker.
+--   The aggregator tells the dispatcher its Pid (`d_here`) at its first Ack.
+-- - The job 3 makes a worker fail (with the code 7). Its supervisor restarts
+--   the worker once (one for one); the second time, its budget (one restart
+--   in the window) is spent, and it escalates; the root restarts the subtree.
+-- - The aggregator watches both workers. At a Down, each job that was at
+--   that worker and not done is handed in again once; if it fails again, the
+--   aggregator hands out that it is lost.
+-- - The dispatcher's mailbox holds 3 messages: the adapter holds the jobs
+--   that do not fit (the policy `keep`) and hands them in later. The outbox
+--   holds 2 outputs: the aggregator hands out at most 2 until the next Ack,
+--   which the host hands in each round after taking the outputs out; the
+--   others wait in the aggregator's state (`backlog`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌%◌, ◌<◌
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true, false≢true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from uar.Uar.Host use InitAnswer, StepAnswer, answer_err, answer_fail, answer_next, answer_ok
+from uar.Uar.Io use fits, fits_step, is_init_result, is_step_result, outcome
+from uar.Uar.Running use is_stopping
+from uar.Uar.Types use Stage, choose, classify, created, escalate, failed, initializing, is_live,
+    is_none, is_running_stage, is_stopped, permanent, pos, ready, restart, running, shutdown, wants
+from uar_refine.Actors use CActors, CCall, c_apply, c_begins, c_body, c_call_emit, c_call_input,
+    c_call_send, c_init_result, c_reply, c_run, c_step_result, c_tick, c_tick_inputs, c_tick_out
+from uar_refine.Adapter use AState, Ask, Inbound, Round, a_busy, a_fire_due, a_fire_each,
+    a_fire_one, a_flush_each, a_flush_one, a_gen_of, a_hold, a_is, a_keeps, a_op, a_others,
+    a_others_one, a_outs, a_read_each, a_read_one, a_reply_each, a_reply_one, a_rounds, a_sent_ok,
+    a_start, a_take_by, a_take_each, a_taken, a_ticks, ask_out, keep
+from uar_refine.Declared use Decl, all_below, all_upto, c_copies, c_init, c_start, chain_at, d_valid,
+    list_eqb
+from uar_refine.Escalate use c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower,
+    c_lower_from, c_notify_all, c_say_decided, c_say_sup_exited, c_terminate
+from uar_refine.Facade use FTree, accepted-handled, f_accepts, f_addr, f_init, f_rejected, f_role,
+    f_send_opt, f_step
+from uar_refine.Kernel use CDest, CKind, CLife, CObs, CWorker, Config, c_a_sup, c_a_worker, c_dead,
+    c_decided, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs, c_end_down,
+    c_end_generation, c_end_if_live, c_end_list, c_enqueue, c_exited, c_gen_ok, c_halt, c_has,
+    c_is_live, c_live, c_miss, c_none, c_of_down, c_of_init, c_of_msg, c_pid, c_remove,
+    c_restarted, c_runtime_stopped, c_step_began, c_step_ended, c_stop, c_sup_exited,
+    c_sup_restarted, c_wake, countdown
+from uar_refine.Operate use c_after, c_answers, c_operate, c_perform, c_play
+from uar_refine.Ops use c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping,
+    c_idle, c_inject, c_injected, c_shut_out, c_shut_result, c_shutdown
+from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, c_recent, c_start_node
+from uar_refine.Restart use c_empties, c_raise, c_raise_from, c_say_sup_restarted, c_start_below,
+    c_start_subtree, c_start_worker, c_unless_stopped
+from uar_refine.Tick use CEvent, c_allowed, c_allowed_life, c_begin_life, c_begin_pick,
+    c_begin_ready, c_begin_slot, c_better, c_ctx_emit, c_ctx_send, c_down, c_end_active, c_end_phase,
+    c_end_stopping, c_first, c_has_pending, c_in_step_of, c_is_running, c_least_slot, c_message,
+    c_next_event, c_put_life, c_settle, c_settle_life, c_sidle, c_step, c_tick_begin, c_tick_end,
+    c_tick_end_at, c_tick_end_of
+from uar_refine.Watch use Shape, c_notify, c_notify_each, c_notify_life, c_notify_one, c_notify_slot,
+    c_put_slot, c_with_slot, upto
+from uar_refine.Supervised use ends
+
+-- ── Messages, outputs and the state ─────────────────────────────────────────
+
+-- The dispatcher's messages: a job and how many times it was handed in
+-- before; the aggregator's Pid.
+pub data DMsg : Type 0 where
+  d_submit : ℕ → ℕ → DMsg
+  d_here : CDest → DMsg
+
+-- A worker's message: a job, and the Pid to reply to.
+pub data WMsg : Type 0 where
+  w_work : ℕ → CDest → WMsg
+
+-- The aggregator's messages: a job is at a worker (with how many times it
+-- was handed in before); a job is done by a worker; the host has taken the
+-- outputs out.
+pub data GMsg : Type 0 where
+  g_track : ℕ → ℕ → ℕ → GMsg
+  g_done : ℕ → ℕ → GMsg
+  g_ack : GMsg
+
+-- The application's single message type.
+pub data JMsg : Type 0 where
+  j_d : DMsg → JMsg
+  j_w : WMsg → JMsg
+  j_g : GMsg → JMsg
+
+-- Outputs: a job's result (the place of the worker that did it), and a job
+-- that is lost.
+pub data JOut : Type 0 where
+  o_result : ℕ → ℕ → JOut
+  o_lost : ℕ → JOut
+
+-- a job that is at a worker and not done
+pub record Pend : Type 0 where
+  pub job : ℕ
+  pub worker : ℕ
+  pub tries : ℕ
+
+-- The state of each actor. Only the dispatcher reads `agg`, the Pid of the
+-- aggregator; the aggregator keeps its own there. The rest is the
+-- aggregator's: whether it has told the dispatcher its Pid, how many more
+-- outputs it may hand out, the jobs not done, and the outputs that wait.
+pub record JSt : Type 0 where
+  pub agg : Option CDest
+  pub said : Bool
+  pub credit : ℕ
+  pub pending : List Pend
+  pub backlog : List JOut
+
+abbrev pub st0 : Option CDest → JSt
+st0 a = record { agg = a; said = false; credit = 0; pending = []; backlog = [] }
+
+-- ── The facade's parts ──────────────────────────────────────────────────────
+
+abbrev pub jtree : FTree
+jtree = record { rid = 0; roles = [ 1, 2, 2, 3 ] }
+
+abbrev pub j_kind : JMsg → ℕ
+j_kind (j_d m) = 1
+j_kind (j_w m) = 2
+j_kind (j_g m) = 3
+
+abbrev pub back_d : JMsg → Option DMsg
+back_d (j_d m) = some m
+back_d (j_w m) = none
+back_d (j_g m) = none
+
+abbrev pub back_w : JMsg → Option WMsg
+back_w (j_d m) = none
+back_w (j_w m) = some m
+back_w (j_g m) = none
+
+abbrev pub back_g : JMsg → Option GMsg
+back_g (j_d m) = none
+back_g (j_w m) = none
+back_g (j_g m) = some m
+
+-- ── The dispatcher ──────────────────────────────────────────────────────────
+
+abbrev pub d_init : FTree → CDest → InitAnswer JSt ℕ
+d_init t me = answer_ok (st0 none)
+
+-- the place of the worker for a job: odd jobs go to the place 1, even to 2
+abbrev pub j_target : ℕ → ℕ
+j_target j = cond (eqb (j % 2) 1) 1 2
+
+abbrev pub d_submit_to : FTree → ℕ → ℕ → Option CDest → JSt → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+d_submit_to t j n none st = ([], answer_next st)
+d_submit_to t j n (some p) st =
+    (f_send_opt (f_addr t 2 (j_target j)) (j_w (w_work j p)) ++ [ c_call_send p (j_g (g_track j (j_target j) n)) ],
+     answer_next st)
+
+abbrev pub d_step : FTree → ℕ → JSt → CEvent DMsg ℕ → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+d_step t w st (c_message (d_submit j n)) = d_submit_to t j n st.agg st
+d_step t w st (c_message (d_here p)) = ([], answer_next (record st { agg = some p }))
+d_step t w st (c_down x g r) = ([], answer_next st)
+
+-- ── A worker ────────────────────────────────────────────────────────────────
+
+abbrev pub w_init : FTree → CDest → InitAnswer JSt ℕ
+w_init t me = answer_ok (st0 none)
+
+-- the job 3 makes it fail; any other it does, and replies to the Pid
+abbrev pub w_step : FTree → ℕ → JSt → CEvent WMsg ℕ → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+w_step t w st (c_message (w_work j p)) =
+    cond (eqb j 3) ([], answer_fail 7) ([ c_call_send p (j_g (g_done j w)) ], answer_next st)
+w_step t w st (c_down x g r) = ([], answer_next st)
+
+-- ── The aggregator ──────────────────────────────────────────────────────────
+
+-- it keeps its own Pid
+abbrev pub g_init : FTree → CDest → InitAnswer JSt ℕ
+g_init t me = answer_ok (st0 (some me))
+
+-- Hand out outputs that wait, while it may: the calls, and how many more it
+-- may hand out and what still waits.
+unfoldable pub g_emit : ℕ → List JOut → List (CCall JMsg JOut) → List (CCall JMsg JOut) × (ℕ × List JOut)
+g_emit zero l calls = (calls, (zero, l))
+g_emit (suc c) [] calls = (calls, (suc c, []))
+g_emit (suc c) (o ∷ l) calls = g_emit c l (calls ++ [ c_call_emit o ])
+
+abbrev pub g_end : JSt → List (CCall JMsg JOut) × (ℕ × List JOut) → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+g_end st r = (r.0, answer_next (record st { credit = r.1.0; backlog = r.1.1 }))
+
+-- the end of each step of the aggregator: hand out what it may
+abbrev pub g_after : JSt → List (CCall JMsg JOut) → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+g_after st calls = g_end st (g_emit st.credit st.backlog calls)
+
+-- take the job `j` out of the jobs not done, if it is there
+abbrev pub g_keep : Pend → Bool × List Pend → Bool × List Pend
+g_keep p r = (r.0, p ∷ r.1)
+
+unfoldable pub g_finish : ℕ → List Pend → Bool × List Pend
+g_finish j [] = (false, [])
+g_finish j (p ∷ l) = cond (eqb p.job j) (true, l) (g_keep p (g_finish j l))
+
+-- A job that was at a worker that ended: hand it in again, or, if it was
+-- handed in again before, hand out that it is lost.
+abbrev pub g_lose : FTree → Pend → JSt × List (CCall JMsg JOut) → JSt × List (CCall JMsg JOut)
+g_lose t p a =
+    cond (eqb p.tries 0)
+      (a.0, a.1 ++ f_send_opt (f_addr t 1 0) (j_d (d_submit p.job 1)))
+      (record a.0 { backlog = a.0.backlog ++ [ o_lost p.job ] }, a.1)
+
+abbrev pub g_down_one : FTree → ℕ → Pend → JSt × List (CCall JMsg JOut) → JSt × List (CCall JMsg JOut)
+g_down_one t x p a = cond (eqb p.worker x) (g_lose t p a) (record a.0 { pending = a.0.pending ++ [ p ] }, a.1)
+
+unfoldable pub g_down : FTree → ℕ → List Pend → JSt × List (CCall JMsg JOut) → JSt × List (CCall JMsg JOut)
+g_down t x [] a = a
+g_down t x (p ∷ l) a = g_down t x l (g_down_one t x p a)
+
+-- At its first Ack, it tells the dispatcher its Pid.
+abbrev pub g_tell : FTree → Option CDest → List (CCall JMsg JOut)
+g_tell t none = []
+g_tell t (some p) = f_send_opt (f_addr t 1 0) (j_d (d_here p))
+
+abbrev pub g_hello : FTree → JSt → List (CCall JMsg JOut)
+g_hello t st = cond st.said [] (g_tell t st.agg)
+
+abbrev pub g_finished : ℕ → ℕ → JSt → Bool × List Pend → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+g_finished j r st f =
+    g_after (record st { pending = f.1; backlog = cond f.0 (st.backlog ++ [ o_result j r ]) st.backlog }) []
+
+abbrev pub g_downed : JSt × List (CCall JMsg JOut) → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+g_downed a = g_after a.0 a.1
+
+-- the outbox's capacity: how many it may hand out after an Ack
+abbrev pub j_credit : ℕ
+j_credit = 2
+
+abbrev pub g_step : FTree → ℕ → JSt → CEvent GMsg ℕ → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+g_step t w st (c_message (g_track j x n)) =
+    ([], answer_next (record st { pending = st.pending ++ [ record { job = j; worker = x; tries = n } ] }))
+g_step t w st (c_message (g_done j r)) = g_finished j r st (g_finish j st.pending)
+g_step t w st (c_message g_ack) = g_after (record st { said = true; credit = j_credit }) (g_hello t st)
+g_step t w st (c_down x g r) = g_downed (g_down t x st.pending (record st { pending = [] }, []))
+
+-- ── The actors ──────────────────────────────────────────────────────────────
+
+-- each place runs the role that the tree gives it, through the facade
+abbrev pub j_init : FTree → ℕ → ℕ → InitAnswer JSt ℕ
+j_init t w g =
+    cond (eqb (f_role t w) 1) (f_init t 1 (d_init t) w g)
+      (cond (eqb (f_role t w) 2) (f_init t 2 (w_init t) w g)
+        (cond (eqb (f_role t w) 3) (f_init t 3 (g_init t) w g) (answer_err f_rejected)))
+
+abbrev pub j_step : FTree → ℕ → JSt → CEvent JMsg ℕ → List (CCall JMsg JOut) × StepAnswer JSt ℕ
+j_step t w st e =
+    cond (eqb (f_role t w) 1) (f_step back_d (d_step t) w st e)
+      (cond (eqb (f_role t w) 2) (f_step back_w (w_step t) w st e)
+        (cond (eqb (f_role t w) 3) (f_step back_g (g_step t) w st e) ([], answer_fail f_rejected)))
+
+abbrev pub j_actors : FTree → CActors JMsg JOut JSt ℕ
+j_actors t = record { on_init = j_init t; on_step = j_step t }
+
+-- every output goes to the outside
+abbrev pub j_read : JOut → Ask JMsg JOut
+j_read o = ask_out o
+
+-- ── The run ─────────────────────────────────────────────────────────────────
+
+abbrev pub jcfg : Config
+jcfg = record { rid = 0; caps = [ 3, 2, 2, 8 ]; seq_max = 1000; time_max = 100 }
+
+abbrev pub jshape : Shape
+jshape = record {
+  watches = [ [], [], [], [ 1, 2 ] ];
+  gen_max = 9;
+  parents = [ 0, 1, 1, 0 ];
+  ancestors = [ [], [ 0 ] ];
+  worker_modes = [ permanent, permanent, permanent, permanent ];
+  sup_modes = [ permanent, permanent ];
+  max_restarts = [ 5, 1 ];
+  windows = [ 10, 10 ];
+  k_out = 2
+}
+
+abbrev pub j_in : ℕ → JMsg → Inbound JMsg
+j_in w m = record { policy = keep; key = 0; worker = w; msg = m }
+
+abbrev pub j_job : ℕ → Inbound JMsg
+j_job j = j_in 0 (j_d (d_submit j 0))
+
+abbrev pub j_ack : Inbound JMsg
+j_ack = j_in 3 (j_g g_ack)
+
+abbrev pub j_round : List (Inbound JMsg) → Round JMsg
+j_round is = record { dt = 0; replies = []; inbound = is }
+
+-- The rounds: an Ack; six jobs and an Ack (three of the jobs do not fit
+-- into the dispatcher's mailbox); an Ack; an Ack.
+abbrev pub jr0 : Round JMsg
+jr0 = j_round [ j_ack ]
+
+abbrev pub jr1 : Round JMsg
+jr1 = j_round [ j_job 1, j_job 2, j_job 4, j_job 3, j_job 5, j_job 6, j_ack ]
+
+abbrev pub jr2 : Round JMsg
+jr2 = j_round [ j_ack ]
+
+abbrev pub jr3 : Round JMsg
+jr3 = j_round [ j_ack ]
+
+abbrev pub jrounds : List (Round JMsg)
+jrounds = [ jr0, jr1, jr2, jr3 ]
+
+-- the adapter, with at most 40 ticks a round and 8 inputs waiting, after
+-- the rounds `rs` from the first state of 4 workers and 2 supervisors
+abbrev pub jobs_after : List (Round JMsg) → AState JMsg JOut JSt ℕ
+jobs_after rs = a_rounds jcfg jshape c_first (j_actors jtree) j_read 40 8 rs (a_start (c_start 4 2))
+
+abbrev pub jobs_run : AState JMsg JOut JSt ℕ
+jobs_run = jobs_after jrounds
+
+-- ── What the tests read ─────────────────────────────────────────────────────
+
+abbrev pub stage_st : Stage JSt → Option JSt
+stage_st created = none
+stage_st initializing = none
+stage_st (ready st) = some st
+stage_st running = none
+
+abbrev pub life_st : CLife JMsg JSt ℕ → Option JSt
+life_st c_none = none
+life_st (c_live sg mb sl) = stage_st sg
+
+-- the state of the aggregator, between its steps
+abbrev pub agg_of : AState JMsg JOut JSt ℕ → Option JSt
+agg_of s = life_st (get_or s.acc.st.workers 3 c_dead).life
+
+abbrev pub gen_of : AState JMsg JOut JSt ℕ → ℕ → ℕ
+gen_of s w = (get_or s.acc.st.workers w c_dead).gen
+
+-- the Downs that began a step, with the place of the worker that took it
+abbrev pub downs : List (CObs ℕ) → List (ℕ × CKind ℕ)
+downs [] = []
+downs (c_step_began w g c_of_init ∷ l) = downs l
+downs (c_step_began w g (c_of_msg s) ∷ l) = downs l
+downs (c_step_began w g (c_of_down s x h r) ∷ l) = (w, c_of_down s x h r) ∷ downs l
+downs (c_step_ended w g o ∷ l) = downs l
+downs (c_exited w g r ∷ l) = downs l
+downs (c_decided s n d ∷ l) = downs l
+downs (c_sup_exited s ∷ l) = downs l
+downs (c_restarted w g ∷ l) = downs l
+downs (c_sup_restarted s ∷ l) = downs l
+downs (c_runtime_stopped r ∷ l) = downs l
+
+-- the tree as a declaration, with what each place accepts
+pub jroot : 0 < 2
+jroot = omega
+
+abbrev pub jdecl : Decl JMsg JOut JSt ℕ
+jdecl = record {
+  cfg = jcfg;
+  shape = jshape;
+  count = 4;
+  nsups = 2;
+  root = 0;
+  root_lt = jroot;
+  accepts = f_accepts jtree j_kind
+}
+
+-- ── The facade's laws for the sample ────────────────────────────────────────
+
+-- Projecting an injection gives it back; each message of a role's kind is an
+-- injection of the role's type.
+pub back_d-round : (m : DMsg) → back_d (j_d m) ≡ some m
+back_d-round m = refl
+
+pub back_w-round : (m : WMsg) → back_w (j_w m) ≡ some m
+back_w-round m = refl
+
+pub back_g-round : (m : GMsg) → back_g (j_g m) ≡ some m
+back_g-round m = refl
+
+pub cover_d : (x : JMsg) → eqb 1 (j_kind x) ≡ true → (m : DMsg) × (x ≡ j_d m)
+cover_d (j_d m) h = (m, refl)
+cover_d (j_w m) h = absurd (false≢true h)
+cover_d (j_g m) h = absurd (false≢true h)
+
+pub cover_w : (x : JMsg) → eqb 2 (j_kind x) ≡ true → (m : WMsg) × (x ≡ j_w m)
+cover_w (j_d m) h = absurd (false≢true h)
+cover_w (j_w m) h = (m, refl)
+cover_w (j_g m) h = absurd (false≢true h)
+
+pub cover_g : (x : JMsg) → eqb 3 (j_kind x) ≡ true → (m : GMsg) × (x ≡ j_g m)
+cover_g (j_d m) h = absurd (false≢true h)
+cover_g (j_w m) h = absurd (false≢true h)
+cover_g (j_g m) h = (m, refl)
+
+-- So a message that the declaration accepts at a place is never refused
+-- there: it reaches the handler of the place's role.
+pub dispatcher-handles : (st : JSt) (e : JMsg) → f_accepts jtree j_kind 0 e ≡ true
+    → (m : DMsg) × (f_step back_d (d_step jtree) 0 st (c_message e) ≡ d_step jtree 0 st (c_message m))
+dispatcher-handles st e h = accepted-handled jtree j_kind back_d j_d (d_step jtree) 1 0 st e cover_d back_d-round refl h
+
+pub worker-handles : (w : ℕ) (st : JSt) (e : JMsg) → get_elem? jtree.roles w ≡ some 2 → f_accepts jtree j_kind w e ≡ true
+    → (m : WMsg) × (f_step back_w (w_step jtree) w st (c_message e) ≡ w_step jtree w st (c_message m))
+worker-handles w st e hr h = accepted-handled jtree j_kind back_w j_w (w_step jtree) 2 w st e cover_w back_w-round hr h
+
+pub aggregator-handles : (st : JSt) (e : JMsg) → f_accepts jtree j_kind 3 e ≡ true
+    → (m : GMsg) × (f_step back_g (g_step jtree) 3 st (c_message e) ≡ g_step jtree 3 st (c_message m))
+aggregator-handles st e h = accepted-handled jtree j_kind back_g j_g (g_step jtree) 3 3 st e cover_g back_g-round refl h
+
+-- the declaration passes the check
+pub jobs-valid : d_valid jdecl ≡ true
+unfolding all_upto all_below list_eqb chain_at
+jobs-valid = refl
+
+-- ── The run ─────────────────────────────────────────────────────────────────
+
+-- Every result comes out, in the order of the rounds; the job 3 is lost.
+pub jobs-sent : jobs_run.sent ≡ [ o_result 1 1, o_result 2 2, o_result 4 2, o_result 5 1, o_result 6 2, o_lost 3 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-sent = refl
+
+-- nothing was dropped, and nothing waits
+pub jobs-nothing-left : [ jobs_run.dropped, length jobs_run.held, length jobs_run.acc.st.outbox ] ≡ [ 0, 0, 0 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-nothing-left = refl
+
+-- Full mailbox: after the second round, the jobs 3, 5 and 6 wait in the
+-- adapter, since the dispatcher's mailbox was full when they came.
+pub jobs-held : (jobs_after [ jr0, jr1 ]).held ≡ [ j_job 3, j_job 5, j_job 6 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-held = refl
+
+-- Full outbox: after the second round, two results are out, and the result
+-- of the job 4 waits in the aggregator, which may hand out no more.
+pub jobs-out-1 : (jobs_after [ jr0, jr1 ]).sent ≡ [ o_result 1 1, o_result 2 2 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-out-1 = refl
+
+pub jobs-wait-1 :
+    agg_of (jobs_after [ jr0, jr1 ])
+    ≡ some (record { agg = some (c_pid 0 3 0); said = true; credit = 0; pending = []; backlog = [ o_result 4 2 ] })
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-wait-1 = refl
+
+-- after the third round, two more are out, and two wait
+pub jobs-out-2 : (jobs_after [ jr0, jr1, jr2 ]).sent ≡ [ o_result 1 1, o_result 2 2, o_result 4 2, o_result 5 1 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-out-2 = refl
+
+pub jobs-wait-2 :
+    agg_of (jobs_after [ jr0, jr1, jr2 ])
+    ≡ some (record { agg = some (c_pid 0 3 0); said = true; credit = 0; pending = []; backlog = [ o_result 6 2, o_lost 3 ] })
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-wait-2 = refl
+
+-- at the end, the aggregator has nothing left
+pub jobs-wait-end :
+    agg_of jobs_run
+    ≡ some (record { agg = some (c_pid 0 3 0); said = true; credit = 0; pending = []; backlog = [] })
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-wait-end = refl
+
+-- Supervision: the worker 1 fails at the job 3 and is restarted (one for
+-- one); it fails again at the job handed in again, and its supervisor,
+-- whose budget is one restart, escalates; the worker 2 is shut down, and the
+-- root restarts the supervisor 1's subtree.
+pub jobs-ends :
+    ends jobs_run.acc.log
+    ≡ [ c_exited 1 0 (failed 7), c_decided 1 (c_a_worker 1) restart, c_restarted 1 1,
+        c_exited 1 1 (failed 7), c_decided 1 (c_a_worker 1) escalate, c_exited 2 0 shutdown,
+        c_sup_exited 1, c_decided 0 (c_a_sup 1) restart, c_restarted 1 2, c_restarted 2 1,
+        c_sup_restarted 1 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-ends = refl
+
+-- the aggregator hears of each end, as a Down
+pub jobs-downs :
+    downs jobs_run.acc.log
+    ≡ [ (3, c_of_down 21 1 0 (failed 7)), (3, c_of_down 31 1 1 (failed 7)), (3, c_of_down 32 2 0 shutdown) ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-downs = refl
+
+-- the generations at the end
+pub jobs-gens : [ gen_of jobs_run 0, gen_of jobs_run 1, gen_of jobs_run 2, gen_of jobs_run 3 ] ≡ [ 0, 2, 1, 0 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping g_finish g_down g_emit
+jobs-gens = refl
