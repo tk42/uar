@@ -1,0 +1,14 @@
+-- WebSocket と HTTP のサンプルの証明。
+--
+-- 既定のタクティクに、最初のログについての補題と、再帰する関数の式(`Equations.antt`)を加える。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.uar_feed.crate.proofs.Equations use with_actors-nil, take-empty, take-head, settle-empty, settle-head
+from native.List use drop_of_length-le, get_or-eq_default, take_of_length-le
+pub mod Equations
+
+pub ruleset default_tactic = (
+    auto, drop_of_length-le, get_or-eq_default, take_of_length-le, with_actors-nil, take-empty, take-head,
+    settle-empty, settle-head
+  )

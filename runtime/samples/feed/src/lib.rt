@@ -1,0 +1,1621 @@
+//! WebSocket の購読と HTTP の指示のサンプル(docs/phase5a.md §16)。
+//!
+//! アクターは、このクレートの仕様(`specs/Lib.antt`)の `f_actors` に、出力を読む関数は `f_read` に
+//! 等しい(各関数の契約)。`Driver` はラウンドを行い、その契約は refine/ のアダプタの `a_round` で
+//! ある。入出力はしない。それは殻(`runtime/netshell`)が行う。
+//!
+//! 木。根の Supervisor 0 の下に、Supervisor 1、間隔役(位置 1)、見張り役2つ(位置 2 と 3)、判断役
+//! (位置 4)がある。Supervisor 1 の下に接続のアクター(位置 0)がある。
+//!
+//! - 接続のアクターは、WebSocket の接続を1つ表す。世代の始まりに `Start` を受け(殻が、その世代の
+//!   init の終わりを観測イベントで見て入れる)、間隔役に `Plan` で尋ねる。間隔役の答え `Go` が
+//!   待つ時間 0 なら、すぐに効果 `Open` を出し、そうでなければ期限(`Wait`)を求め、来たら(`Retry`)
+//!   開く。殻は、何が起きたかを、その世代への効果の結果として入れる(`Up`、コード付きの `Lost`)。
+//!   `Up` を受けると、間隔役に開いた時刻を知らせ(`Steady`)、購読するキーごとに `Send` を出し、
+//!   生きているかを見る期限(`Beat`)を求める。期限(`Check`)ごとに、前の ping の後に答え(`Pong`)を
+//!   聞いていれば次の `Ping` を出し、聞いていなければ失敗する。
+//! - 間隔役は、接続の世代をまたいで、再接続の回数、最後に開いた時刻、揺らぎの種、購読するキーの
+//!   集まりを持つ。待つ時間は、戻してからの回数で決まる後退(50 から倍、800 まで)に、種と世代から
+//!   決まる揺らぎを足したものである。接続が `RESET` 以上開いていれば、回数を 0 に戻す。
+//! - 見張り役(キーごとに1つ)は、値がしきい値に下から届いたら、判断役に知らせる(`Alert`)。
+//! - 判断役は、効果の識別子(位置、世代、世代の中の通し番号)を付けた指示を出し、期限(`Timer`)を
+//!   求める。殻は、指示を HTTP の要求にする。答えが先なら、状態コードに従って `Done`、`Refused`、
+//!   `Failed` を出し、期限が先なら `Cancel`(効果。殻は要求を打ち切る)を出す。遅れて来た答えは
+//!   無視する。
+//! - 復旧の決め(`answers`、`settle`、`issue`、`lost`)は、`uar_timer` と同じ形である。
+
+#![total]
+
+use std::marker::Model;
+use std::mem::replace;
+use uar_adapter::{Adapter, Ask, Deadline, Inbound, Policy, Reads, Reply, Round};
+use uar_kernel::{Actors, Call, Config, Dest, Event, InitAnswer, Kernel, Mode, Obs, Shape, StepAnswer};
+use uar_wire::{place_at, put_u64, put_u8, u64_at, u8_at};
+
+// ── メッセージ、出力、状態 ──────────────────────────────────────────────────
+
+/// メッセージ(仕様の `FMsg`)。
+#[derive(Clone, Copy)]
+pub enum FMsg {
+    Start(u64, u64),
+    Plan(u64, u64),
+    Go(u64, u64, u64, u64),
+    Retry(u64),
+    Up(u64),
+    Lost(u64),
+    Check(u64, u64),
+    Pong(u64),
+    Steady(u64, u64),
+    Seed(u64),
+    Want(u64),
+    Subs(u64),
+    Reading(u64, u64, u64),
+    Alert(u64, u64, u64),
+    Once(u64, u64, u64),
+    Response(u64, u64, u64),
+    Unknown(u64),
+    Timeout(u64),
+    Crash,
+}
+
+impl Model for FMsg {
+    ghost Value = { specs.FMsg };
+    ghost Start = { λ g t. specs.m_start g t };
+    ghost Plan = { λ g t. specs.m_plan g t };
+    ghost Go = { λ g t d m. specs.m_go g t d m };
+    ghost Retry = { λ g. specs.m_retry g };
+    ghost Up = { λ t. specs.m_up t };
+    ghost Lost = { λ c. specs.m_lost c };
+    ghost Check = { λ n t. specs.m_check n t };
+    ghost Pong = { λ n. specs.m_pong n };
+    ghost Steady = { λ g t. specs.m_steady g t };
+    ghost Seed = { λ x. specs.m_seed x };
+    ghost Want = { λ m. specs.m_want m };
+    ghost Subs = { λ m. specs.m_subs m };
+    ghost Reading = { λ k v t. specs.m_reading k v t };
+    ghost Alert = { λ k v t. specs.m_alert k v t };
+    ghost Once = { λ k v t. specs.m_once k v t };
+    ghost Response = { λ s c v. specs.m_response s c v };
+    ghost Unknown = { λ s. specs.m_unknown s };
+    ghost Timeout = { λ s. specs.m_timeout s };
+    ghost Crash = { specs.m_crash };
+}
+
+/// 出力(仕様の `FOut`)。どれも、出したアクターの位置と世代を持つ。
+#[derive(Clone, Copy)]
+pub enum FOut {
+    Wait(usize, u64, u64),
+    Open(usize, u64),
+    Linked(usize, u64),
+    Send(usize, u64, u64, u64),
+    Ping(usize, u64, u64),
+    Beat(usize, u64, u64, u64),
+    Command(usize, u64, u64, u64, u64),
+    Once(usize, u64, u64, u64, u64),
+    Timer(usize, u64, u64, u64),
+    Done(usize, u64, u64, u64),
+    Refused(usize, u64, u64, u64),
+    Failed(usize, u64, u64, u64),
+    Cancel(usize, u64, u64),
+    Unknown(usize, u64, u64),
+}
+
+impl Model for FOut {
+    ghost Value = { specs.FOut };
+    ghost Wait = { λ w g d. specs.o_wait w g d };
+    ghost Open = { λ w g. specs.o_open w g };
+    ghost Linked = { λ w g. specs.o_linked w g };
+    ghost Send = { λ w g op k. specs.o_send w g op k };
+    ghost Ping = { λ w g n. specs.o_ping w g n };
+    ghost Beat = { λ w g n d. specs.o_beat w g n d };
+    ghost Command = { λ w g s k v. specs.o_command w g s k v };
+    ghost Once = { λ w g s k v. specs.o_once w g s k v };
+    ghost Timer = { λ w g s d. specs.o_timer w g s d };
+    ghost Done = { λ w g s v. specs.o_done w g s v };
+    ghost Refused = { λ w g s c. specs.o_refused w g s c };
+    ghost Failed = { λ w g s c. specs.o_failed w g s c };
+    ghost Cancel = { λ w g s. specs.o_cancel w g s };
+    ghost Unknown = { λ w g s. specs.o_unknown w g s };
+}
+
+/// 結果を待っている指示: 通し番号とキー。
+#[derive(Clone, Copy)]
+pub struct FPend {
+    pub seq: u64,
+    pub key: u64,
+}
+
+impl Model for FPend {
+    ghost Value = { specs.FPend };
+    ghost FPend = { λ seq key. record { seq = seq; key = key } };
+}
+
+/// 状態(仕様の `FSt`)。どのアクターも同じ形を持ち、役割ごとに使うフィールドが違う。
+#[derive(Drop)]
+pub struct FSt {
+    pub generation: u64,
+    pub seq: u64,
+    pub high: bool,
+    pub last: u64,
+    pub linked: bool,
+    pub heard: bool,
+    pub mask: u64,
+    pub fails: u64,
+    pub upat: u64,
+    pub up: bool,
+    pub seed: u64,
+    pub pending: Vec<FPend>,
+}
+
+impl Model for FSt {
+    ghost Value = { specs.FSt };
+    ghost FSt = {
+        λ generation seq high last linked heard mask fails upat up seed pending.
+            record {
+                gen = generation; seq = seq; high = high; last = last; linked = linked; heard = heard;
+                mask = mask; fails = fails; upat = upat; up = up; seed = seed; pending = pending
+            }
+    };
+}
+
+// ── 数 ──────────────────────────────────────────────────────────────────────
+
+/// 位置: 接続のアクター、間隔役、判断役。
+pub const LINK: usize = 0;
+pub const PACER: usize = 1;
+pub const CONTROLLER: usize = 4;
+
+/// しきい値。
+pub const THRESHOLD: u64 = 100;
+
+/// 判断役が結果を待つ論理時間(200 ミリ秒)。
+pub const TIMEOUT: u64 = 200;
+
+/// 生きているかを見る間隔(250 ミリ秒)。
+pub const KEEP: u64 = 250;
+
+/// 接続がこれだけ開いていれば、再接続の間隔を最初の値に戻す(1 秒)。
+pub const RESET: u64 = 1000;
+
+/// 接続のアクターが失敗するコード: 答えが無い、殻が起こし直された。
+pub const KEEPALIVE: u64 = 7;
+pub const RESTARTED: u64 = 8;
+
+/// WebSocket のメッセージの種類: 購読、購読をやめる。
+pub const SUB: u64 = 1;
+pub const UNSUB: u64 = 2;
+
+/// `t` の `d` 後(specs.f_later)。
+fn later(t: u64, d: u64) -> u64
+    ensures { result ≡ specs.f_later t d }
+{
+    if t < 18446744073709551615 - d { t + d } else { t }
+}
+
+fn bump(s: u64) -> u64
+    ensures { result ≡ specs.f_bump s }
+{
+    if s < 18446744073709551615 { s + 1 } else { s }
+}
+
+fn plus(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.f_plus a b }
+{
+    if a < 18446744073709551615 - b { a + b } else { 18446744073709551615 }
+}
+
+/// 戻してから n 回目の再接続の前に待つ論理時間(specs.f_backoff)。
+fn backoff(n: u64) -> u64
+    ensures { result ≡ specs.f_backoff n }
+{
+    if n == 0 {
+        50
+    } else if n == 1 {
+        100
+    } else if n == 2 {
+        200
+    } else if n == 3 {
+        400
+    } else {
+        800
+    }
+}
+
+/// 揺らぎ(specs.f_jitter)。種 `x` と世代 `g` から決まり、実の乱数は使わない。
+fn jitter(x: u64, g: u64, n: u64) -> u64
+    ensures { result ≡ specs.f_jitter x g n }
+{
+    let spread = (((x % 65536) * 31 + (g % 65536)) * 40503) % 65536;
+    spread % ((backoff(n) / 4) + 1)
+}
+
+/// キー `k` が集まり `m` にあるか(specs.f_bit)。
+fn bit(k: u64, m: u64) -> bool
+    ensures { result ≡ specs.f_bit k m }
+{
+    let p = if k == 0 { 1 } else { 2 };
+    (m / p) % 2 == 1
+}
+
+// ── アクター ────────────────────────────────────────────────────────────────
+
+/// アクター。契約からは `specs.f_actors` に見える。出力を読む関数(`specs.f_read`)も与える。
+#[derive(Clone, Copy)]
+pub struct Feed {}
+
+/// 開いた(specs.f_up_calls)。集まりのキーをそれぞれ購読する。
+fn up_calls(w: usize, st: &FSt, t: u64) -> Vec<Call<FMsg, FOut>>
+    ensures { result ≡ specs.f_up_calls w st.now t }
+{
+    let g = st.generation;
+    let mut calls = Vec::new();
+    calls.push(Call::Emit(FOut::Linked(w, g)));
+    calls.push(Call::Send(Dest::Addr(0, PACER), FMsg::Steady(g, t)));
+    if bit(0, st.mask) {
+        calls.push(Call::Emit(FOut::Send(w, g, SUB, 0)));
+    }
+    if bit(1, st.mask) {
+        calls.push(Call::Emit(FOut::Send(w, g, SUB, 1)));
+    }
+    calls.push(Call::Emit(FOut::Beat(w, g, 0, later(t, KEEP))));
+    calls
+}
+
+/// キー `k` について送るメッセージの種類(specs.f_op)。0 は送らないこと。
+fn op(k: u64, old: u64, new: u64) -> u64
+    ensures { result ≡ specs.f_op k old new }
+{
+    if bit(k, new) {
+        if bit(k, old) { 0 } else { SUB }
+    } else {
+        if bit(k, old) { UNSUB } else { 0 }
+    }
+}
+
+/// キー 0 に種類 `a`、キー 1 に種類 `b` のメッセージを送る(specs.f_change_two)。
+fn change_two(w: usize, g: u64, a: u64, b: u64) -> Vec<Call<FMsg, FOut>>
+    ensures { result ≡ specs.f_change_two w g a b }
+{
+    let mut calls = Vec::new();
+    if a != 0 {
+        calls.push(Call::Emit(FOut::Send(w, g, a, 0)));
+    }
+    if b != 0 {
+        calls.push(Call::Emit(FOut::Send(w, g, b, 1)));
+    }
+    calls
+}
+
+/// 集まりの変化(specs.f_change)。
+fn change(w: usize, g: u64, old: u64, new: u64) -> Vec<Call<FMsg, FOut>>
+    ensures { result ≡ specs.f_change w g old new }
+{
+    let a = op(0, old, new);
+    let b = op(1, old, new);
+    change_two(w, g, a, b)
+}
+
+/// 開いてよい(specs.f_go_calls)。
+fn go_calls(w: usize, st: &FSt, t: u64, d: u64) -> Vec<Call<FMsg, FOut>>
+    ensures { result ≡ specs.f_go_calls w st.now t d }
+{
+    let mut calls = Vec::new();
+    if d == 0 {
+        calls.push(Call::Emit(FOut::Open(w, st.generation)));
+    } else {
+        calls.push(Call::Emit(FOut::Wait(w, st.generation, later(t, d))));
+    }
+    calls
+}
+
+/// 生きているかを見る期限(specs.f_check)。
+fn check(w: usize, st: FSt, n: u64, t: u64) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_check w st n t }
+{
+    let mut calls = Vec::new();
+    if n != st.seq {
+        return (calls, StepAnswer::Next(st));
+    }
+    if !st.heard {
+        return (calls, StepAnswer::Fail(KEEPALIVE));
+    }
+    calls.push(Call::Emit(FOut::Ping(w, st.generation, n)));
+    calls.push(Call::Emit(FOut::Beat(w, st.generation, bump(n), later(t, KEEP))));
+    let mut st = st;
+    st.heard = false;
+    st.seq = bump(n);
+    (calls, StepAnswer::Next(st))
+}
+
+/// 接続のアクター(specs.f_conn)。
+fn conn(w: usize, st: FSt, m: FMsg) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_conn w st m }
+{
+    match m {
+        FMsg::Start(g, t) => {
+            let mut calls = Vec::new();
+            if g == st.generation {
+                calls.push(Call::Send(Dest::Addr(0, PACER), FMsg::Plan(st.generation, t)));
+            }
+            (calls, StepAnswer::Next(st))
+        }
+        FMsg::Go(g, t, d, x) => {
+            if g == st.generation {
+                let calls = go_calls(w, &st, t, d);
+                let mut st = st;
+                st.mask = x;
+                (calls, StepAnswer::Next(st))
+            } else {
+                (Vec::new(), StepAnswer::Next(st))
+            }
+        }
+        FMsg::Retry(_) => {
+            let mut calls = Vec::new();
+            calls.push(Call::Emit(FOut::Open(w, st.generation)));
+            (calls, StepAnswer::Next(st))
+        }
+        FMsg::Up(t) => {
+            let calls = up_calls(w, &st, t);
+            let mut st = st;
+            st.linked = true;
+            st.heard = true;
+            st.seq = 0;
+            (calls, StepAnswer::Next(st))
+        }
+        FMsg::Lost(c) => (Vec::new(), StepAnswer::Fail(c)),
+        FMsg::Check(n, t) => check(w, st, n, t),
+        FMsg::Pong(_) => {
+            let mut st = st;
+            st.heard = true;
+            (Vec::new(), StepAnswer::Next(st))
+        }
+        FMsg::Subs(x) => {
+            let calls = if st.linked { change(w, st.generation, st.mask, x) } else { Vec::new() };
+            let mut st = st;
+            st.mask = x;
+            (calls, StepAnswer::Next(st))
+        }
+        FMsg::Crash => (Vec::new(), StepAnswer::Fail(1)),
+        _ => (Vec::new(), StepAnswer::Next(st)),
+    }
+}
+
+/// 最後に開いた接続が `RESET` 以上開いていたか(specs.f_fresh)。
+fn fresh(st: &FSt, t: u64) -> bool
+    ensures { result ≡ specs.f_fresh st.now t }
+{
+    if st.up {
+        if t < st.upat {
+            false
+        } else if t - st.upat < RESET {
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    }
+}
+
+/// 戻してからの回数(specs.f_tries)。
+fn tries(st: &FSt, t: u64) -> u64
+    ensures { result ≡ specs.f_tries st.now t }
+{
+    if fresh(st, t) { 0 } else { st.fails }
+}
+
+/// 世代 `g` が開く前に待つ時間(specs.f_delay)。
+fn delay(st: &FSt, g: u64, t: u64) -> u64
+    ensures { result ≡ specs.f_delay st.now g t }
+{
+    if g == 0 {
+        0
+    } else {
+        let n = tries(st, t);
+        plus(backoff(n), jitter(st.seed, g, n))
+    }
+}
+
+/// 開いてよいかに答える(specs.f_plan)。
+fn plan(w: usize, st: FSt, g: u64, t: u64) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_plan w st g t }
+{
+    let d = delay(&st, g, t);
+    let n = tries(&st, t);
+    let mut calls = Vec::new();
+    calls.push(Call::Send(Dest::Addr(0, LINK), FMsg::Go(g, t, d, st.mask)));
+    let mut st = st;
+    st.fails = if g == 0 { 0 } else { bump(n) };
+    st.up = false;
+    (calls, StepAnswer::Next(st))
+}
+
+/// 間隔役(specs.f_pace)。
+fn pace(w: usize, st: FSt, m: FMsg) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_pace w st m }
+{
+    match m {
+        FMsg::Plan(g, t) => plan(w, st, g, t),
+        FMsg::Steady(_, t) => {
+            let mut st = st;
+            st.up = true;
+            st.upat = t;
+            (Vec::new(), StepAnswer::Next(st))
+        }
+        FMsg::Seed(x) => {
+            let mut st = st;
+            st.seed = x;
+            (Vec::new(), StepAnswer::Next(st))
+        }
+        FMsg::Want(x) => {
+            let mut calls = Vec::new();
+            calls.push(Call::Send(Dest::Addr(0, LINK), FMsg::Subs(x)));
+            let mut st = st;
+            st.mask = x;
+            (calls, StepAnswer::Next(st))
+        }
+        FMsg::Crash => (Vec::new(), StepAnswer::Fail(1)),
+        _ => (Vec::new(), StepAnswer::Next(st)),
+    }
+}
+
+/// 見張り役が読みを見る(specs.f_seen)。
+fn seen(w: usize, st: FSt, k: u64, v: u64, t: u64) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_seen w st k v t }
+{
+    let mut calls = Vec::new();
+    let mut st = st;
+    if v < THRESHOLD {
+        st.high = false;
+        st.last = v;
+        return (calls, StepAnswer::Next(st));
+    }
+    if st.high {
+        st.last = v;
+        return (calls, StepAnswer::Next(st));
+    }
+    calls.push(Call::Send(Dest::Addr(0, CONTROLLER), FMsg::Alert(k, v, t)));
+    st.high = true;
+    st.last = v;
+    (calls, StepAnswer::Next(st))
+}
+
+/// 見張り役(specs.f_watch)。
+fn watch(w: usize, st: FSt, m: FMsg) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_watch w st m }
+{
+    match m {
+        FMsg::Reading(k, v, t) => seen(w, st, k, v, t),
+        FMsg::Crash => (Vec::new(), StepAnswer::Fail(1)),
+        _ => (Vec::new(), StepAnswer::Next(st)),
+    }
+}
+
+/// 待っている指示から、通し番号 `s` のものを取り除く(specs.f_take)。あったかどうかも返す。
+fn take(s: u64, pending: Vec<FPend>) -> (bool, Vec<FPend>)
+    ensures { result ≡ specs.f_take s pending }
+{
+    let mut pending = pending;
+    match pending.get(0) {
+        None => return (false, pending),
+        Some(_) => {}
+    }
+    let p = pending.remove(0);
+    if p.seq == s {
+        return (true, pending);
+    }
+    let (found, rest) = take(s, pending);
+    let mut rest = rest;
+    rest.insert(0, p);
+    (found, rest)
+}
+
+/// 指示を出す(specs.f_command)。
+fn command(w: usize, st: FSt, k: u64, v: u64, t: u64) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_command w st k v t }
+{
+    let mut calls = Vec::new();
+    calls.push(Call::Emit(FOut::Command(w, st.generation, st.seq, k, v)));
+    calls.push(Call::Emit(FOut::Timer(w, st.generation, st.seq, later(t, TIMEOUT))));
+    let mut st = st;
+    let s = st.seq;
+    st.pending.push(FPend { seq: s, key: k });
+    st.seq = bump(s);
+    (calls, StepAnswer::Next(st))
+}
+
+/// 高々1回の指示を出す(specs.f_command_once)。
+fn command_once(w: usize, st: FSt, k: u64, v: u64, t: u64) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_command_once w st k v t }
+{
+    let mut calls = Vec::new();
+    calls.push(Call::Emit(FOut::Once(w, st.generation, st.seq, k, v)));
+    calls.push(Call::Emit(FOut::Timer(w, st.generation, st.seq, later(t, TIMEOUT))));
+    let mut st = st;
+    let s = st.seq;
+    st.pending.push(FPend { seq: s, key: k });
+    st.seq = bump(s);
+    (calls, StepAnswer::Next(st))
+}
+
+/// HTTP の答えを出力にする(specs.f_answer_out)。
+fn answer_out(w: usize, g: u64, s: u64, c: u64, v: u64) -> FOut
+    ensures { result ≡ specs.f_answer_out w g s c v }
+{
+    if c == 0 {
+        FOut::Failed(w, g, s, v)
+    } else if c < 200 {
+        FOut::Refused(w, g, s, c)
+    } else if c < 300 {
+        FOut::Done(w, g, s, v)
+    } else {
+        FOut::Refused(w, g, s, c)
+    }
+}
+
+/// 待っていた指示なら出力 `o` を出す(specs.f_finish)。
+fn finish(st: FSt, s: u64, o: FOut) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_finish st (specs.f_take s st.pending) o }
+{
+    let mut calls = Vec::new();
+    let mut st = st;
+    let pending = replace(&mut st.pending, Vec::new());
+    let (found, rest) = take(s, pending);
+    st.pending = rest;
+    if found {
+        calls.push(Call::Emit(o));
+    }
+    (calls, StepAnswer::Next(st))
+}
+
+/// 判断役(specs.f_control)。
+fn control(w: usize, st: FSt, m: FMsg) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_control w st m }
+{
+    match m {
+        FMsg::Alert(k, v, t) => command(w, st, k, v, t),
+        FMsg::Once(k, v, t) => command_once(w, st, k, v, t),
+        FMsg::Response(s, c, v) => {
+            let o = answer_out(w, st.generation, s, c, v);
+            finish(st, s, o)
+        }
+        FMsg::Unknown(s) => {
+            let o = FOut::Unknown(w, st.generation, s);
+            finish(st, s, o)
+        }
+        FMsg::Timeout(s) => {
+            let o = FOut::Cancel(w, st.generation, s);
+            finish(st, s, o)
+        }
+        FMsg::Crash => (Vec::new(), StepAnswer::Fail(1)),
+        _ => (Vec::new(), StepAnswer::Next(st)),
+    }
+}
+
+/// 位置ごとの役割(specs.f_on)。
+fn on(w: usize, st: FSt, m: FMsg) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>)
+    ensures { result ≡ specs.f_on w st m }
+{
+    if w == 0 {
+        conn(w, st, m)
+    } else if w == 1 {
+        pace(w, st, m)
+    } else if w < 4 {
+        watch(w, st, m)
+    } else {
+        control(w, st, m)
+    }
+}
+
+impl Actors<FMsg, FOut, FSt> for Feed {
+    ghost actors = { λ me. specs.f_actors };
+
+    fn on_init(&self, _w: usize, g: u64) -> InitAnswer<FSt> {
+        InitAnswer::Ok(FSt {
+            generation: g,
+            seq: 0,
+            high: false,
+            last: 0,
+            linked: false,
+            heard: false,
+            mask: 3,
+            fails: 0,
+            upat: 0,
+            up: false,
+            seed: 0,
+            pending: Vec::new(),
+        })
+    }
+
+    fn on_step(&self, w: usize, st: FSt, e: Event<FMsg>) -> (Vec<Call<FMsg, FOut>>, StepAnswer<FSt>) {
+        match e {
+            Event::Message(m) => on(w, st, m),
+            Event::Down(_, _, _) => (Vec::new(), StepAnswer::Next(st)),
+        }
+    }
+}
+
+impl Reads<FMsg, FOut> for Feed {
+    ghost reads = { λ me. specs.f_read };
+
+    fn read(&self, o: FOut) -> Ask<FMsg, FOut> {
+        match o {
+            FOut::Wait(w, g, d) => Ask::At(Deadline { worker: w, generation: g, due: d, msg: FMsg::Retry(g) }),
+            FOut::Beat(w, g, n, d) => Ask::At(Deadline { worker: w, generation: g, due: d, msg: FMsg::Check(n, d) }),
+            FOut::Timer(w, g, s, d) => Ask::At(Deadline { worker: w, generation: g, due: d, msg: FMsg::Timeout(s) }),
+            FOut::Open(w, g) => Ask::Out(FOut::Open(w, g)),
+            FOut::Linked(w, g) => Ask::Out(FOut::Linked(w, g)),
+            FOut::Send(w, g, op, k) => Ask::Out(FOut::Send(w, g, op, k)),
+            FOut::Ping(w, g, n) => Ask::Out(FOut::Ping(w, g, n)),
+            FOut::Command(w, g, s, k, v) => Ask::Out(FOut::Command(w, g, s, k, v)),
+            FOut::Once(w, g, s, k, v) => Ask::Out(FOut::Once(w, g, s, k, v)),
+            FOut::Done(w, g, s, v) => Ask::Out(FOut::Done(w, g, s, v)),
+            FOut::Refused(w, g, s, c) => Ask::Out(FOut::Refused(w, g, s, c)),
+            FOut::Failed(w, g, s, c) => Ask::Out(FOut::Failed(w, g, s, c)),
+            FOut::Cancel(w, g, s) => Ask::Out(FOut::Cancel(w, g, s)),
+            FOut::Unknown(w, g, s) => Ask::Out(FOut::Unknown(w, g, s)),
+        }
+    }
+}
+
+/// 効果の要求か(specs.f_is_effect)。殻は、効果の要求を実行する(どの出力も標準出力にも書く)。
+pub fn is_effect(o: &FOut) -> bool
+    ensures { result ≡ specs.f_is_effect o.now }
+{
+    match o {
+        FOut::Open(_, _) => true,
+        FOut::Send(_, _, _, _) => true,
+        FOut::Ping(_, _, _) => true,
+        FOut::Command(_, _, _, _, _) => true,
+        FOut::Once(_, _, _, _, _) => true,
+        FOut::Cancel(_, _, _) => true,
+        _ => false,
+    }
+}
+
+// ── 落ちた後の復旧(docs/phase5a.md §15、§16) ──────────────────────────────
+
+/// 結果を待つ効果か(specs.f_awaits)。
+pub fn awaits(o: &FOut) -> bool
+    ensures { result ≡ specs.f_awaits o.now }
+{
+    match o {
+        FOut::Open(_, _) => true,
+        FOut::Command(_, _, _, _, _) => true,
+        FOut::Once(_, _, _, _, _) => true,
+        _ => false,
+    }
+}
+
+/// 結果 `r` が、効果の要求 `o` に答えたものか(specs.f_answers)。
+pub fn answers(o: &FOut, r: &Reply<FMsg>) -> bool
+    ensures { result ≡ specs.f_answers o.now r.now }
+{
+    match o {
+        FOut::Open(w, g) => {
+            if r.worker != *w || r.generation != *g {
+                return false;
+            }
+            match r.msg {
+                FMsg::Up(_) => true,
+                FMsg::Lost(_) => true,
+                _ => false,
+            }
+        }
+        FOut::Command(w, g, s, _, _) => {
+            if r.worker != *w || r.generation != *g {
+                return false;
+            }
+            match r.msg {
+                FMsg::Response(x, _, _) => x == *s,
+                FMsg::Unknown(x) => x == *s,
+                _ => false,
+            }
+        }
+        FOut::Once(w, g, s, _, _) => {
+            if r.worker != *w || r.generation != *g {
+                return false;
+            }
+            match r.msg {
+                FMsg::Response(x, _, _) => x == *s,
+                FMsg::Unknown(x) => x == *s,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// 済んでいない効果の列から、結果 `r` が答えたものを除く(specs.f_settle)。
+pub fn settle(r: &Reply<FMsg>, l: Vec<FOut>) -> Vec<FOut>
+    ensures { result ≡ specs.f_settle r.now l }
+{
+    let mut l = l;
+    match l.get(0) {
+        None => return l,
+        Some(_) => {}
+    }
+    let o = l.remove(0);
+    let done = answers(&o, r);
+    let rest = settle(r, l);
+    if done {
+        rest
+    } else {
+        let mut rest = rest;
+        rest.insert(0, o);
+        rest
+    }
+}
+
+/// ラウンドが外界へ渡した出力 `o` を、済んでいない効果の列に反映する(specs.f_issue)。結果を待つ
+/// 効果なら末尾に足し、取り消しなら、その識別子の指示を除く。
+pub fn issue(o: &FOut, l: Vec<FOut>) -> Vec<FOut>
+    ensures { result ≡ specs.f_issue o.now l }
+{
+    let mut l = l;
+    if awaits(o) {
+        l.push(*o);
+        return l;
+    }
+    match o {
+        FOut::Cancel(w, g, s) => settle(&Reply { worker: *w, generation: *g, msg: FMsg::Unknown(*s) }, l),
+        _ => l,
+    }
+}
+
+/// 済んでいない効果の扱い。同じ識別子で渡し直す(`Retry`)か、この結果を入れる(`Tell`)。
+#[derive(Drop)]
+pub enum Lost {
+    Retry,
+    Tell(Reply<FMsg>),
+}
+
+impl Model for Lost {
+    ghost Value = { specs.Lost };
+    ghost Retry = { specs.lost_retry };
+    ghost Tell = { λ r. specs.lost_tell r };
+}
+
+/// 済んでいない効果 `o` を、復旧でどう扱うか(specs.f_lost)。アプリケーションの決めである。
+pub fn lost(o: &FOut) -> Lost
+    ensures { result ≡ specs.f_lost o.now }
+{
+    match o {
+        FOut::Open(w, g) => Lost::Tell(Reply { worker: *w, generation: *g, msg: FMsg::Lost(RESTARTED) }),
+        FOut::Once(w, g, s, _, _) => Lost::Tell(Reply { worker: *w, generation: *g, msg: FMsg::Unknown(*s) }),
+        _ => Lost::Retry,
+    }
+}
+
+// ── 木と設定 ────────────────────────────────────────────────────────────────
+
+fn config() -> Config
+    ensures { result ≡ specs.fcfg }
+{
+    let mut caps = Vec::new();
+    caps.push(4);
+    caps.push(8);
+    caps.push(2);
+    caps.push(2);
+    caps.push(8);
+    Config::new(0, caps, 4611686018427387904, 4611686018427387904)
+}
+
+fn shape() -> Shape
+    ensures { result ≡ specs.fshape }
+{
+    let mut watches = Vec::new();
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    let mut parents = Vec::new();
+    parents.push(1);
+    parents.push(0);
+    parents.push(0);
+    parents.push(0);
+    parents.push(0);
+    let mut root1 = Vec::new();
+    root1.push(0);
+    let mut ancestors = Vec::new();
+    ancestors.push(Vec::new());
+    ancestors.push(root1);
+    let mut worker_modes = Vec::new();
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    let mut sup_modes = Vec::new();
+    sup_modes.push(Mode::Permanent);
+    sup_modes.push(Mode::Permanent);
+    let mut max_restarts = Vec::new();
+    max_restarts.push(2);
+    max_restarts.push(5);
+    let mut windows = Vec::new();
+    windows.push(60000);
+    windows.push(1000);
+    Shape::new(watches, 4611686018427387904, parents, ancestors, worker_modes, sup_modes, max_restarts, windows, 64)
+}
+
+// ── ラウンドを行うもの ──────────────────────────────────────────────────────
+
+/// 論理時刻の1単位のナノ秒(1 ミリ秒)。
+pub const UNIT_NS: u64 = 1000000;
+
+/// 1つのラウンドに入れる外からの入力と効果の結果の、それぞれの上限。
+pub const ROUND_MAX: usize = 1024;
+
+/// Kernel の設定とアダプタの状態を持ち、ラウンドを行う(`uar_timer` の `Driver` と同じ形)。
+#[derive(Drop)]
+pub struct Driver {
+    cfg: Config,
+    sh: Shape,
+    app: Feed,
+    s: Adapter<FMsg, FOut, FSt>,
+    last: u64,
+    ghost fixed: { (cfg ≡ specs.fcfg) × (sh ≡ specs.fshape) },
+    ghost seq: { s.acc.st.seq ≤ specs.f_max },
+    ghost bounded: { specs.gens_le specs.f_max (specs.gens s.acc.st.workers) ≡ true },
+}
+
+impl Driver {
+    /// 最初の状態: 5つのワーカーと2つの Supervisor。まだ何も行っていない。
+    pub fn new() -> Driver
+        ensures { specs.a_full specs.f_actors result.s ≡ specs.a_start (specs.c_start 5 2) }
+        ensures last { result.last ≡ 0 }
+    {
+        let cfg = config();
+        let sh = shape();
+        let s = Adapter::start(Kernel::start(&cfg, &sh, 5, 2));
+        Driver { cfg: cfg, sh: sh, app: Feed {}, s: s, last: 0 }
+    }
+
+    /// 時計の読み `reading`(ナノ秒)から、このラウンドで進める論理時間の幅(`uar_timer` と同じ規則)。
+    pub fn dt_for(&mut self, reading: u64) -> u64
+        ensures last { self.new.last ≡ specs.t_last self.old.last reading }
+        ensures { result ≡ specs.t_dt self.old.s.acc.st.now self.new.last }
+        ensures same { self.new.s ≡ self.old.s }
+    {
+        if self.last < reading {
+            self.last = reading;
+        }
+        let target = self.last / UNIT_NS;
+        let now = self.s.time();
+        if now < target { target - now } else { 0 }
+    }
+
+    /// 1つのラウンド(specs.f_round、つまり a_round にこのサンプルの設定、アクター、`read`、tick の
+    /// 上限 256、待たせる入力の上限 64 を与えたもの)。外からの入力が `ROUND_MAX` を越えるか、捨てた
+    /// 入力の数が `u64` に収まらなくなりうるときは、行わずに偽を返す。
+    pub fn round(self, r: Round<FMsg>) -> (Driver, bool)
+        ensures done {
+            (result.1 ≡ true)
+            → (specs.a_full specs.f_actors result.0.s ≡ specs.f_round r (specs.a_full specs.f_actors self.s))
+        }
+        ensures refused { (result.1 ≡ false) → (result.0.s ≡ self.s) }
+        ensures last { result.0.last ≡ self.last }
+    {
+        let Driver { cfg, sh, app, s, last } = self;
+        if r.inbound.len() > ROUND_MAX || s.dropped() > 18446744073709551615 - 1024 {
+            return (Driver { cfg: cfg, sh: sh, app: app, s: s, last: last }, false);
+        }
+        let s = s.round(&cfg, &sh, &app, &app, 256, 64, r);
+        (Driver { cfg: cfg, sh: sh, app: app, s: s, last: last }, true)
+    }
+
+    /// 外界へ渡す出力を取り出す。
+    pub fn take_sent(&mut self) -> Vec<FOut>
+        ensures { result ≡ self.old.s.sent }
+        ensures rest { self.new.s ≡ record self.old.s { sent = [] } }
+    {
+        self.s.take_sent()
+    }
+
+    /// 破棄した効果の結果を取り出す。
+    pub fn take_discarded(&mut self) -> Vec<Reply<FMsg>>
+        ensures { result ≡ self.old.s.discarded }
+        ensures rest { self.new.s ≡ record self.old.s { discarded = [] } }
+    {
+        self.s.take_discarded()
+    }
+
+    /// 観測イベントを取り出す。
+    pub fn take_events(&mut self) -> Vec<Obs>
+        ensures { result ≡ self.old.s.acc.log }
+        ensures rest { self.new.s ≡ record self.old.s { acc = record self.old.s.acc { log = [] } } }
+    {
+        self.s.take_events()
+    }
+
+    /// 論理時刻。
+    pub fn time(&self) -> u64
+        ensures { result ≡ self.now.s.acc.st.now }
+    {
+        self.s.time()
+    }
+
+    /// 復旧の後の時計の起点(ナノ秒。specs.t_anchor)。
+    pub fn anchor(&self) -> u64
+        ensures { result ≡ specs.t_anchor self.now.s.acc.st.now }
+    {
+        let now = self.s.time();
+        if now < 18446744073709 { now * UNIT_NS } else { 18446744073709 * UNIT_NS }
+    }
+
+    /// 最も早い期限(手がかり)。
+    pub fn next_due(&self) -> Option<u64> {
+        self.s.next_due()
+    }
+
+    /// 待っている入力か結果があるか(手がかり)。
+    pub fn pending(&self) -> bool {
+        self.s.pending()
+    }
+
+    /// 捨てた入力の数。
+    pub fn dropped(&self) -> u64 {
+        self.s.dropped()
+    }
+}
+
+// ── 外からの入力 ────────────────────────────────────────────────────────────
+
+/// キー `k` の読み(置換の方針。specs.f_reading)。
+pub fn reading(k: u64, v: u64, t: u64) -> Inbound<FMsg>
+    requires { k < 2 }
+    ensures { result ≡ specs.f_reading k v t }
+{
+    Inbound { policy: Policy::Latest, key: k, worker: k as usize + 2, msg: FMsg::Reading(k, v, t) }
+}
+
+/// 欠けてはならない入力(保持の方針。specs.f_kept)。
+pub fn kept(w: usize, m: FMsg) -> Inbound<FMsg>
+    ensures { result ≡ specs.f_kept w m }
+{
+    Inbound { policy: Policy::Keep, key: 0, worker: w, msg: m }
+}
+
+// ── 符号化 ──────────────────────────────────────────────────────────────────
+//
+// 枠の本体の形は docs/phase5a.md §16 にある。数は8バイトのビッグエンディアンである。読む関数は、
+// 決まった位置から読み、足りないか、知らない種類なら無しを返す。機能の契約は付けていない。
+
+/// メッセージ(33バイト): 種類(1〜19。`FMsg` の順)と4つの数。
+pub fn put_msg(out: &mut Vec<u8>, m: &FMsg) {
+    let (k, a, b, c, d) = match m {
+        FMsg::Start(g, t) => (1, *g, *t, 0, 0),
+        FMsg::Plan(g, t) => (2, *g, *t, 0, 0),
+        FMsg::Go(g, t, x, y) => (3, *g, *t, *x, *y),
+        FMsg::Retry(g) => (4, *g, 0, 0, 0),
+        FMsg::Up(t) => (5, *t, 0, 0, 0),
+        FMsg::Lost(c) => (6, *c, 0, 0, 0),
+        FMsg::Check(n, t) => (7, *n, *t, 0, 0),
+        FMsg::Pong(n) => (8, *n, 0, 0, 0),
+        FMsg::Steady(g, t) => (9, *g, *t, 0, 0),
+        FMsg::Seed(x) => (10, *x, 0, 0, 0),
+        FMsg::Want(x) => (11, *x, 0, 0, 0),
+        FMsg::Subs(x) => (12, *x, 0, 0, 0),
+        FMsg::Reading(k, v, t) => (13, *k, *v, *t, 0),
+        FMsg::Alert(k, v, t) => (14, *k, *v, *t, 0),
+        FMsg::Once(k, v, t) => (15, *k, *v, *t, 0),
+        FMsg::Response(s, c, v) => (16, *s, *c, *v, 0),
+        FMsg::Unknown(s) => (17, *s, 0, 0, 0),
+        FMsg::Timeout(s) => (18, *s, 0, 0, 0),
+        FMsg::Crash => (19, 0, 0, 0, 0),
+    };
+    put_u8(out, k);
+    put_u64(out, a);
+    put_u64(out, b);
+    put_u64(out, c);
+    put_u64(out, d);
+}
+
+/// 位置 `at` からのメッセージ。
+pub fn msg_at(b: &[u8], at: usize) -> Option<FMsg> {
+    if at > 65536 {
+        return None;
+    }
+    let k = match u8_at(b, at) {
+        None => return None,
+        Some(k) => k,
+    };
+    let x = match u64_at(b, at + 1) {
+        None => return None,
+        Some(x) => x,
+    };
+    let y = match u64_at(b, at + 9) {
+        None => return None,
+        Some(y) => y,
+    };
+    let z = match u64_at(b, at + 17) {
+        None => return None,
+        Some(z) => z,
+    };
+    let q = match u64_at(b, at + 25) {
+        None => return None,
+        Some(q) => q,
+    };
+    if k == 1 {
+        Some(FMsg::Start(x, y))
+    } else if k == 2 {
+        Some(FMsg::Plan(x, y))
+    } else if k == 3 {
+        Some(FMsg::Go(x, y, z, q))
+    } else if k == 4 {
+        Some(FMsg::Retry(x))
+    } else if k == 5 {
+        Some(FMsg::Up(x))
+    } else if k == 6 {
+        Some(FMsg::Lost(x))
+    } else if k == 7 {
+        Some(FMsg::Check(x, y))
+    } else if k == 8 {
+        Some(FMsg::Pong(x))
+    } else if k == 9 {
+        Some(FMsg::Steady(x, y))
+    } else if k == 10 {
+        Some(FMsg::Seed(x))
+    } else if k == 11 {
+        Some(FMsg::Want(x))
+    } else if k == 12 {
+        Some(FMsg::Subs(x))
+    } else if k == 13 {
+        Some(FMsg::Reading(x, y, z))
+    } else if k == 14 {
+        Some(FMsg::Alert(x, y, z))
+    } else if k == 15 {
+        Some(FMsg::Once(x, y, z))
+    } else if k == 16 {
+        Some(FMsg::Response(x, y, z))
+    } else if k == 17 {
+        Some(FMsg::Unknown(x))
+    } else if k == 18 {
+        Some(FMsg::Timeout(x))
+    } else if k == 19 {
+        Some(FMsg::Crash)
+    } else {
+        None
+    }
+}
+
+/// 出力(41バイト): 種類(1〜14。`FOut` の順)、位置、世代、3つの数。
+pub fn put_out(out: &mut Vec<u8>, o: &FOut) {
+    let (k, w, g, a, b, c) = match o {
+        FOut::Wait(w, g, d) => (1, *w, *g, *d, 0, 0),
+        FOut::Open(w, g) => (2, *w, *g, 0, 0, 0),
+        FOut::Linked(w, g) => (3, *w, *g, 0, 0, 0),
+        FOut::Send(w, g, op, k) => (4, *w, *g, *op, *k, 0),
+        FOut::Ping(w, g, n) => (5, *w, *g, *n, 0, 0),
+        FOut::Beat(w, g, n, d) => (6, *w, *g, *n, *d, 0),
+        FOut::Command(w, g, s, k, v) => (7, *w, *g, *s, *k, *v),
+        FOut::Once(w, g, s, k, v) => (8, *w, *g, *s, *k, *v),
+        FOut::Timer(w, g, s, d) => (9, *w, *g, *s, *d, 0),
+        FOut::Done(w, g, s, v) => (10, *w, *g, *s, *v, 0),
+        FOut::Refused(w, g, s, c) => (11, *w, *g, *s, *c, 0),
+        FOut::Failed(w, g, s, c) => (12, *w, *g, *s, *c, 0),
+        FOut::Cancel(w, g, s) => (13, *w, *g, *s, 0, 0),
+        FOut::Unknown(w, g, s) => (14, *w, *g, *s, 0, 0),
+    };
+    put_u8(out, k);
+    put_u64(out, w as u64);
+    put_u64(out, g);
+    put_u64(out, a);
+    put_u64(out, b);
+    put_u64(out, c);
+}
+
+/// 方針の番号: Keep 0、Latest 1、Discard 2。
+pub fn policy_code(p: Policy) -> u8 {
+    match p {
+        Policy::Keep => 0,
+        Policy::Latest => 1,
+        Policy::Discard => 2,
+    }
+}
+
+/// 外からの入力(51バイト): 1、方針、キー、位置、メッセージ。
+pub fn put_inbound(out: &mut Vec<u8>, i: &Inbound<FMsg>) {
+    put_u8(out, 1);
+    put_u8(out, policy_code(i.policy));
+    put_u64(out, i.key);
+    put_u64(out, i.worker as u64);
+    put_msg(out, &i.msg);
+}
+
+/// 外からの入力を読む。
+pub fn inbound_of(b: &[u8]) -> Option<Inbound<FMsg>> {
+    match u8_at(b, 0) {
+        Some(1) => {}
+        _ => return None,
+    }
+    let p = match u8_at(b, 1) {
+        Some(0) => Policy::Keep,
+        Some(1) => Policy::Latest,
+        Some(2) => Policy::Discard,
+        _ => return None,
+    };
+    let key = match u64_at(b, 2) {
+        None => return None,
+        Some(k) => k,
+    };
+    let w = match place_at(b, 10, 5) {
+        None => return None,
+        Some(w) => w,
+    };
+    match msg_at(b, 18) {
+        None => None,
+        Some(m) => Some(Inbound { policy: p, key: key, worker: w, msg: m }),
+    }
+}
+
+/// 効果の結果(50バイト): 2、位置、世代、メッセージ。
+pub fn put_reply(out: &mut Vec<u8>, r: &Reply<FMsg>) {
+    put_u8(out, 2);
+    put_u64(out, r.worker as u64);
+    put_u64(out, r.generation);
+    put_msg(out, &r.msg);
+}
+
+/// 効果の結果を読む。
+pub fn reply_of(b: &[u8]) -> Option<Reply<FMsg>> {
+    match u8_at(b, 0) {
+        Some(2) => {}
+        _ => return None,
+    }
+    let w = match place_at(b, 1, 5) {
+        None => return None,
+        Some(w) => w,
+    };
+    let g = match u64_at(b, 9) {
+        None => return None,
+        Some(g) => g,
+    };
+    match msg_at(b, 17) {
+        None => None,
+        Some(m) => Some(Reply { worker: w, generation: g, msg: m }),
+    }
+}
+
+// ── 殻が読んだものを入力にする ──────────────────────────────────────────────
+//
+// 殻の外部の Rust は、読んだものを、決まった形の本体にして渡す(docs/phase5a.md §16)。ここは、
+// それを、このサンプルのメッセージにする。どれを捨てるか(形の合わないもの、知らないキー)も、
+// ここで決める。
+
+/// 接続の状態(24バイト: 位置、世代、コード)を、時刻 `t` の、その世代への結果にする。コード 0 は
+/// 開いたこと(`Up(t)`)、ほかは失われたこと(`Lost`)。位置は接続のアクター(0)だけ。
+pub fn status_of(b: &[u8], t: u64) -> Option<Reply<FMsg>> {
+    if b.len() != 24 {
+        return None;
+    }
+    let w = match place_at(b, 0, 1) {
+        None => return None,
+        Some(w) => w,
+    };
+    let g = match u64_at(b, 8) {
+        None => return None,
+        Some(g) => g,
+    };
+    let c = match u64_at(b, 16) {
+        None => return None,
+        Some(c) => c,
+    };
+    if c == 0 {
+        Some(Reply { worker: w, generation: g, msg: FMsg::Up(t) })
+    } else {
+        Some(Reply { worker: w, generation: g, msg: FMsg::Lost(c) })
+    }
+}
+
+/// ping への答え(24バイト: 位置、世代、番号)を、その世代への `Pong` にする。
+pub fn pong_of(b: &[u8]) -> Option<Reply<FMsg>> {
+    if b.len() != 24 {
+        return None;
+    }
+    let w = match place_at(b, 0, 1) {
+        None => return None,
+        Some(w) => w,
+    };
+    let g = match u64_at(b, 8) {
+        None => return None,
+        Some(g) => g,
+    };
+    let n = match u64_at(b, 16) {
+        None => return None,
+        Some(n) => n,
+    };
+    Some(Reply { worker: w, generation: g, msg: FMsg::Pong(n) })
+}
+
+/// 本体の中の最初の2つの10進の数。見つかった数の個数(2まで)と、その値。大きすぎる数は、
+/// `u64` の上限で止める。
+pub fn two_numbers(b: &[u8]) -> (u64, u64, u64) {
+    let mut count: u64 = 0;
+    let mut first: u64 = 0;
+    let mut second: u64 = 0;
+    let mut cur: u64 = 0;
+    let mut inside = false;
+    for x in b.iter() {
+        let c = *x;
+        if c >= 48 && c <= 57 {
+            let d = (c - 48) as u64;
+            if cur < 1844674407370955161 {
+                cur = cur * 10 + d;
+            } else {
+                cur = 18446744073709551615;
+            }
+            inside = true;
+        } else {
+            if inside {
+                if count == 0 {
+                    first = cur;
+                } else if count == 1 {
+                    second = cur;
+                }
+                if count < 2 {
+                    count += 1;
+                }
+            }
+            inside = false;
+            cur = 0;
+        }
+    }
+    if inside {
+        if count == 0 {
+            first = cur;
+        } else if count == 1 {
+            second = cur;
+        }
+        if count < 2 {
+            count += 1;
+        }
+    }
+    (count, first, second)
+}
+
+/// 接続から届いた WebSocket のメッセージを、時刻 `t` の読みにする。本体は、種類の1バイト(テキスト
+/// 1、バイナリ 2)と中身である。テキストは、最初の2つの10進の数をキーと値とする(`{"key":0,
+/// "value":130}` の形)。バイナリは 16 バイト(キー、値)である。キーは 0 か 1。
+pub fn reading_of(b: &[u8], t: u64) -> Option<Inbound<FMsg>> {
+    if b.len() < 1 {
+        return None;
+    }
+    let kind = match u8_at(b, 0) {
+        None => return None,
+        Some(k) => k,
+    };
+    let rest = &b[1..];
+    let (count, k, v) = if kind == 1 {
+        two_numbers(rest)
+    } else if kind == 2 {
+        if rest.len() != 16 {
+            return None;
+        }
+        match (u64_at(rest, 0), u64_at(rest, 8)) {
+            (Some(k), Some(v)) => (2, k, v),
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    if count < 2 || k >= 2 {
+        return None;
+    }
+    Some(reading(k, v, t))
+}
+
+/// HTTP の答え(位置、世代、通し番号、状態コード、理由、頭の長さ、頭、本体)を、指示を出した世代
+/// への `Response` にする。状態コード 0 は届かなかったことで、値は理由のコードである。ほかは、
+/// 本体の最初の10進の数を値とする(`{"value":131}` の形。無ければ 0)。位置は判断役だけ。
+pub fn response_of(b: &[u8]) -> Option<Reply<FMsg>> {
+    if b.len() < 48 {
+        return None;
+    }
+    let w = match place_at(b, 0, 5) {
+        None => return None,
+        Some(w) => w,
+    };
+    if w != CONTROLLER {
+        return None;
+    }
+    let g = match u64_at(b, 8) {
+        None => return None,
+        Some(g) => g,
+    };
+    let s = match u64_at(b, 16) {
+        None => return None,
+        Some(s) => s,
+    };
+    let c = match u64_at(b, 24) {
+        None => return None,
+        Some(c) => c,
+    };
+    let why = match u64_at(b, 32) {
+        None => return None,
+        Some(x) => x,
+    };
+    let head = match u64_at(b, 40) {
+        None => return None,
+        Some(x) => x,
+    };
+    if c == 0 {
+        return Some(Reply { worker: w, generation: g, msg: FMsg::Response(s, 0, why) });
+    }
+    if head > (b.len() - 48) as u64 {
+        return None;
+    }
+    let body = &b[48 + head as usize..];
+    let (count, v, _) = two_numbers(body);
+    let v = if count == 0 { 0 } else { v };
+    Some(Reply { worker: w, generation: g, msg: FMsg::Response(s, c, v) })
+}
+
+// ── 殻が外へ渡すものを作る ──────────────────────────────────────────────────
+
+/// 10進で足す。
+pub fn put_dec(out: &mut Vec<u8>, v: u64) {
+    let mut tens = Vec::new();
+    tens.push(10000000000000000000);
+    tens.push(1000000000000000000);
+    tens.push(100000000000000000);
+    tens.push(10000000000000000);
+    tens.push(1000000000000000);
+    tens.push(100000000000000);
+    tens.push(10000000000000);
+    tens.push(1000000000000);
+    tens.push(100000000000);
+    tens.push(10000000000);
+    tens.push(1000000000);
+    tens.push(100000000);
+    tens.push(10000000);
+    tens.push(1000000);
+    tens.push(100000);
+    tens.push(10000);
+    tens.push(1000);
+    tens.push(100);
+    tens.push(10);
+    tens.push(1);
+    let mut started = false;
+    for p in tens.iter() {
+        let p: u64 = *p;
+        if p > 0 {
+            let d = (v / p) % 10;
+            if d != 0 || started || p == 1 {
+                started = true;
+                out.push((48 + d) as u8);
+            }
+        }
+    }
+}
+
+/// 効果の識別子 `W-G-S` を足す。
+fn put_id(out: &mut Vec<u8>, w: usize, g: u64, s: u64) {
+    put_dec(out, w as u64);
+    out.push(45);
+    put_dec(out, g);
+    out.push(45);
+    put_dec(out, s);
+}
+
+/// WebSocket で送るメッセージ(テキスト)。`Send(w, g, op, k)` なら、購読(`{"op":"subscribe",
+/// "key":K}`)か、購読をやめる(`{"op":"unsubscribe","key":K}`)。ほかの出力なら空。
+pub fn ws_text(o: &FOut) -> Vec<u8> {
+    let mut out = Vec::new();
+    match o {
+        FOut::Send(_, _, op, k) => {
+            if *op == SUB {
+                put_sub_head(&mut out);
+            } else {
+                put_unsub_head(&mut out);
+            }
+            put_dec(&mut out, *k);
+            out.push(125);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// HTTP の要求。殻に渡す形は「メソッド 空白 パス LF (名前: 値 LF)* LF 本体」である。殻が、
+/// Host、Content-Length、Connection の頭を足し、LF を CRLF にする。`Command` には、効果の識別子を
+/// `Idempotency-Key` として付ける(外界がそれで重複を弾ける)。`Once` には付けない。本体は
+/// `{"key":K,"value":V,"id":"W-G-S"}` である。ほかの出力なら空。
+pub fn http_request(o: &FOut) -> Vec<u8> {
+    let mut out = Vec::new();
+    let (w, g, s, k, v, keyed) = match o {
+        FOut::Command(w, g, s, k, v) => (*w, *g, *s, *k, *v, true),
+        FOut::Once(w, g, s, k, v) => (*w, *g, *s, *k, *v, false),
+        _ => return out,
+    };
+    put_post_line(&mut out);
+    if keyed {
+        put_key_header(&mut out);
+        put_id(&mut out, w, g, s);
+        out.push(10);
+    }
+    put_type_header(&mut out);
+    put_key_field(&mut out);
+    put_dec(&mut out, k);
+    put_value_field(&mut out);
+    put_dec(&mut out, v);
+    put_id_field(&mut out);
+    put_id(&mut out, w, g, s);
+    put_body_end(&mut out);
+    out
+}
+
+/// `{"op":"subscribe","key":` を足す。
+fn put_sub_head(out: &mut Vec<u8>) {
+    out.push(123);
+    out.push(34);
+    out.push(111);
+    out.push(112);
+    out.push(34);
+    out.push(58);
+    out.push(34);
+    out.push(115);
+    out.push(117);
+    out.push(98);
+    out.push(115);
+    out.push(99);
+    out.push(114);
+    out.push(105);
+    out.push(98);
+    out.push(101);
+    out.push(34);
+    out.push(44);
+    out.push(34);
+    out.push(107);
+    out.push(101);
+    out.push(121);
+    out.push(34);
+    out.push(58);
+}
+
+/// `{"op":"unsubscribe","key":` を足す。
+fn put_unsub_head(out: &mut Vec<u8>) {
+    out.push(123);
+    out.push(34);
+    out.push(111);
+    out.push(112);
+    out.push(34);
+    out.push(58);
+    out.push(34);
+    out.push(117);
+    out.push(110);
+    out.push(115);
+    out.push(117);
+    out.push(98);
+    out.push(115);
+    out.push(99);
+    out.push(114);
+    out.push(105);
+    out.push(98);
+    out.push(101);
+    out.push(34);
+    out.push(44);
+    out.push(34);
+    out.push(107);
+    out.push(101);
+    out.push(121);
+    out.push(34);
+    out.push(58);
+}
+
+/// `POST /command⏎` を足す。
+fn put_post_line(out: &mut Vec<u8>) {
+    out.push(80);
+    out.push(79);
+    out.push(83);
+    out.push(84);
+    out.push(32);
+    out.push(47);
+    out.push(99);
+    out.push(111);
+    out.push(109);
+    out.push(109);
+    out.push(97);
+    out.push(110);
+    out.push(100);
+    out.push(10);
+}
+
+/// `Idempotency-Key: ` を足す。
+fn put_key_header(out: &mut Vec<u8>) {
+    out.push(73);
+    out.push(100);
+    out.push(101);
+    out.push(109);
+    out.push(112);
+    out.push(111);
+    out.push(116);
+    out.push(101);
+    out.push(110);
+    out.push(99);
+    out.push(121);
+    out.push(45);
+    out.push(75);
+    out.push(101);
+    out.push(121);
+    out.push(58);
+    out.push(32);
+}
+
+/// `Content-Type: application/json⏎⏎` を足す。
+fn put_type_header(out: &mut Vec<u8>) {
+    out.push(67);
+    out.push(111);
+    out.push(110);
+    out.push(116);
+    out.push(101);
+    out.push(110);
+    out.push(116);
+    out.push(45);
+    out.push(84);
+    out.push(121);
+    out.push(112);
+    out.push(101);
+    out.push(58);
+    out.push(32);
+    out.push(97);
+    out.push(112);
+    out.push(112);
+    out.push(108);
+    out.push(105);
+    out.push(99);
+    out.push(97);
+    out.push(116);
+    out.push(105);
+    out.push(111);
+    out.push(110);
+    out.push(47);
+    out.push(106);
+    out.push(115);
+    out.push(111);
+    out.push(110);
+    out.push(10);
+    out.push(10);
+}
+
+/// `{"key":` を足す。
+fn put_key_field(out: &mut Vec<u8>) {
+    out.push(123);
+    out.push(34);
+    out.push(107);
+    out.push(101);
+    out.push(121);
+    out.push(34);
+    out.push(58);
+}
+
+/// `,"value":` を足す。
+fn put_value_field(out: &mut Vec<u8>) {
+    out.push(44);
+    out.push(34);
+    out.push(118);
+    out.push(97);
+    out.push(108);
+    out.push(117);
+    out.push(101);
+    out.push(34);
+    out.push(58);
+}
+
+/// `,"id":"` を足す。
+fn put_id_field(out: &mut Vec<u8>) {
+    out.push(44);
+    out.push(34);
+    out.push(105);
+    out.push(100);
+    out.push(34);
+    out.push(58);
+    out.push(34);
+}
+
+/// `"}` を足す。
+fn put_body_end(out: &mut Vec<u8>) {
+    out.push(34);
+    out.push(125);
+}

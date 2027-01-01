@@ -1,0 +1,15 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# WebSocket の購読と HTTP の指示のサンプル(docs/phase5a.md §16)。接続のアクター、間隔役、見張り役、
+# 判断役と、ラウンドを行う `Driver`。契約はこのクレートの仕様(specs/Lib.antt)と refine/ のアダプタに
+# 対して述べる。入出力はしない。それは殻(runtime/netshell)が行う。
+rattle_library(
+    name = "uar_feed",
+    logic = "//uar/runtime/logic",
+    deps = [
+        "//library/std",
+        "//uar/runtime/adapter:uar_adapter",
+        "//uar/runtime/kernel:uar_kernel",
+        "//uar/runtime/wire:uar_wire",
+    ],
+)

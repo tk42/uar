@@ -1,0 +1,50 @@
+-- WebSocket と HTTP のサンプルの補題。
+--
+-- 再帰する関数は `f_take` と `f_settle` で、どちらも `unfoldable` なので既定のタクティクには中身が
+-- 見えない。`uar_sensors` と `uar_timer` と同じく、Rattle の側が列を `get(0)` で見てから
+-- `remove(0)` で先頭を取り出す形の式にし、`Lib.antt` でタクティクの規則に加える。
+from RattleGenerated.Prelude use ThisTarget
+mod Equations ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from native.List use drop, get_elem?
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from uar_refine.Actors use CActors
+from uar_refine.Adapter use Reply
+from Rattle.uar_kernel.specs use with_actors
+from Rattle.uar_feed.specs use FMsg, FOut, FPend, f_answers, f_keep_one, f_settle, f_take
+
+-- 最初のログは空なので、アクターを渡しても空である(`Driver::new`)。
+pub with_actors-nil : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors {Msg = Msg} act [] ≡ []
+unfolding with_actors
+with_actors-nil act = refl
+
+pub take-empty : (s : ℕ) (l : List FPend) → get_elem? l 0 ≡ none → f_take s l ≡ (false, l)
+unfolding f_take
+take-empty s [] h = refl
+take-empty s (x ∷ xs) h = absurd grind
+
+pub take-head :
+    (s : ℕ) (l : List FPend) (p : FPend)
+    → get_elem? l 0 ≡ some p
+    → f_take s l ≡ cond (eqb p.seq s) (true, drop 1 l) (f_keep_one p (f_take s (drop 1 l)))
+unfolding f_take
+take-head s [] p h = absurd grind
+take-head s (x ∷ xs) p h = grind
+
+pub settle-empty : (r : Reply FMsg) (l : List FOut) → get_elem? l 0 ≡ none → f_settle r l ≡ l
+unfolding f_settle
+settle-empty r [] h = refl
+settle-empty r (x ∷ xs) h = absurd grind
+
+pub settle-head :
+    (r : Reply FMsg) (l : List FOut) (o : FOut)
+    → get_elem? l 0 ≡ some o
+    → f_settle r l ≡ cond (f_answers o r) (f_settle r (drop 1 l)) (o ∷ f_settle r (drop 1 l))
+unfolding f_settle
+settle-head r [] o h = absurd grind
+settle-head r (x ∷ xs) o h = grind
