@@ -382,6 +382,24 @@ mutant timer-effect-generation-zero samples/timer src/lib.rt 's/calls\.push\(Cal
 mutant timer-seq-wraps samples/timer src/lib.rt 's/^    if s < 18446744073709551615 \{ s \+ 1 \} else \{ s \}$/    if s < 18446744073709551615 { s + 1 } else { 0 }/'
 mutant timer-got-is-effect samples/timer src/lib.rt 's/^        TOut::Got\(_, _, _, _\) => false,$/        TOut::Got(_, _, _, _) => true,/'
 
+# 落ちた後の復旧 (runtime/samples/timer、docs/phase5a.md §15)。結果が効果に答えたかの判定で、通し
+# 番号を見ない、Unknown を答えとしない、世代を見ない。済んでいない効果の列から、答えられたものを
+# 除かない。効果の要求でない出力も列に足す。高々1回の効果を渡し直す。Unknown を別の世代へ入れる。
+# Once を効果の要求としない。AskOnce で通し番号を進めない。Unknown の出力の通し番号を誤る。時計の
+# 起点を単位で掛けない。列の式の補題を規則から外す。
+mutant timer-answers-any-seq samples/timer src/lib.rt 's/^        TMsg::Answer\(x, _\) => x == s,$/        TMsg::Answer(x, _) => true,/'
+mutant timer-answers-not-unknown samples/timer src/lib.rt 's/^        TMsg::Unknown\(x\) => x == s,$/        TMsg::Unknown(x) => false,/'
+mutant timer-answers-any-generation samples/timer src/lib.rt 's/^    if r\.worker != w \|\| r\.generation != g \{$/    if r.worker != w {/'
+mutant timer-settle-keeps samples/timer src/lib.rt 's/^    if done \{$/    if false {/'
+mutant timer-issue-all samples/timer src/lib.rt 's/^    if is_effect\(o\) \{$/    if true {/'
+mutant timer-lost-retry-once samples/timer src/lib.rt 's/^        TOut::Once\(w, g, s, _\) => Lost::Tell\(.*$/        TOut::Once(_, _, _, _) => Lost::Retry,/'
+mutant timer-lost-other-generation samples/timer src/lib.rt 's/Lost::Tell\(Reply \{ worker: \*w, generation: \*g,/Lost::Tell(Reply { worker: *w, generation: 0,/'
+mutant timer-once-not-effect samples/timer src/lib.rt 's/^        TOut::Once\(_, _, _, _\) => true,$/        TOut::Once(_, _, _, _) => false,/'
+mutant timer-once-seq-kept samples/timer src/lib.rt '/TMsg::AskOnce\(n\) => \{/,/^                \}$/ s/seq: bump\(st\.seq\)/seq: st.seq/'
+mutant timer-unknown-wrong-seq samples/timer src/lib.rt 's/TOut::Unknown\(w, st\.generation, s\)/TOut::Unknown(w, st.generation, 0)/'
+mutant timer-anchor-no-scale samples/timer src/lib.rt 's/if now < 18446744073709 \{ now \* UNIT_NS \}/if now < 18446744073709 { now }/'
+mutant rules-without-settle-head samples/timer proofs/Lib.antt 's/take_of_length-le, with_actors-nil, settle-empty, settle-head$/take_of_length-le, with_actors-nil, settle-empty/'
+
 # 殻 (runtime/shell) とポート形態 (runtime/port)。外部の関数の公理を受け入れる宣言を外す。
 mutant shell-no-axioms shell BUILD.bazel '/^    axioms = \["uar_shell"\],$/d'
 mutant port-no-axioms port BUILD.bazel '/^    axioms = \["uar_portform"\],$/d'

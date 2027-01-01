@@ -4,7 +4,13 @@
   drive.py BINARY t20           期限(T-20): 実時計で、指定した時刻より前に届かない。終わった世代の期限は届かない
   drive.py BINARY t21           効果の往復(T-21): 再起動の前の世代への結果は、新しい世代に届かず、破棄が記録される
   drive.py BINARY log DIR       入力ログと再生(T-22): 記録した実行を再生し、出力が同じかを確かめる
-  drive.py BINARY pipe [N]      標準入出力の往復: Echo を送り、その出力を読むまでの時間を N 回測る
+  drive.py BINARY pipe [N [DIR SYNC]]
+                                標準入出力の往復: Echo を送り、その出力を読むまでの時間を N 回測る。
+                                DIR があれば入力ログを DIR に書き、SYNC(data、full、none)で永続にする
+  drive.py BINARY recovery-time LOG
+                                すでにあるログ LOG から起こし、復旧の枠が来るまでの時間を測る(LOG は書き換わる)
+  drive.py BINARY recover DIR   落ちた後の復旧(docs/phase5a.md §15): 決めた時点で SIGKILL し、起こし
+                                直して、ログの入力が失われないこと、状態、効果の扱い、時計を確かめる
 
 枠は「4バイトの長さ(ビッグエンディアン)と本体」である。本体の形は docs/phase5a.md §4 にある。
 終了コードは、すべての確認が通れば 0。
@@ -16,9 +22,9 @@ import sys
 import time
 
 KEEP, LATEST, DISCARD = 0, 1, 2
-ARM, FIRED, ASK, ANSWER, ECHO, CRASH = 1, 2, 3, 4, 5, 6
-TIMER, RANG, EFFECT, GOT, ECHOED = 1, 2, 3, 4, 5
-OUT, EVENT, DISCARDED = 0x81, 0x82, 0x83
+ARM, FIRED, ASK, ANSWER, ECHO, CRASH, ASK_ONCE, UNKNOWN = 1, 2, 3, 4, 5, 6, 7, 8
+TIMER, RANG, EFFECT, GOT, ECHOED, ONCE, UNKNOWN_OUT = 1, 2, 3, 4, 5, 6, 7
+OUT, EVENT, DISCARDED, EFFECT_OUT, RECOVERED = 0x81, 0x82, 0x83, 0x84, 0x86
 RESTARTED, STEP_ENDED = 4, 8
 UNIT = 0.001  # 論理時刻の1単位は 1 ミリ秒
 
@@ -29,6 +35,10 @@ def msg(kind, a=0, b=0):
 
 def inbound(worker, m, policy=KEEP, key=0):
     return struct.pack(">BBQQ", 1, policy, key, worker) + m
+
+
+def reply(worker, generation, m):
+    return struct.pack(">BQQ", 2, worker, generation) + m
 
 
 def frame(body):
@@ -47,7 +57,10 @@ class Shell:
         self.seen = []
 
     def send(self, body):
-        os.write(self.to_child, frame(body))
+        try:
+            os.write(self.to_child, frame(body))
+        except BrokenPipeError:
+            pass
 
     def read_exact(self, n):
         data = b""
@@ -92,6 +105,9 @@ class Shell:
 
 def decode(body, arrived):
     kind = body[0]
+    if kind == EFFECT_OUT:
+        k, w, g, a, b = struct.unpack(">BQQQQ", body[1:])
+        return {"kind": kind, "effect": (k, w, g, a, b), "arrived": arrived}
     stamp, logical = struct.unpack(">QQ", body[1:17])
     item = {"kind": kind, "stamp": stamp / 1e9, "time": logical, "arrived": arrived}
     rest = body[17:]
@@ -104,6 +120,9 @@ def decode(body, arrived):
     elif kind == DISCARDED:
         _, w, g, k, a, b = struct.unpack(">BQQBQQ", rest)
         item.update(reply=(w, g, (k, a, b)))
+    elif kind == RECOVERED:
+        rounds, outstanding, retried, told, unmarked = struct.unpack(">5Q", rest)
+        item.update(rounds=rounds, outstanding=outstanding, retried=retried, told=told, unmarked=unmarked)
     return item
 
 
@@ -197,6 +216,8 @@ def t21(binary):
 def t22(binary, folder):
     """T-22: 記録した入力ログを再生すると、ラウンドごとの出力、破棄、観測イベントが同じになる。"""
     path = os.path.join(folder, "uar-shell.log")
+    if os.path.exists(path):
+        os.remove(path)  # すでにあるログは、殻が復旧で読む
     shell = Shell(binary, env={"UAR_LOG": path, "UAR_EFFECT_DELAY_MS": "30"})
     for v in range(20):
         shell.send(inbound(v % 2, msg(ECHO, v)))
@@ -230,9 +251,16 @@ def t22(binary, folder):
         check("a log with a changed output does not replay the same", "mismatched=1" in result.stderr, result.stderr.strip())
 
 
-def pipe(binary, rounds):
-    """殻の標準入出力の往復: Echo を1つ送り、その出力を読み終えるまで。"""
-    shell = Shell(binary)
+def pipe(binary, rounds, folder=None, sync="data"):
+    """殻の標準入出力の往復: Echo を1つ送り、その出力を読み終えるまで。`folder` があれば、入力ログを
+    書き、各ラウンドの入力を `sync` の方法で永続にしてから出力を渡す(先に書く規則)。"""
+    env = {}
+    if folder:
+        path = os.path.join(folder, f"uar-shell-pipe-{sync}.log")
+        if os.path.exists(path):
+            os.remove(path)
+        env = {"UAR_LOG": path, "UAR_SYNC": sync}
+    shell = Shell(binary, env=env)
     warm_up = 1000
     samples = []
     for i in range(warm_up + rounds):
@@ -249,10 +277,274 @@ def pipe(binary, rounds):
     samples.sort()
     n = len(samples)
     at = lambda q: samples[min(n - 1, n * q // 1000)] / 1000
-    print(f"shell pipe round trip (one Echo in, its output out): n={n} median={at(500):.2f}us "
+    what = f"log, sync {sync}" if folder else "no log"
+    print(f"shell pipe round trip (one Echo in, its output out; {what}): n={n} median={at(500):.2f}us "
           f"p99={at(990):.2f}us p99.9={at(999):.2f}us max={samples[-1] / 1000:.2f}us "
           f"mean={sum(samples) / n / 1000:.2f}us")
+    for line in err.strip().splitlines():
+        print("note " + line)
     check("exit status 0", status == 0, f"{status} {err.strip()}")
+
+
+# ── 落ちた後の復旧(docs/phase5a.md §15) ────────────────────────────────────
+
+
+class Executor:
+    """殻の外の、偽の効果の実行者。効果の識別子 (位置, 世代, 通し番号) ごとに、渡された回数と、実行した
+    回数を数える。同じ識別子の2度目からは実行せず、覚えた結果を返す(識別子で重複を弾く)。殻が落ちても
+    残る。"""
+
+    def __init__(self):
+        self.handed = {}
+        self.executed = {}
+        self.results = {}
+
+    def serve(self, shell, item):
+        kind, w, g, s, n = item["effect"]
+        key = (w, g, s)
+        self.handed[key] = self.handed.get(key, 0) + 1
+        if key not in self.results:
+            self.executed[key] = self.executed.get(key, 0) + 1
+            self.results[key] = n + 1000
+        shell.send(reply(w, g, msg(ANSWER, s, self.results[key])))
+
+
+def serving(shell, executor, predicate, timeout):
+    """`predicate` に合う出力が来るまで読み、効果の要求が来れば実行して結果を返す。"""
+    def test(item):
+        if item["kind"] == EFFECT_OUT:
+            executor.serve(shell, item)
+        return predicate(item)
+    return shell.until(test, timeout)
+
+
+def is_event(tag, a=None, b=None):
+    return lambda item: item["kind"] == EVENT and item["event"][0] == tag and \
+        (a is None or item["event"][1] == a) and (b is None or item["event"][2] == b)
+
+
+def logged_rounds(path):
+    """入力ログの、完全に書かれたラウンドの入力(本体の列)の列。"""
+    data = open(path, "rb").read()
+    bodies, at = [], 0
+    while at + 4 <= len(data):
+        (size,) = struct.unpack(">I", data[at:at + 4])
+        if at + 4 + size > len(data):
+            break
+        bodies.append(data[at + 4:at + 4 + size])
+        at += 4 + size
+    rounds, i = [], 0
+    while i < len(bodies) and bodies[i][0] == 0x52:
+        nr, ni = struct.unpack(">QQ", bodies[i][9:25])
+        if i + 1 + nr + ni > len(bodies):
+            break
+        rounds.append(bodies[i:i + 1 + nr + ni])
+        i += 1 + nr + ni
+        while i < len(bodies) and bodies[i][0] != 0x52:
+            i += 1
+    return rounds
+
+
+def wait_gone(shell, executor, timeout=5.0):
+    """殻が(SIGKILL で)終わるまで、効果の要求に答えながら待つ。終了コードを返す。"""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if shell.child.poll() is not None:
+            break
+        try:
+            serving(shell, executor, lambda item: False, 0.05)
+        except EOFError:
+            break
+    try:
+        return shell.child.wait(timeout=max(0.1, end - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        shell.child.kill()
+        return None
+
+
+def times(items):
+    return [i["time"] for i in items if "time" in i]
+
+
+def crash_case(binary, folder, point, policy):
+    """決めた時点 `point` で落とし、起こし直す。落とす前のラウンドは、ワーカー 0 の効果(Ask 10)とその
+    結果、ワーカー 0 の失敗(世代 1 になる)、ワーカー 1 への `policy`(Ask か AskOnce)の 30 である。
+    ログを永続にするのは、1 Ask のラウンド、2 その結果のラウンド、3 失敗のラウンド、4 `policy` の
+    ラウンド、5 その結果のラウンドの順。効果の要求は、1 Ask 10、2 `policy` 30 である。"""
+    name = f"{point.replace(':', '-')}-{'retry' if policy == ASK else 'once'}"
+    path = os.path.join(folder, f"uar-recover-{name}.log")
+    if os.path.exists(path):
+        os.remove(path)
+    label = f"[{name}]"
+    ex = Executor()
+    env = {"UAR_LOG": path, "UAR_EFFECTS": "stdout", "UAR_TRACE": "1"}
+    shell = Shell(binary, env={**env, "UAR_CRASH": point})
+    shell.send(inbound(0, msg(ASK, 10)))
+    got = serving(shell, ex, is_out(GOT, w=0), 2.0)
+    check(f"{label} worker 0 got its result before the fall", got is not None and got["out"][1:4] == (0, 0, 0))
+    shell.send(inbound(0, msg(CRASH)))
+    check(f"{label} worker 0 was restarted before the fall", shell.until(is_event(4, 0, 1), 2.0) is not None)
+    shell.send(inbound(1, msg(policy, 30)))
+    status = wait_gone(shell, ex)
+    before = list(shell.seen)
+    check(f"{label} the shell was killed (SIGKILL)", status == -9, str(status))
+    pre = logged_rounds(path)
+    pre_time = max(times(before), default=0)
+    # 起こし直す。
+    shell = Shell(binary, env=env)
+    rec = serving(shell, ex, lambda item: item["kind"] == RECOVERED, 3.0)
+    check(f"{label} the shell recovered", rec is not None)
+    if rec is None:
+        shell.child.kill()
+        return
+    key = (1, 0, 0)
+    serving(shell, ex, lambda item: False, 0.4)
+    after = list(shell.seen)
+    got1 = [i for i in after if is_out(GOT, w=1)(i)]
+    unknown = [i for i in after if is_out(UNKNOWN_OUT, w=1)(i)]
+    check(f"{label} the logical time did not go back", rec["time"] >= pre_time and
+          all(t >= rec["time"] for t in times(after)), f"before {pre_time}, recovered at {rec['time']}")
+    want_open = {"before-sync:4": 0, "after-sync:4": 1, "after-effect:2": 1, "at-reply:2": 1, "after-sync:5": 0}[point]
+    want_unmarked = {"before-sync:4": 0, "after-sync:4": 1, "after-effect:2": 1, "at-reply:2": 0, "after-sync:5": 1}[point]
+    check(f"{label} outstanding effects {want_open}, last round handed out unknown {want_unmarked}",
+          rec["outstanding"] == want_open and rec["unmarked"] == want_unmarked,
+          f"rounds={rec['rounds']} outstanding={rec['outstanding']} retried={rec['retried']} told={rec['told']} "
+          f"unmarked={rec['unmarked']}")
+    if point == "before-sync:4":
+        # そのラウンドの入力はログに無い。外界へは何も渡っていない。送り手が送り直す。
+        check(f"{label} the effect of the lost round was never handed out", ex.handed.get(key, 0) == 0)
+        check(f"{label} nothing for worker 1 after recovery", not got1 and not unknown)
+        shell.send(inbound(1, msg(policy, 30)))
+        again = serving(shell, ex, lambda item: is_out(GOT, w=1)(item), 2.0)
+        check(f"{label} sent again, the input takes the same effect id", again is not None and again["out"][1:4] == (1, 0, 0))
+    elif point == "after-sync:5":
+        # 結果はログにある。効果は済んでいて、渡し直さない。渡し終えたか分からない Got をもう一度出す。
+        check(f"{label} the completed effect was not handed out again", ex.handed.get(key) == 1 and ex.executed.get(key) == 1,
+              f"handed {ex.handed.get(key)}, executed {ex.executed.get(key)}")
+        check(f"{label} nothing retried, no unknown", rec["retried"] == 0 and rec["told"] == 0 and not unknown)
+        check(f"{label} the Got of the round not marked was handed out again", len(got1) == 1 and got1[0]["out"][4] == 1030,
+              str([i["out"] for i in got1]))
+    elif policy == ASK:
+        # 渡し直す: 同じ識別子。外の実行者は識別子で重複を弾き、1回だけ実行する。
+        check(f"{label} retried with the same effect id", rec["retried"] == 1 and rec["told"] == 0)
+        want_handed = 1 if point == "after-sync:4" else 2
+        check(f"{label} the executor saw id {key} {want_handed} times and executed it once",
+              ex.handed.get(key) == want_handed and ex.executed.get(key) == 1,
+              f"handed {ex.handed.get(key)}, executed {ex.executed.get(key)}")
+        check(f"{label} worker 1 got the result once, for its generation", len(got1) == 1 and got1[0]["out"][1:5] == (1, 0, 0, 1030),
+              str([i["out"] for i in got1]))
+        check(f"{label} no unknown", not unknown)
+    else:
+        # 高々1回: 渡し直さず、世代へ Unknown を入れる。外の実行者は識別子を高々1回見る。
+        check(f"{label} told unknown, nothing retried", rec["retried"] == 0 and rec["told"] == 1)
+        want_handed = 0 if point == "after-sync:4" else 1
+        check(f"{label} the executor saw id {key} {want_handed} times", ex.handed.get(key, 0) == want_handed and
+              ex.executed.get(key, 0) == want_handed, f"handed {ex.handed.get(key, 0)}, executed {ex.executed.get(key, 0)}")
+        check(f"{label} worker 1 was told the outcome is unknown, once", len(unknown) == 1 and unknown[0]["out"][1:4] == (1, 0, 0),
+              str([i["out"] for i in unknown]))
+        check(f"{label} no result reached worker 1", not got1)
+    # 状態が続いている: ワーカー 0 は世代 1 の最初の効果、ワーカー 1 は通し番号 1。
+    shell.send(inbound(0, msg(ASK, 50)))
+    e0 = serving(shell, ex, is_out(GOT, w=0), 2.0)
+    check(f"{label} worker 0 goes on in generation 1", e0 is not None and e0["out"][1:4] == (0, 1, 0), str(e0 and e0["out"]))
+    shell.send(inbound(1, msg(ASK, 60)))
+    e1 = serving(shell, ex, is_out(GOT, w=1, a=1), 2.0)
+    check(f"{label} worker 1's next effect has the next number", e1 is not None and e1["out"][1:4] == (1, 0, 1),
+          str(e1 and e1["out"]))
+    status, err, _ = shell.close()
+    check(f"{label} the recovered run ended with 0", status == 0, f"{status} {err.strip()}")
+    post = logged_rounds(path)
+    check(f"{label} no logged input was lost (the rounds logged before the fall begin the log)",
+          post[:len(pre)] == pre, f"{len(pre)} rounds before, {len(post)} after")
+    result = subprocess.run([binary, "replay", path], capture_output=True, text=True, timeout=60)
+    line = result.stderr.strip()
+    check(f"{label} the whole log replays the same", result.returncode == 0 and "mismatched=0" in line, line)
+
+
+def crash_twice(binary, folder):
+    """渡し直した効果を渡した後で、もう一度落とす。3つ目のプロセスが、また同じ識別子で渡し直す。"""
+    path = os.path.join(folder, "uar-recover-twice.log")
+    if os.path.exists(path):
+        os.remove(path)
+    ex = Executor()
+    env = {"UAR_LOG": path, "UAR_EFFECTS": "stdout"}
+    shell = Shell(binary, env={**env, "UAR_CRASH": "after-effect:1"})
+    shell.send(inbound(1, msg(ASK, 30)))
+    first = wait_gone(shell, ex)
+    shell = Shell(binary, env={**env, "UAR_CRASH": "after-effect:1"})
+    second = wait_gone(shell, ex)
+    shell = Shell(binary, env=env)
+    rec = serving(shell, ex, lambda item: item["kind"] == RECOVERED, 3.0)
+    got = serving(shell, ex, is_out(GOT, w=1), 2.0)
+    key = (1, 0, 0)
+    check("[twice] killed twice", first == -9 and second == -9, f"{first} {second}")
+    check("[twice] the third process retried the same id", rec is not None and rec["retried"] == 1)
+    check("[twice] the executor saw the id 3 times and executed it once", ex.handed.get(key) == 3 and ex.executed.get(key) == 1,
+          f"handed {ex.handed.get(key)}, executed {ex.executed.get(key)}")
+    check("[twice] worker 1 got its result", got is not None and got["out"][1:5] == (1, 0, 0, 1030), str(got and got["out"]))
+    status, err, _ = shell.close()
+    result = subprocess.run([binary, "replay", path], capture_output=True, text=True, timeout=60)
+    check("[twice] ended with 0 and the log replays the same", status == 0 and "mismatched=0" in result.stderr,
+          f"{status} {result.stderr.strip()}")
+
+
+def crash_clock(binary, folder):
+    """期限を待つ間に、外から SIGKILL する。起こし直した後、論理時刻はログの最後から続き、期限は
+    その時刻より前に届かない。"""
+    path = os.path.join(folder, "uar-recover-clock.log")
+    if os.path.exists(path):
+        os.remove(path)
+    env = {"UAR_LOG": path, "UAR_EFFECTS": "stdout"}
+    shell = Shell(binary, env=env)
+    shell.send(inbound(1, msg(ARM, 400)))
+    shell.send(inbound(0, msg(ECHO, 1)))
+    shell.until(is_out(ECHOED), 1.0)
+    time.sleep(0.15)
+    shell.child.kill()
+    shell.child.wait()
+    before = max(times(shell.seen), default=0)
+    down = time.monotonic()
+    time.sleep(0.2)
+    shell = Shell(binary, env=env)
+    rec = shell.until(lambda item: item["kind"] == RECOVERED, 3.0)
+    rang = shell.until(is_out(RANG, w=1), 2.0)
+    check("[clock] recovered", rec is not None)
+    if rec is None or rang is None:
+        check("[clock] the deadline rang after recovery", False)
+        shell.child.kill()
+        return
+    check("[clock] the logical time goes on from the log", rec["time"] >= before, f"before {before}, recovered at {rec['time']}")
+    check("[clock] the deadline rang at logical time 400 or later, once", rang["time"] >= 400 and
+          len([i for i in shell.seen if is_out(RANG)(i)]) == 1, f"logical {rang['time']}")
+    real = rang["arrived"]
+    check("[clock] not before 400 - (the recovered time) of real time after the restart",
+          real >= (400 - rec["time"]) * UNIT, f"{real * 1000:.1f} ms after the restart, recovered at {rec['time']}, "
+          f"{(time.monotonic() - down) * 1000:.0f} ms since the fall")
+    status, err, _ = shell.close()
+    result = subprocess.run([binary, "replay", path], capture_output=True, text=True, timeout=60)
+    check("[clock] ended with 0 and the log replays the same", status == 0 and "mismatched=0" in result.stderr,
+          f"{status} {result.stderr.strip()}")
+
+
+def recovery_time(binary, path):
+    """すでにあるログから起こし、復旧の枠が来るまでの時間。ログは、復旧の後のラウンドの分だけ伸びる。"""
+    rounds = len(logged_rounds(path))
+    size = os.path.getsize(path)
+    start = time.monotonic()
+    shell = Shell(binary, env={"UAR_LOG": path, "UAR_EFFECTS": "stdout"})
+    rec = shell.until(lambda item: item["kind"] == RECOVERED, 600.0)
+    took = time.monotonic() - start
+    status, err, _ = shell.close()
+    check("recovered", rec is not None and status == 0, f"{status} {err.strip()}")
+    print(f"recovery from a log of {rounds} rounds ({size} bytes): {took * 1000:.1f} ms to the recovered frame")
+
+
+def recover(binary, folder):
+    for policy in (ASK, ASK_ONCE):
+        for point in ("before-sync:4", "after-sync:4", "after-effect:2", "at-reply:2", "after-sync:5"):
+            crash_case(binary, folder, point, policy)
+    crash_twice(binary, folder)
+    crash_clock(binary, folder)
 
 
 def main():
@@ -264,7 +556,12 @@ def main():
     elif what == "log":
         t22(binary, sys.argv[3] if len(sys.argv) > 3 else "/tmp")
     elif what == "pipe":
-        pipe(binary, int(sys.argv[3]) if len(sys.argv) > 3 else 100000)
+        pipe(binary, int(sys.argv[3]) if len(sys.argv) > 3 else 100000,
+             sys.argv[4] if len(sys.argv) > 4 else None, sys.argv[5] if len(sys.argv) > 5 else "data")
+    elif what == "recovery-time":
+        recovery_time(binary, sys.argv[3])
+    elif what == "recover":
+        recover(binary, sys.argv[3] if len(sys.argv) > 3 else "/tmp")
     else:
         print(__doc__)
         sys.exit(2)

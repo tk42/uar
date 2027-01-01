@@ -12,6 +12,10 @@
 //! - `Answer(s, v)` を受けると、`Got(w, g, s, v)` を外界へ出す。
 //! - `Echo(v)` を受けると、`Echoed(w, v)` を外界へ出す。遅延の測定に使う。
 //! - `Crash` を受けると、コード 1 で失敗する。Supervisor が新しい世代で起動し直す。
+//! - `AskOnce(n)` を受けると、高々1回の効果の要求 `Once(w, g, s, n)` を出す。識別子と結果は
+//!   `Effect` と同じである。違うのは、殻が落ちた後の扱いだけである(`lost`)。
+//! - `Unknown(s)` を受けると、`Unknown(w, g, s)` を外界へ出す。殻が落ちた後の復旧で、結果の
+//!   分からない `Once` の効果について、殻がこれを入れる(docs/phase5a.md §15)。
 //!
 //! アクターと出力を読む関数は、このクレートの仕様(`specs/Lib.antt`)の `t_actors` と `t_read` に
 //! 等しい。`Driver` は、Kernel の設定とアダプタの状態を持ち、ラウンドを行う。その契約は refine/
@@ -35,6 +39,8 @@ pub enum TMsg {
     Answer(u64, u64),
     Echo(u64),
     Crash,
+    AskOnce(u64),
+    Unknown(u64),
 }
 
 impl Model for TMsg {
@@ -45,6 +51,8 @@ impl Model for TMsg {
     ghost Answer = { λ s v. specs.m_answer s v };
     ghost Echo = { λ v. specs.m_echo v };
     ghost Crash = { specs.m_crash };
+    ghost AskOnce = { λ n. specs.m_ask_once n };
+    ghost Unknown = { λ s. specs.m_unknown s };
 }
 
 /// 出力。どれもワーカーの位置を持ち、`Echoed` のほかは世代を持つ。
@@ -55,6 +63,8 @@ pub enum TOut {
     Effect(usize, u64, u64, u64),
     Got(usize, u64, u64, u64),
     Echoed(usize, u64),
+    Once(usize, u64, u64, u64),
+    Unknown(usize, u64, u64),
 }
 
 impl Model for TOut {
@@ -64,6 +74,8 @@ impl Model for TOut {
     ghost Effect = { λ w g s n. specs.o_effect w g s n };
     ghost Got = { λ w g s v. specs.o_got w g s v };
     ghost Echoed = { λ w v. specs.o_echoed w v };
+    ghost Once = { λ w g s n. specs.o_once w g s n };
+    ghost Unknown = { λ w g s. specs.o_unknown w g s };
 }
 
 /// 状態: init で受け取った世代と、次の効果の通し番号。
@@ -122,6 +134,14 @@ impl Actors<TMsg, TOut, TSt> for Timers {
                     (calls, StepAnswer::Next(st))
                 }
                 TMsg::Crash => (calls, StepAnswer::Fail(1)),
+                TMsg::AskOnce(n) => {
+                    calls.push(Call::Emit(TOut::Once(w, st.generation, st.seq, n)));
+                    (calls, StepAnswer::Next(TSt { generation: st.generation, seq: bump(st.seq) }))
+                }
+                TMsg::Unknown(s) => {
+                    calls.push(Call::Emit(TOut::Unknown(w, st.generation, s)));
+                    (calls, StepAnswer::Next(st))
+                }
             },
             Event::Down(_, _, _) => (calls, StepAnswer::Next(st)),
         }
@@ -138,6 +158,8 @@ impl Reads<TMsg, TOut> for Timers {
             TOut::Effect(w, g, s, n) => Ask::Out(TOut::Effect(w, g, s, n)),
             TOut::Got(w, g, s, v) => Ask::Out(TOut::Got(w, g, s, v)),
             TOut::Echoed(w, v) => Ask::Out(TOut::Echoed(w, v)),
+            TOut::Once(w, g, s, n) => Ask::Out(TOut::Once(w, g, s, n)),
+            TOut::Unknown(w, g, s) => Ask::Out(TOut::Unknown(w, g, s)),
         }
     }
 }
@@ -152,6 +174,93 @@ pub fn is_effect(o: &TOut) -> bool
         TOut::Effect(_, _, _, _) => true,
         TOut::Got(_, _, _, _) => false,
         TOut::Echoed(_, _) => false,
+        TOut::Once(_, _, _, _) => true,
+        TOut::Unknown(_, _, _) => false,
+    }
+}
+
+// ── 落ちた後の復旧(docs/phase5a.md §15) ──────────────────────────────────
+//
+// 殻は、落ちた後に入力ログを再生して状態を作り直す。そのとき、ラウンドが外界へ渡した効果の要求
+// のうち、結果がログに無いもの(済んでいない効果)を、次の3つの関数で数え、扱いを決める。殻は、
+// 決めたとおりに実行するだけである。
+
+/// 結果 `r` が、効果の要求 `o` に答えたものか(specs.t_answers)。識別子(位置、世代、通し番号)が
+/// 同じで、メッセージが `Answer` か `Unknown` のとき。
+pub fn answers(o: &TOut, r: &Reply<TMsg>) -> bool
+    ensures { result ≡ specs.t_answers o.now r.now }
+{
+    let (w, g, s) = match o {
+        TOut::Effect(w, g, s, _) => (*w, *g, *s),
+        TOut::Once(w, g, s, _) => (*w, *g, *s),
+        _ => return false,
+    };
+    if r.worker != w || r.generation != g {
+        return false;
+    }
+    match r.msg {
+        TMsg::Answer(x, _) => x == s,
+        TMsg::Unknown(x) => x == s,
+        _ => false,
+    }
+}
+
+/// 済んでいない効果の列から、結果 `r` が答えたものを除く(specs.t_settle)。先頭を取り出し、
+/// 残りに自分を呼んでから、答えられていなければ先頭に戻す。
+pub fn settle(r: &Reply<TMsg>, l: Vec<TOut>) -> Vec<TOut>
+    ensures { result ≡ specs.t_settle r.now l }
+{
+    let mut l = l;
+    match l.get(0) {
+        None => return l,
+        Some(_) => {}
+    }
+    let o = l.remove(0);
+    let done = answers(&o, r);
+    let rest = settle(r, l);
+    if done {
+        rest
+    } else {
+        let mut rest = rest;
+        rest.insert(0, o);
+        rest
+    }
+}
+
+/// ラウンドが外界へ渡した出力 `o` が効果の要求なら、済んでいない効果の列の末尾に足す
+/// (specs.t_issue)。
+pub fn issue(o: &TOut, l: Vec<TOut>) -> Vec<TOut>
+    ensures { result ≡ specs.t_issue o.now l }
+{
+    let mut l = l;
+    if is_effect(o) {
+        l.push(*o);
+    }
+    l
+}
+
+/// 済んでいない効果の扱い。同じ識別子で渡し直す(`Retry`)か、この結果を入れる(`Tell`)。
+#[derive(Drop)]
+pub enum Lost {
+    Retry,
+    Tell(Reply<TMsg>),
+}
+
+impl Model for Lost {
+    ghost Value = { specs.Lost };
+    ghost Retry = { specs.lost_retry };
+    ghost Tell = { λ r. specs.lost_tell r };
+}
+
+/// 済んでいない効果 `o` を、復旧でどう扱うか(specs.t_lost)。アプリケーションの決めである。
+/// `Effect` は同じ識別子で渡し直す(外界が識別子で重複を弾けば、ちょうど1回になる)。`Once` は
+/// 渡し直さず、それを求めた世代へ `Unknown(s)` を入れる(高々1回)。
+pub fn lost(o: &TOut) -> Lost
+    ensures { result ≡ specs.t_lost o.now }
+{
+    match o {
+        TOut::Once(w, g, s, _) => Lost::Tell(Reply { worker: *w, generation: *g, msg: TMsg::Unknown(*s) }),
+        _ => Lost::Retry,
     }
 }
 
@@ -295,6 +404,15 @@ impl Driver {
         self.s.time()
     }
 
+    /// 復旧の後の時計の起点(ナノ秒。specs.t_anchor)。殻は、この値に時計の読みを足したものを
+    /// `dt_for` に渡す。論理時刻は、ログの最後の論理時刻から続き、戻らない。
+    pub fn anchor(&self) -> u64
+        ensures { result ≡ specs.t_anchor self.now.s.acc.st.now }
+    {
+        let now = self.s.time();
+        if now < 18446744073709 { now * UNIT_NS } else { 18446744073709 * UNIT_NS }
+    }
+
     /// 最も早い期限(手がかり。アダプタの next_due)。
     pub fn next_due(&self) -> Option<u64> {
         self.s.next_due()
@@ -316,7 +434,8 @@ impl Driver {
 // 枠の本体の形は docs/phase5a.md §4 にある。数は8バイトのビッグエンディアンである。読む関数は、
 // 決まった位置から読み、足りないか、知らない種類なら無しを返す。機能の契約は付けていない。
 
-/// メッセージ(17バイト): 種類(Arm 1、Fired 2、Ask 3、Answer 4、Echo 5、Crash 6)と2つの数。
+/// メッセージ(17バイト): 種類(Arm 1、Fired 2、Ask 3、Answer 4、Echo 5、Crash 6、AskOnce 7、
+/// Unknown 8)と2つの数。
 pub fn put_msg(out: &mut Vec<u8>, m: &TMsg) {
     let (k, a, b) = match m {
         TMsg::Arm(d) => (1, *d, 0),
@@ -325,6 +444,8 @@ pub fn put_msg(out: &mut Vec<u8>, m: &TMsg) {
         TMsg::Answer(s, v) => (4, *s, *v),
         TMsg::Echo(v) => (5, *v, 0),
         TMsg::Crash => (6, 0, 0),
+        TMsg::AskOnce(n) => (7, *n, 0),
+        TMsg::Unknown(s) => (8, *s, 0),
     };
     put_u8(out, k);
     put_u64(out, a);
@@ -360,12 +481,17 @@ pub fn msg_at(b: &[u8], at: usize) -> Option<TMsg> {
         Some(TMsg::Echo(x))
     } else if k == 6 {
         Some(TMsg::Crash)
+    } else if k == 7 {
+        Some(TMsg::AskOnce(x))
+    } else if k == 8 {
+        Some(TMsg::Unknown(x))
     } else {
         None
     }
 }
 
-/// 出力(33バイト): 種類(Timer 1、Rang 2、Effect 3、Got 4、Echoed 5)、位置、世代、2つの数。
+/// 出力(33バイト): 種類(Timer 1、Rang 2、Effect 3、Got 4、Echoed 5、Once 6、Unknown 7)、位置、
+/// 世代、2つの数。
 pub fn put_out(out: &mut Vec<u8>, o: &TOut) {
     let (k, w, g, a, b) = match o {
         TOut::Timer(w, g, d) => (1, *w, *g, *d, 0),
@@ -373,6 +499,8 @@ pub fn put_out(out: &mut Vec<u8>, o: &TOut) {
         TOut::Effect(w, g, s, n) => (3, *w, *g, *s, *n),
         TOut::Got(w, g, s, v) => (4, *w, *g, *s, *v),
         TOut::Echoed(w, v) => (5, *w, 0, *v, 0),
+        TOut::Once(w, g, s, n) => (6, *w, *g, *s, *n),
+        TOut::Unknown(w, g, s) => (7, *w, *g, *s, 0),
     };
     put_u8(out, k);
     put_u64(out, w as u64);
@@ -381,11 +509,13 @@ pub fn put_out(out: &mut Vec<u8>, o: &TOut) {
     put_u64(out, b);
 }
 
-/// 効果の実行が返した本体から、効果の結果を作る。本体は、効果の要求の出力の符号化(33バイト)を
-/// そのまま返したもので、結果は、要求を出した世代への `Answer(通し番号, 引数)` である。
+/// 効果の実行が返した本体から、効果の結果を作る。本体は、効果の要求の出力の符号化(33バイト。
+/// `Effect` か `Once`)をそのまま返したもので、結果は、要求を出した世代への `Answer(通し番号, 引数)`
+/// である。
 pub fn reply_of_effect(b: &[u8]) -> Option<Reply<TMsg>> {
     match u8_at(b, 0) {
         Some(3) => {}
+        Some(6) => {}
         _ => return None,
     }
     let w = match place_at(b, 1, 2) {

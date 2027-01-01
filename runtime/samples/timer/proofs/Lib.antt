@@ -1,10 +1,14 @@
 -- 殻で駆動する例の証明。
 --
--- 既定のタクティクに、最初のログについての補題(`Equations.antt`)を加える。
+-- 既定のタクティクに、最初のログについての補題と、済んでいない効果の列の式(`Equations.antt`)を
+-- 加える。
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.uar_timer.crate.proofs.Equations use with_actors-nil
+from Rattle.uar_timer.crate.proofs.Equations use with_actors-nil, settle-empty, settle-head
+from native.List use drop_of_length-le, get_or-eq_default, take_of_length-le
 pub mod Equations
 
-pub ruleset default_tactic = (auto, with_actors-nil)
+pub ruleset default_tactic = (
+    auto, drop_of_length-le, get_or-eq_default, take_of_length-le, with_actors-nil, settle-empty, settle-head
+  )
