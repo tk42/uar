@@ -28,7 +28,7 @@
 --   holds 2 outputs: the aggregator hands out at most 2 until the next Ack,
 --   which the host hands in each round after taking the outputs out; the
 --   others wait in the aggregator's state (`backlog`).
-from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌%◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌-◌, ◌%◌, ◌<◌
 from native.Bool use eqb
 from native.List use get_elem?, get_or, length
 from std.Bool use Bool, cond, false, true, false≢true
@@ -190,9 +190,8 @@ g_init t me = answer_ok (st0 (some me))
 -- Hand out outputs that wait, while it may: the calls, and how many more it
 -- may hand out and what still waits.
 unfoldable pub g_emit : ℕ → List JOut → List (CCall JMsg JOut) → List (CCall JMsg JOut) × (ℕ × List JOut)
-g_emit zero l calls = (calls, (zero, l))
-g_emit (suc c) [] calls = (calls, (suc c, []))
-g_emit (suc c) (o ∷ l) calls = g_emit c l (calls ++ [ c_call_emit o ])
+g_emit c [] calls = (calls, (c, []))
+g_emit c (o ∷ l) calls = cond (eqb c 0) (calls, (c, o ∷ l)) (g_emit (c - 1) l (calls ++ [ c_call_emit o ]))
 
 abbrev pub g_end : JSt → List (CCall JMsg JOut) × (ℕ × List JOut) → List (CCall JMsg JOut) × StepAnswer JSt ℕ
 g_end st r = (r.0, answer_next (record st { credit = r.1.0; backlog = r.1.1 }))
@@ -409,7 +408,7 @@ pub dispatcher-handles : (st : JSt) (e : JMsg) → f_accepts jtree j_kind 0 e �
     → (m : DMsg) × (f_step back_d (d_step jtree) 0 st (c_message e) ≡ d_step jtree 0 st (c_message m))
 dispatcher-handles st e h = accepted-handled jtree j_kind back_d j_d (d_step jtree) 1 0 st e cover_d back_d-round refl h
 
-pub worker-handles : (w : ℕ) (st : JSt) (e : JMsg) → get_elem? jtree.roles w ≡ some 2 → f_accepts jtree j_kind w e ≡ true
+pub worker-handles : (w : ℕ) (st : JSt) (e : JMsg) → f_role jtree w ≡ 2 → f_accepts jtree j_kind w e ≡ true
     → (m : WMsg) × (f_step back_w (w_step jtree) w st (c_message e) ≡ w_step jtree w st (c_message m))
 worker-handles w st e hr h = accepted-handled jtree j_kind back_w j_w (w_step jtree) 2 w st e cover_w back_w-round hr h
 

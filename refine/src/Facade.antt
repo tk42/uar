@@ -30,9 +30,9 @@
 -- the functions here. All of them are `abbrev`s, so that both a proof and
 -- the default tactic of Rattle see inside them.
 from Prim.Native.Nat use ℕ
-from native.Bool use eqb
-from native.List use get_elem?
-from std.Bool use Bool, cond, false, true
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, false≢true, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
@@ -54,21 +54,13 @@ pub record FTree : Type 0 where
 abbrev pub f_rejected : ℕ
 f_rejected = 65535
 
-abbrev pub f_or0 : Option ℕ → ℕ
-f_or0 none = 0
-f_or0 (some k) = k
-
 -- the declared role of a place, or 0 if it has none
 abbrev pub f_role : FTree → ℕ → ℕ
-f_role t w = f_or0 (get_elem? t.roles w)
+f_role t w = get_or t.roles w 0
 
-abbrev pub f_role_at : Option ℕ → ℕ → Bool
-f_role_at none k = false
-f_role_at (some x) k = eqb x k
-
--- the place `w` has the role `k`
+-- the place `w` is declared, and its role is `k`
 abbrev pub f_has_role : FTree → ℕ → ℕ → Bool
-f_has_role t w k = f_role_at (get_elem? t.roles w) k
+f_has_role t w k = cond (ltb w (length t.roles)) (eqb (f_role t w) k) false
 
 -- what the declaration accepts at a place: a message whose kind is the role
 -- of the place (the `accepts` of Declared.antt's `Decl`)
@@ -77,12 +69,9 @@ f_accepts t kind w e = f_has_role t w (kind e)
 
 -- ── Addresses ───────────────────────────────────────────────────────────────
 
-abbrev pub f_addr_at : ℕ → ℕ → ℕ → Option ℕ → Option CDest
-f_addr_at r w k o = cond (f_role_at o k) (some (c_addr r w)) none
-
 -- the address of the place `w` for the kind `k`: only if that is its role
 abbrev pub f_addr : FTree → ℕ → ℕ → Option CDest
-f_addr t k w = f_addr_at t.rid w k (get_elem? t.roles w)
+f_addr t k w = cond (f_has_role t w k) (some (c_addr t.rid w)) none
 
 -- the Pid of the generation `g` at an address
 abbrev pub f_pid : CDest → ℕ → CDest
@@ -169,6 +158,11 @@ pub step-down : {E M O S : Type 0} (back : E → Option M)
     → f_step back h w st (c_down x g r) ≡ h w st (c_down x g r)
 step-down back h w st x g r = refl
 
+-- the second of a conjunction written with `cond`
+cond-and : (b c : Bool) → cond b c false ≡ true → c ≡ true
+cond-and true c h = h
+cond-and false c h = absurd (false≢true h)
+
 -- A message that the declaration accepts at a place whose role is `k` is not
 -- refused by the step of the role `k` there: it reaches the handler as a
 -- message of the role's type. The laws are those of the role's type: each
@@ -178,11 +172,14 @@ pub accepted-handled : {E M O S : Type 0} (t : FTree) (kind : E → ℕ) (back :
     (h : ℕ → S → CEvent M ℕ → List (CCall E O) × StepAnswer S ℕ) (k w : ℕ) (st : S) (e : E)
     → ((x : E) → eqb k (kind x) ≡ true → (m : M) × (x ≡ into m))
     → ((m : M) → back (into m) ≡ some m)
-    → get_elem? t.roles w ≡ some k
+    → f_role t w ≡ k
     → f_accepts t kind w e ≡ true
     → (m : M) × (f_step back h w st (c_message e) ≡ h w st (c_message m))
 accepted-handled {E = E} {M = M} t kind back into h k w st e cover round hr ha =
-    let c : (m : M) × (e ≡ into m) = cover e (subst (λ (o : Option ℕ). f_role_at o (kind e) ≡ true) hr ha) in
+    let hk : eqb k (kind e) ≡ true =
+        subst (λ (j : ℕ). eqb j (kind e) ≡ true) hr
+          (cond-and (ltb w (length t.roles)) (eqb (f_role t w) (kind e)) ha) in
+    let c : (m : M) × (e ≡ into m) = cover e hk in
     (c.0,
      ap (λ (x : E). f_step back h w st (c_message x)) c.1 ∙ step-typed back into h w st c.0 (round c.0))
 
