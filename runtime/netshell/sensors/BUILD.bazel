@@ -1,0 +1,18 @@
+load("//bazel:rules.bzl", "rattle_binary")
+
+# 接続と子プロセスを持つ殻(docs/phase5a.md §11)。センサーのサンプル(`uar_sensors`)を、枠の
+# 接続(tcp:// と tls://)と子プロセスの上で動かす。外部の Rust は上の階層の `:host` を共有する。
+# 形(b): 外部の関数の契約は公理になる(`axioms`)。
+rattle_binary(
+    name = "uar_netshell_sensors",
+    axioms = ["uar_netshell_sensors"],
+    logic = "//uar/runtime/logic",
+    rust_deps = ["//uar/runtime/netshell:host"],
+    deps = [
+        "//library/std",
+        "//uar/runtime/adapter:uar_adapter",
+        "//uar/runtime/kernel:uar_kernel",
+        "//uar/runtime/samples/sensors:uar_sensors",
+        "//uar/runtime/wire:uar_wire",
+    ],
+)

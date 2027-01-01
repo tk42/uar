@@ -428,7 +428,22 @@ mutant sensors-root-budget-one samples/sensors src/lib.rt 's/^    max_restarts\.
 mutant sensors-sent-no-cancel samples/sensors src/lib.rt 's/specs\.o_cancel 4 0 1,/specs.o_done 4 0 1 151,/'
 mutant sensors-discarded-other-generation samples/sensors src/lib.rt 's/\[ specs\.s_reply 4 0 \(specs\.m_result 2 9\) \]/[ specs.s_reply 4 1 (specs.m_result 2 9) ]/'
 
-# 接続と子プロセスを持つ殻 (runtime/netshell)。外部の関数の公理を受け入れる宣言を外す。
+# WebSocket と HTTP のサンプル (runtime/samples/feed、docs/phase5a.md §16)。後退の値を変える、揺らぎの
+# 式を変える、戻しの境界を1つずらす、ping の答えが無くても失敗しない、開いた後にキー 1 を購読し直さ
+# ない、最初の生存確認の期限を KEEP から外す、開く効果を復旧で渡し直す扱いにする、取り消しが待って
+# いる指示を除かない、ping を効果として渡さない、接続の Supervisor の予算を変える。
+mutant feed-backoff-wrong samples/feed src/lib.rt 's/^        400$/        300/'
+mutant feed-jitter-other samples/feed src/lib.rt 's/\* 40503\) % 65536;/* 40502) % 65536;/'
+mutant feed-reset-off-by-one samples/feed src/lib.rt 's/else if t - st\.upat < RESET \{/else if t - st.upat <= RESET {/'
+mutant feed-keepalive-ignores-silence samples/feed src/lib.rt 's/if !st\.heard \{/if false {/'
+mutant feed-resubscribe-skips-key samples/feed src/lib.rt 's/if bit\(1, st\.mask\) \{/if false {/'
+mutant feed-first-beat-late samples/feed src/lib.rt 's/calls\.push\(Call::Emit\(FOut::Beat\(w, g, 0, later\(t, KEEP\)\)\)\);/calls.push(Call::Emit(FOut::Beat(w, g, 0, later(t, RESET))));/'
+mutant feed-open-retried samples/feed src/lib.rt '/FOut::Open\(w, g\) => Lost::Tell/d'
+mutant feed-cancel-keeps-pending samples/feed src/lib.rt 's/msg: FMsg::Unknown\(\*s\) \}, l\),/msg: FMsg::Timeout(*s) }, l),/'
+mutant feed-ping-not-effect samples/feed src/lib.rt 's/FOut::Ping\(_, _, _\) => true,/FOut::Ping(_, _, _) => false,/'
+mutant feed-link-budget samples/feed src/lib.rt 's/max_restarts\.push\(5\);/max_restarts.push(4);/'
+
+# 接続を持つ殻 (runtime/netshell)。外部の関数の公理を受け入れる宣言を外す。
 mutant netshell-no-axioms netshell BUILD.bazel '/^    axioms = \["uar_netshell"\],$/d'
 
 rm -rf uar_mut

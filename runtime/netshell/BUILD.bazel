@@ -6,21 +6,25 @@ exports_files([
     "Cargo.toml",
 ])
 
-# 外部の Rust: 時計、入力を待つこと、枠を書くこと、接続(TCP と TLS)、子プロセス、入力ログ。
+# 外部の Rust: 時計、入力を待つこと、枠を書くこと、接続(TCP と TLS、WebSocket)、HTTP の要求、
+# 子プロセス、入力ログ。2つの殻(`uar_netshell` と `sensors/` の `uar_netshell_sensors`)が使う。
 # `@uar_netshell_crates` は crate_universe が `Cargo.toml` と `Cargo.lock` から作るリポジトリである
 # (`crates.MODULE.bazel`)。
 rust_library(
     name = "host",
     srcs = ["host.rs"],
     edition = "2024",
+    visibility = ["//uar/runtime/netshell:__subpackages__"],
     deps = [
+        "@uar_netshell_crates//:httparse",
         "@uar_netshell_crates//:rustls",
+        "@uar_netshell_crates//:tungstenite",
         "@uar_netshell_crates//:webpki-roots",
     ],
 )
 
-# 接続と子プロセスを持つ殻(docs/phase5a.md §11)。形(b): main は Rattle で、外部の Rust を狭い
-# 境界の後ろで呼ぶ。外部の関数の契約は公理になる(`axioms`)。ビルドはその一覧を出し、
+# 接続を持つ殻(docs/phase5a.md §16)。WebSocket の購読と HTTP の指示のサンプル(`uar_feed`)を
+# 動かす。形(b): main は Rattle で、外部の Rust を狭い境界の後ろで呼ぶ。外部の関数の契約は公理になる(`axioms`)。ビルドはその一覧を出し、
 # `uar_netshell.verdict.axioms` に書く。
 rattle_binary(
     name = "uar_netshell",
@@ -31,7 +35,7 @@ rattle_binary(
         "//library/std",
         "//uar/runtime/adapter:uar_adapter",
         "//uar/runtime/kernel:uar_kernel",
-        "//uar/runtime/samples/sensors:uar_sensors",
+        "//uar/runtime/samples/feed:uar_feed",
         "//uar/runtime/wire:uar_wire",
     ],
 )

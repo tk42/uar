@@ -1,0 +1,633 @@
+-- WebSocket の購読と HTTP の指示のサンプルの仕様(docs/phase5a.md §16)。
+--
+-- 接続のアクター(位置 0)は、WebSocket の接続を1つ表す。いつ開くか、開いた後に何を送るか(購読)、
+-- 生きているかをどう確かめるか(ping と期限)を決める。間隔役(位置 1)は、接続の世代をまたいで、
+-- 再接続の間隔(後退、戻し、揺らぎ)と購読するキーの集まりを持つ。見張り役(位置 2 と 3)はキーごとの
+-- 読みを見て、判断役(位置 4)に知らせる。判断役は、HTTP の効果で指示を出し、期限を求める。
+--
+-- 殻(runtime/netshell)は、これらの出力を実行するだけで、方針を持たない。
+pub from uar_refine.Adapter use
+    AState, Ask, Deadline, Inbound, Reply, Round, a_round, a_start, ask_deadline, ask_out, keep, latest
+pub from uar_refine.Actors use CActors, CCall, c_call_emit, c_call_send
+pub from uar_refine.Kernel use Config, c_addr
+pub from uar_refine.Tick use CEvent, c_down, c_first, c_message
+pub from uar_refine.Watch use Shape
+pub from uar_refine.Declared use c_start
+pub from uar.Uar.Host use InitAnswer, StepAnswer, answer_fail, answer_next, answer_ok
+pub from uar.Uar.Types use permanent
+pub from Rattle.uar_adapter.specs use AView, a_begin, a_full
+pub from Rattle.uar_kernel.specs use gens, gens_le
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ── メッセージ、出力、状態 ──────────────────────────────────────────────────
+
+-- メッセージ。
+--   接続のアクターへ: 世代が始まった(世代、論理時刻)、開いてよい(世代、時刻、待つ時間、購読する
+--   キーの集まり)、待ちが終わった(世代)、開いた(時刻)、失われた(コード)、生きているかを見る
+--   期限(番号、時刻)、ping への答え(番号)、購読するキーが変わった(集まり)。
+--   間隔役へ: 開いてよいかを尋ねる(世代、時刻)、開いた(世代、時刻)、揺らぎの種(数)、購読する
+--   キーを変える(集まり。外から)。
+--   見張り役へ: 読み(キー、値、時刻)。
+--   判断役へ: 知らせ(キー、値、時刻)、高々1回の指示を出す(キー、値、時刻。外から)、HTTP の
+--   答え(通し番号、状態コード、値。状態コード 0 は届かなかったことで、値はその理由)、結果が
+--   分からない(通し番号。殻の復旧が入れる)、期限(通し番号)。
+--   どれへも: 失敗する。
+pub data FMsg : Type 0 where
+  m_start : ℕ → ℕ → FMsg
+  m_plan : ℕ → ℕ → FMsg
+  m_go : ℕ → ℕ → ℕ → ℕ → FMsg
+  m_retry : ℕ → FMsg
+  m_up : ℕ → FMsg
+  m_lost : ℕ → FMsg
+  m_check : ℕ → ℕ → FMsg
+  m_pong : ℕ → FMsg
+  m_steady : ℕ → ℕ → FMsg
+  m_seed : ℕ → FMsg
+  m_want : ℕ → FMsg
+  m_subs : ℕ → FMsg
+  m_reading : ℕ → ℕ → ℕ → FMsg
+  m_alert : ℕ → ℕ → ℕ → FMsg
+  m_once : ℕ → ℕ → ℕ → FMsg
+  m_response : ℕ → ℕ → ℕ → FMsg
+  m_unknown : ℕ → FMsg
+  m_timeout : ℕ → FMsg
+  m_crash : FMsg
+
+-- 出力。どれも、出したアクターの位置 w と世代 g を持つ。
+--   開く前に待つ期限(時刻)、開く(効果)、開いた、WebSocket のメッセージを送る(効果。種類 op と
+--   キー)、ping を送る(効果。番号)、生きているかを見る期限(番号、時刻)、
+--   指示(効果。識別子 (w, g, s)、キー、値。同じ識別子で渡し直してよい)、高々1回の指示(効果。
+--   同じ形で、渡し直さない)、指示の期限(通し番号、時刻)、指示が済んだ(値)、断られた(状態
+--   コード)、届かなかった(理由)、取り消す(効果)、結果が分からない。
+pub data FOut : Type 0 where
+  o_wait : ℕ → ℕ → ℕ → FOut
+  o_open : ℕ → ℕ → FOut
+  o_linked : ℕ → ℕ → FOut
+  o_send : ℕ → ℕ → ℕ → ℕ → FOut
+  o_ping : ℕ → ℕ → ℕ → FOut
+  o_beat : ℕ → ℕ → ℕ → ℕ → FOut
+  o_command : ℕ → ℕ → ℕ → ℕ → ℕ → FOut
+  o_once : ℕ → ℕ → ℕ → ℕ → ℕ → FOut
+  o_timer : ℕ → ℕ → ℕ → ℕ → FOut
+  o_done : ℕ → ℕ → ℕ → ℕ → FOut
+  o_refused : ℕ → ℕ → ℕ → ℕ → FOut
+  o_failed : ℕ → ℕ → ℕ → ℕ → FOut
+  o_cancel : ℕ → ℕ → ℕ → FOut
+  o_unknown : ℕ → ℕ → ℕ → FOut
+
+-- 結果を待っている指示: 通し番号とキー。
+pub record FPend : Type 0 where
+  pub seq : ℕ
+  pub key : ℕ
+
+-- 状態。どのアクターも同じ形を持ち、役割ごとに使うフィールドが違う。
+--   gen: init で受け取った世代。
+--   seq: 判断役の次の通し番号。接続のアクターでは、いま待っている、生きているかを見る期限の番号。
+--   high、last: 見張り役の、しきい値以上か、最後の値。
+--   linked、heard: 接続のアクターの、開いているか、前の ping の後に答えを聞いたか。
+--   mask: 購読するキーの集まり(ビット k がキー k)。間隔役が持ち、接続のアクターは写しを持つ。
+--   fails、upat、up、seed: 間隔役の、戻してからの再接続の回数、最後に開いた時刻、それがあるか、
+--   揺らぎの種。
+--   pending: 判断役の、結果を待っている指示。
+pub record FSt : Type 0 where
+  pub gen : ℕ
+  pub seq : ℕ
+  pub high : Bool
+  pub last : ℕ
+  pub linked : Bool
+  pub heard : Bool
+  pub mask : ℕ
+  pub fails : ℕ
+  pub upat : ℕ
+  pub up : Bool
+  pub seed : ℕ
+  pub pending : List FPend
+
+-- ── 数 ──────────────────────────────────────────────────────────────────────
+
+-- 位置。
+abbrev pub f_link : ℕ
+f_link = 0
+
+abbrev pub f_pacer : ℕ
+f_pacer = 1
+
+abbrev pub f_controller : ℕ
+f_controller = 4
+
+-- キー k の見張り役の位置。
+abbrev pub f_watcher : ℕ → ℕ
+f_watcher k = k + 2
+
+-- しきい値と、判断役が結果を待つ論理時間(200 ミリ秒)。
+abbrev pub f_threshold : ℕ
+f_threshold = 100
+
+abbrev pub f_timeout : ℕ
+f_timeout = 200
+
+-- 生きているかを見る間隔(250 ミリ秒)。ping を送り、次の期限までに答えが無ければ失敗する。
+abbrev pub f_keep : ℕ
+f_keep = 250
+
+-- 接続がこれだけ開いていれば(1 秒)、次の再接続の間隔を最初の値に戻す。
+abbrev pub f_reset : ℕ
+f_reset = 1000
+
+-- 最初に購読するキーの集まり: キー 0 と 1。
+abbrev pub f_all : ℕ
+f_all = 3
+
+-- 接続のアクターが失敗するコード: 生きているかが分からない(答えが無い)、殻が起こし直された。
+abbrev pub f_keepalive : ℕ
+f_keepalive = 7
+
+abbrev pub f_restarted : ℕ
+f_restarted = 8
+
+-- WebSocket のメッセージの種類: 購読、購読をやめる。
+abbrev pub f_sub : ℕ
+f_sub = 1
+
+abbrev pub f_unsub : ℕ
+f_unsub = 2
+
+-- `t` の `d` 後。機械の数に収まらなければ `t` のまま。
+abbrev pub f_later : ℕ → ℕ → ℕ
+f_later t d = cond (ltb t (18446744073709551615 - d)) (t + d) t
+
+abbrev pub f_bump : ℕ → ℕ
+f_bump s = cond (ltb s 18446744073709551615) (s + 1) s
+
+-- 2つの数の和。機械の数に収まらなければ上限。
+abbrev pub f_plus : ℕ → ℕ → ℕ
+f_plus a b = cond (ltb a (18446744073709551615 - b)) (a + b) 18446744073709551615
+
+-- 戻してから n 回目の再接続の前に待つ論理時間: 50 から倍にして、800 で止める。
+abbrev pub f_backoff : ℕ → ℕ
+f_backoff n =
+    cond (eqb n 0) 50 (cond (eqb n 1) 100 (cond (eqb n 2) 200 (cond (eqb n 3) 400 800)))
+
+-- 揺らぎ。種 x と世代 g から決まる 0〜65535 の数を、待つ時間の4分の1(端を含む)に収める。実の
+-- 乱数は使わない。種は殻が入れる入力なので、入力ログにあり、再生しても同じになる。
+abbrev pub f_spread : ℕ → ℕ → ℕ
+f_spread x g = (((x % 65536) * 31 + (g % 65536)) * 40503) % 65536
+
+abbrev pub f_jitter : ℕ → ℕ → ℕ → ℕ
+f_jitter x g n = (f_spread x g) % ((f_backoff n / 4) + 1)
+
+-- キー k(0 か 1)が集まり m にあるか。
+abbrev pub f_pow : ℕ → ℕ
+f_pow k = cond (eqb k 0) 1 2
+
+abbrev pub f_bit : ℕ → ℕ → Bool
+f_bit k m = eqb ((m / f_pow k) % 2) 1
+
+-- ── アクター ────────────────────────────────────────────────────────────────
+
+abbrev pub f_init : ℕ → ℕ → InitAnswer FSt ℕ
+f_init w g = answer_ok (record {
+  gen = g; seq = 0; high = false; last = 0; linked = false; heard = false; mask = f_all;
+  fails = 0; upat = 0; up = false; seed = 0; pending = [] })
+
+-- 接続のアクター。
+
+-- 開いた(時刻 t): 外界へ知らせ、間隔役に開いた時刻を知らせ、集まりのキーをそれぞれ購読し、
+-- 生きているかを見る最初の期限を求める。
+abbrev pub f_up_calls : ℕ → FSt → ℕ → List (CCall FMsg FOut)
+f_up_calls w st t =
+    cond (f_bit 0 st.mask)
+      (cond (f_bit 1 st.mask)
+        [ c_call_emit (o_linked w st.gen), c_call_send (c_addr 0 f_pacer) (m_steady st.gen t),
+          c_call_emit (o_send w st.gen f_sub 0), c_call_emit (o_send w st.gen f_sub 1),
+          c_call_emit (o_beat w st.gen 0 (f_later t f_keep)) ]
+        [ c_call_emit (o_linked w st.gen), c_call_send (c_addr 0 f_pacer) (m_steady st.gen t),
+          c_call_emit (o_send w st.gen f_sub 0), c_call_emit (o_beat w st.gen 0 (f_later t f_keep)) ])
+      (cond (f_bit 1 st.mask)
+        [ c_call_emit (o_linked w st.gen), c_call_send (c_addr 0 f_pacer) (m_steady st.gen t),
+          c_call_emit (o_send w st.gen f_sub 1), c_call_emit (o_beat w st.gen 0 (f_later t f_keep)) ]
+        [ c_call_emit (o_linked w st.gen), c_call_send (c_addr 0 f_pacer) (m_steady st.gen t),
+          c_call_emit (o_beat w st.gen 0 (f_later t f_keep)) ])
+
+-- キー k について、集まりが old から new に変わったときに送るメッセージの種類。0 は送らないこと。
+abbrev pub f_op : ℕ → ℕ → ℕ → ℕ
+f_op k old new = cond (f_bit k new) (cond (f_bit k old) 0 f_sub) (cond (f_bit k old) f_unsub 0)
+
+-- キー 0 について種類 a、キー 1 について種類 b のメッセージを送る(0 なら送らない)。
+abbrev pub f_change_two : ℕ → ℕ → ℕ → ℕ → List (CCall FMsg FOut)
+f_change_two w g a b =
+    cond (eqb a 0)
+      (cond (eqb b 0) [] [ c_call_emit (o_send w g b 1) ])
+      (cond (eqb b 0) [ c_call_emit (o_send w g a 0) ] [ c_call_emit (o_send w g a 0), c_call_emit (o_send w g b 1) ])
+
+-- 集まりが old から new に変わったときに送るもの。
+abbrev pub f_change : ℕ → ℕ → ℕ → ℕ → List (CCall FMsg FOut)
+f_change w g old new = f_change_two w g (f_op 0 old new) (f_op 1 old new)
+
+-- 開いてよい(世代 g、時刻 t、待つ時間 d、集まり m)。自分の世代なら、待たずに開くか、待つ期限を
+-- 求める。
+abbrev pub f_go_calls : ℕ → FSt → ℕ → ℕ → List (CCall FMsg FOut)
+f_go_calls w st t d = cond (eqb d 0) [ c_call_emit (o_open w st.gen) ] [ c_call_emit (o_wait w st.gen (f_later t d)) ]
+
+-- 生きているかを見る期限(番号 n、時刻 t)。前の ping の後に答えを聞いていれば、次の ping を送り、
+-- 次の期限を求める。聞いていなければ失敗する。いま待っている番号でなければ、何もしない。
+abbrev pub f_check : ℕ → FSt → ℕ → ℕ → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_check w st n t =
+    cond (eqb n st.seq)
+      (cond st.heard
+        ([ c_call_emit (o_ping w st.gen n), c_call_emit (o_beat w st.gen (f_bump n) (f_later t f_keep)) ],
+         answer_next (record st { heard = false; seq = f_bump n }))
+        ([], answer_fail f_keepalive))
+      ([], answer_next st)
+
+abbrev pub f_conn : ℕ → FSt → FMsg → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_conn w st (m_start g t) = (cond (eqb g st.gen) [ c_call_send (c_addr 0 f_pacer) (m_plan st.gen t) ] [], answer_next st)
+f_conn w st (m_plan g t) = ([], answer_next st)
+f_conn w st (m_go g t d m) =
+    cond (eqb g st.gen) (f_go_calls w st t d, answer_next (record st { mask = m })) ([], answer_next st)
+f_conn w st (m_retry g) = ([ c_call_emit (o_open w st.gen) ], answer_next st)
+f_conn w st (m_up t) = (f_up_calls w st t, answer_next (record st { linked = true; heard = true; seq = 0 }))
+f_conn w st (m_lost c) = ([], answer_fail c)
+f_conn w st (m_check n t) = f_check w st n t
+f_conn w st (m_pong n) = ([], answer_next (record st { heard = true }))
+f_conn w st (m_steady g t) = ([], answer_next st)
+f_conn w st (m_seed x) = ([], answer_next st)
+f_conn w st (m_want m) = ([], answer_next st)
+f_conn w st (m_subs m) = (cond st.linked (f_change w st.gen st.mask m) [], answer_next (record st { mask = m }))
+f_conn w st (m_reading k v t) = ([], answer_next st)
+f_conn w st (m_alert k v t) = ([], answer_next st)
+f_conn w st (m_once k v t) = ([], answer_next st)
+f_conn w st (m_response s c v) = ([], answer_next st)
+f_conn w st (m_unknown s) = ([], answer_next st)
+f_conn w st (m_timeout s) = ([], answer_next st)
+f_conn w st m_crash = ([], answer_fail 1)
+
+-- 間隔役。
+
+-- 最後に開いた接続が f_reset 以上開いていたか(時刻 t に次を尋ねられたとき)。
+abbrev pub f_fresh : FSt → ℕ → Bool
+f_fresh st t = cond st.up (cond (ltb t st.upat) false (cond (ltb (t - st.upat) f_reset) false true)) false
+
+-- 戻してからの回数。
+abbrev pub f_tries : FSt → ℕ → ℕ
+f_tries st t = cond (f_fresh st t) 0 st.fails
+
+-- 世代 g が開く前に待つ時間。世代 0 は待たない。
+abbrev pub f_delay : FSt → ℕ → ℕ → ℕ
+f_delay st g t = cond (eqb g 0) 0 (f_plus (f_backoff (f_tries st t)) (f_jitter st.seed g (f_tries st t)))
+
+abbrev pub f_plan : ℕ → FSt → ℕ → ℕ → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_plan w st g t =
+    ([ c_call_send (c_addr 0 f_link) (m_go g t (f_delay st g t) st.mask) ],
+     answer_next (record st { fails = cond (eqb g 0) 0 (f_bump (f_tries st t)); up = false }))
+
+abbrev pub f_pace : ℕ → FSt → FMsg → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_pace w st (m_start g t) = ([], answer_next st)
+f_pace w st (m_plan g t) = f_plan w st g t
+f_pace w st (m_go g t d m) = ([], answer_next st)
+f_pace w st (m_retry g) = ([], answer_next st)
+f_pace w st (m_up t) = ([], answer_next st)
+f_pace w st (m_lost c) = ([], answer_next st)
+f_pace w st (m_check n t) = ([], answer_next st)
+f_pace w st (m_pong n) = ([], answer_next st)
+f_pace w st (m_steady g t) = ([], answer_next (record st { up = true; upat = t }))
+f_pace w st (m_seed x) = ([], answer_next (record st { seed = x }))
+f_pace w st (m_want m) = ([ c_call_send (c_addr 0 f_link) (m_subs m) ], answer_next (record st { mask = m }))
+f_pace w st (m_subs m) = ([], answer_next st)
+f_pace w st (m_reading k v t) = ([], answer_next st)
+f_pace w st (m_alert k v t) = ([], answer_next st)
+f_pace w st (m_once k v t) = ([], answer_next st)
+f_pace w st (m_response s c v) = ([], answer_next st)
+f_pace w st (m_unknown s) = ([], answer_next st)
+f_pace w st (m_timeout s) = ([], answer_next st)
+f_pace w st m_crash = ([], answer_fail 1)
+
+-- 見張り役。しきい値に下から届いたら判断役に知らせる。しきい値より下なら、下に戻る。
+abbrev pub f_seen : ℕ → FSt → ℕ → ℕ → ℕ → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_seen w st k v t =
+    cond (ltb v f_threshold)
+      ([], answer_next (record st { high = false; last = v }))
+      (cond st.high
+        ([], answer_next (record st { last = v }))
+        ([ c_call_send (c_addr 0 f_controller) (m_alert k v t) ], answer_next (record st { high = true; last = v })))
+
+abbrev pub f_watch : ℕ → FSt → FMsg → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_watch w st (m_start g t) = ([], answer_next st)
+f_watch w st (m_plan g t) = ([], answer_next st)
+f_watch w st (m_go g t d m) = ([], answer_next st)
+f_watch w st (m_retry g) = ([], answer_next st)
+f_watch w st (m_up t) = ([], answer_next st)
+f_watch w st (m_lost c) = ([], answer_next st)
+f_watch w st (m_check n t) = ([], answer_next st)
+f_watch w st (m_pong n) = ([], answer_next st)
+f_watch w st (m_steady g t) = ([], answer_next st)
+f_watch w st (m_seed x) = ([], answer_next st)
+f_watch w st (m_want m) = ([], answer_next st)
+f_watch w st (m_subs m) = ([], answer_next st)
+f_watch w st (m_reading k v t) = f_seen w st k v t
+f_watch w st (m_alert k v t) = ([], answer_next st)
+f_watch w st (m_once k v t) = ([], answer_next st)
+f_watch w st (m_response s c v) = ([], answer_next st)
+f_watch w st (m_unknown s) = ([], answer_next st)
+f_watch w st (m_timeout s) = ([], answer_next st)
+f_watch w st m_crash = ([], answer_fail 1)
+
+-- 判断役。
+
+-- 待っている指示から、通し番号 s のものを取り除く。あったかどうかも返す。
+abbrev pub f_keep_one : FPend → Bool × List FPend → Bool × List FPend
+f_keep_one p r = (r.0, p ∷ r.1)
+
+unfoldable pub f_take : ℕ → List FPend → Bool × List FPend
+f_take s [] = (false, [])
+f_take s (p ∷ l) = cond (eqb p.seq s) (true, l) (f_keep_one p (f_take s l))
+
+-- 指示を出し、期限を求める。同じ識別子で渡し直してよい指示(o_command)。
+abbrev pub f_command : ℕ → FSt → ℕ → ℕ → ℕ → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_command w st k v t =
+    ([ c_call_emit (o_command w st.gen st.seq k v), c_call_emit (o_timer w st.gen st.seq (f_later t f_timeout)) ],
+     answer_next (record st { seq = f_bump st.seq; pending = st.pending ++ [ record { seq = st.seq; key = k } ] }))
+
+-- 高々1回の指示(o_once)。ほかは同じ。
+abbrev pub f_command_once : ℕ → FSt → ℕ → ℕ → ℕ → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_command_once w st k v t =
+    ([ c_call_emit (o_once w st.gen st.seq k v), c_call_emit (o_timer w st.gen st.seq (f_later t f_timeout)) ],
+     answer_next (record st { seq = f_bump st.seq; pending = st.pending ++ [ record { seq = st.seq; key = k } ] }))
+
+-- HTTP の答えを出力にする。状態コード 0 は届かなかったこと、200〜299 は済んだこと、ほかは断られた
+-- こと。
+abbrev pub f_answer_out : ℕ → ℕ → ℕ → ℕ → ℕ → FOut
+f_answer_out w g s c v =
+    cond (eqb c 0) (o_failed w g s v)
+      (cond (ltb c 200) (o_refused w g s c) (cond (ltb c 300) (o_done w g s v) (o_refused w g s c)))
+
+-- 待っていた指示なら出力 o を出す。どちらでも、その指示を待つのをやめる。
+abbrev pub f_finish : FSt → Bool × List FPend → FOut → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_finish st f o =
+    cond f.0 ([ c_call_emit o ], answer_next (record st { pending = f.1 })) ([], answer_next (record st { pending = f.1 }))
+
+abbrev pub f_control : ℕ → FSt → FMsg → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_control w st (m_start g t) = ([], answer_next st)
+f_control w st (m_plan g t) = ([], answer_next st)
+f_control w st (m_go g t d m) = ([], answer_next st)
+f_control w st (m_retry g) = ([], answer_next st)
+f_control w st (m_up t) = ([], answer_next st)
+f_control w st (m_lost c) = ([], answer_next st)
+f_control w st (m_check n t) = ([], answer_next st)
+f_control w st (m_pong n) = ([], answer_next st)
+f_control w st (m_steady g t) = ([], answer_next st)
+f_control w st (m_seed x) = ([], answer_next st)
+f_control w st (m_want m) = ([], answer_next st)
+f_control w st (m_subs m) = ([], answer_next st)
+f_control w st (m_reading k v t) = ([], answer_next st)
+f_control w st (m_alert k v t) = f_command w st k v t
+f_control w st (m_once k v t) = f_command_once w st k v t
+f_control w st (m_response s c v) = f_finish st (f_take s st.pending) (f_answer_out w st.gen s c v)
+f_control w st (m_unknown s) = f_finish st (f_take s st.pending) (o_unknown w st.gen s)
+f_control w st (m_timeout s) = f_finish st (f_take s st.pending) (o_cancel w st.gen s)
+f_control w st m_crash = ([], answer_fail 1)
+
+-- 位置ごとの役割: 0 が接続、1 が間隔役、2 と 3 が見張り役、ほかが判断役。
+abbrev pub f_on : ℕ → FSt → FMsg → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_on w st m =
+    cond (eqb w 0) (f_conn w st m) (cond (eqb w 1) (f_pace w st m) (cond (ltb w 4) (f_watch w st m) (f_control w st m)))
+
+abbrev pub f_step : ℕ → FSt → CEvent FMsg ℕ → List (CCall FMsg FOut) × StepAnswer FSt ℕ
+f_step w st (c_message m) = f_on w st m
+f_step w st (c_down x g r) = ([], answer_next st)
+
+abbrev pub f_actors : CActors FMsg FOut FSt ℕ
+f_actors = record { on_init = f_init; on_step = f_step }
+
+-- 期限は、求めた世代への期限にする。ほかは外界へ渡す。
+abbrev pub f_read : FOut → Ask FMsg FOut
+f_read (o_wait w g d) = ask_deadline (record { worker = w; gen = g; due = d; msg = m_retry g })
+f_read (o_open w g) = ask_out (o_open w g)
+f_read (o_linked w g) = ask_out (o_linked w g)
+f_read (o_send w g op k) = ask_out (o_send w g op k)
+f_read (o_ping w g n) = ask_out (o_ping w g n)
+f_read (o_beat w g n d) = ask_deadline (record { worker = w; gen = g; due = d; msg = m_check n d })
+f_read (o_command w g s k v) = ask_out (o_command w g s k v)
+f_read (o_once w g s k v) = ask_out (o_once w g s k v)
+f_read (o_timer w g s d) = ask_deadline (record { worker = w; gen = g; due = d; msg = m_timeout s })
+f_read (o_done w g s v) = ask_out (o_done w g s v)
+f_read (o_refused w g s c) = ask_out (o_refused w g s c)
+f_read (o_failed w g s c) = ask_out (o_failed w g s c)
+f_read (o_cancel w g s) = ask_out (o_cancel w g s)
+f_read (o_unknown w g s) = ask_out (o_unknown w g s)
+
+-- 効果の要求か。殻は、これを実行する(どの出力も標準出力にも書く)。
+abbrev pub f_is_effect : FOut → Bool
+f_is_effect (o_wait w g d) = false
+f_is_effect (o_open w g) = true
+f_is_effect (o_linked w g) = false
+f_is_effect (o_send w g op k) = true
+f_is_effect (o_ping w g n) = true
+f_is_effect (o_beat w g n d) = false
+f_is_effect (o_command w g s k v) = true
+f_is_effect (o_once w g s k v) = true
+f_is_effect (o_timer w g s d) = false
+f_is_effect (o_done w g s v) = false
+f_is_effect (o_refused w g s c) = false
+f_is_effect (o_failed w g s c) = false
+f_is_effect (o_cancel w g s) = true
+f_is_effect (o_unknown w g s) = false
+
+-- ── 木と設定 ────────────────────────────────────────────────────────────────
+
+-- 通し番号、論理時刻、世代の上限は 2^62。Mailbox は、接続のアクターが 4、間隔役が 8、見張り役が 2、
+-- 判断役が 8。根の Supervisor 0 の下に、Supervisor 1、間隔役、見張り役2つ、判断役。Supervisor 1 の
+-- 下に接続のアクター。Supervisor 1 は 1000 単位(1秒)に5回、根は 60000 単位(1分)に2回まで
+-- 再起動する。
+abbrev pub f_max : ℕ
+f_max = 4611686018427387904
+
+abbrev pub fcfg : Config
+fcfg = record { rid = 0; caps = [ 4, 8, 2, 2, 8 ]; seq_max = f_max; time_max = f_max }
+
+abbrev pub fshape : Shape
+fshape = record {
+  watches = [ [], [], [], [], [] ];
+  gen_max = f_max;
+  parents = [ 1, 0, 0, 0, 0 ];
+  ancestors = [ [], [ 0 ] ];
+  worker_modes = [ permanent, permanent, permanent, permanent, permanent ];
+  sup_modes = [ permanent, permanent ];
+  max_restarts = [ 2, 5 ];
+  windows = [ 60000, 1000 ];
+  k_out = 64
+}
+
+abbrev pub f_ticks : ℕ
+f_ticks = 256
+
+abbrev pub f_hold : ℕ
+f_hold = 64
+
+abbrev pub f_round : Round FMsg → AState FMsg FOut FSt ℕ → AState FMsg FOut FSt ℕ
+f_round r s = a_round fcfg fshape c_first f_actors f_read f_ticks f_hold r s
+
+-- 時計の規則(`uar_timer` の仕様と同じ)。
+abbrev pub t_unit : ℕ
+t_unit = 1000000
+
+abbrev pub t_last : ℕ → ℕ → ℕ
+t_last last r = cond (ltb last r) r last
+
+abbrev pub t_dt : ℕ → ℕ → ℕ
+t_dt now last = cond (ltb now (last / t_unit)) (last / t_unit - now) 0
+
+abbrev pub t_anchor : ℕ → ℕ
+t_anchor now = cond (ltb now 18446744073709) (now * t_unit) (18446744073709 * t_unit)
+
+-- ── 外からの入力 ────────────────────────────────────────────────────────────
+
+-- キー k の読み(置換の方針。キーは読みのキー、宛先はその見張り役)。
+abbrev pub f_reading : ℕ → ℕ → ℕ → Inbound FMsg
+f_reading k v t = record { policy = latest; key = k; worker = f_watcher k; msg = m_reading k v t }
+
+-- 欠けてはならない入力(保持の方針)。
+abbrev pub f_kept : ℕ → FMsg → Inbound FMsg
+f_kept w m = record { policy = keep; key = 0; worker = w; msg = m }
+
+-- ── 落ちた後の復旧(docs/phase5a.md §15、§16) ──────────────────────────────
+--
+-- 結果を待つ効果は、o_open(答えは m_up か m_lost)と、o_command と o_once(答えは同じ通し番号の
+-- m_response か m_unknown)である。ほかの効果(o_send、o_ping、o_cancel)は結果を待たない。
+
+abbrev pub f_awaits : FOut → Bool
+f_awaits (o_wait w g d) = false
+f_awaits (o_open w g) = true
+f_awaits (o_linked w g) = false
+f_awaits (o_send w g op k) = false
+f_awaits (o_ping w g n) = false
+f_awaits (o_beat w g n d) = false
+f_awaits (o_command w g s k v) = true
+f_awaits (o_once w g s k v) = true
+f_awaits (o_timer w g s d) = false
+f_awaits (o_done w g s v) = false
+f_awaits (o_refused w g s c) = false
+f_awaits (o_failed w g s c) = false
+f_awaits (o_cancel w g s) = false
+f_awaits (o_unknown w g s) = false
+
+-- メッセージが、開くことへの答えか。
+abbrev pub f_opened : FMsg → Bool
+f_opened (m_start g t) = false
+f_opened (m_plan g t) = false
+f_opened (m_go g t d m) = false
+f_opened (m_retry g) = false
+f_opened (m_up t) = true
+f_opened (m_lost c) = true
+f_opened (m_check n t) = false
+f_opened (m_pong n) = false
+f_opened (m_steady g t) = false
+f_opened (m_seed x) = false
+f_opened (m_want m) = false
+f_opened (m_subs m) = false
+f_opened (m_reading k v t) = false
+f_opened (m_alert k v t) = false
+f_opened (m_once k v t) = false
+f_opened (m_response s c v) = false
+f_opened (m_unknown s) = false
+f_opened (m_timeout s) = false
+f_opened m_crash = false
+
+-- メッセージが、通し番号 s の指示への答えか。
+abbrev pub f_seq_is : ℕ → FMsg → Bool
+f_seq_is s (m_start g t) = false
+f_seq_is s (m_plan g t) = false
+f_seq_is s (m_go g t d m) = false
+f_seq_is s (m_retry g) = false
+f_seq_is s (m_up t) = false
+f_seq_is s (m_lost c) = false
+f_seq_is s (m_check n t) = false
+f_seq_is s (m_pong n) = false
+f_seq_is s (m_steady g t) = false
+f_seq_is s (m_seed x) = false
+f_seq_is s (m_want m) = false
+f_seq_is s (m_subs m) = false
+f_seq_is s (m_reading k v t) = false
+f_seq_is s (m_alert k v t) = false
+f_seq_is s (m_once k v t) = false
+f_seq_is s (m_response x c v) = eqb x s
+f_seq_is s (m_unknown x) = eqb x s
+f_seq_is s (m_timeout x) = false
+f_seq_is s m_crash = false
+
+-- 結果 r が、位置 w、世代 g へのものか。
+abbrev pub f_to : ℕ → ℕ → Reply FMsg → Bool
+f_to w g r = cond (eqb r.worker w) (eqb r.gen g) false
+
+-- 結果 r が、出力 o(結果を待つ効果)に答えたものか。
+abbrev pub f_answers : FOut → Reply FMsg → Bool
+f_answers (o_wait w g d) r = false
+f_answers (o_open w g) r = cond (f_to w g r) (f_opened r.msg) false
+f_answers (o_linked w g) r = false
+f_answers (o_send w g op k) r = false
+f_answers (o_ping w g n) r = false
+f_answers (o_beat w g n d) r = false
+f_answers (o_command w g s k v) r = cond (f_to w g r) (f_seq_is s r.msg) false
+f_answers (o_once w g s k v) r = cond (f_to w g r) (f_seq_is s r.msg) false
+f_answers (o_timer w g s d) r = false
+f_answers (o_done w g s v) r = false
+f_answers (o_refused w g s c) r = false
+f_answers (o_failed w g s c) r = false
+f_answers (o_cancel w g s) r = false
+f_answers (o_unknown w g s) r = false
+
+-- 済んでいない効果の列から、結果 r が答えたものを除く。
+unfoldable pub f_settle : Reply FMsg → List FOut → List FOut
+f_settle r [] = []
+f_settle r (o ∷ l) = cond (f_answers o r) (f_settle r l) (o ∷ f_settle r l)
+
+-- 取り消し(o_cancel)は、その識別子の指示を、済んでいない効果の列から除く。取り消した指示は、
+-- 復旧で渡し直さない。
+abbrev pub f_unwait : FOut → List FOut → List FOut
+f_unwait (o_wait w g d) l = l
+f_unwait (o_open w g) l = l
+f_unwait (o_linked w g) l = l
+f_unwait (o_send w g op k) l = l
+f_unwait (o_ping w g n) l = l
+f_unwait (o_beat w g n d) l = l
+f_unwait (o_command w g s k v) l = l
+f_unwait (o_once w g s k v) l = l
+f_unwait (o_timer w g s d) l = l
+f_unwait (o_done w g s v) l = l
+f_unwait (o_refused w g s c) l = l
+f_unwait (o_failed w g s c) l = l
+f_unwait (o_cancel w g s) l = f_settle (record { worker = w; gen = g; msg = m_unknown s }) l
+f_unwait (o_unknown w g s) l = l
+
+-- ラウンドが外界へ渡した出力 o が結果を待つ効果なら、列の末尾に足す。取り消しなら、その指示を除く。
+abbrev pub f_issue : FOut → List FOut → List FOut
+f_issue o l = cond (f_awaits o) (l ++ [ o ]) (f_unwait o l)
+
+-- 済んでいない効果の扱い。
+pub data Lost : Type 0 where
+  lost_retry : Lost
+  lost_tell : Reply FMsg → Lost
+
+-- アプリケーションの決め。o_command は同じ識別子で渡し直す(外界が識別子で重複を弾けば、ちょうど
+-- 1回)。o_once は渡し直さず、求めた世代へ m_unknown を入れる(高々1回)。o_open は、開いたかが
+-- 分からないので、その世代へ m_lost f_restarted を入れる(接続のアクターは失敗し、通常の手順で
+-- 開き直す)。ほかは列に入らないので、何でもよい(渡し直しにしてある)。
+abbrev pub f_lost : FOut → Lost
+f_lost (o_wait w g d) = lost_retry
+f_lost (o_open w g) = lost_tell (record { worker = w; gen = g; msg = m_lost f_restarted })
+f_lost (o_linked w g) = lost_retry
+f_lost (o_send w g op k) = lost_retry
+f_lost (o_ping w g n) = lost_retry
+f_lost (o_beat w g n d) = lost_retry
+f_lost (o_command w g s k v) = lost_retry
+f_lost (o_once w g s k v) = lost_tell (record { worker = w; gen = g; msg = m_unknown s })
+f_lost (o_timer w g s d) = lost_retry
+f_lost (o_done w g s v) = lost_retry
+f_lost (o_refused w g s c) = lost_retry
+f_lost (o_failed w g s c) = lost_retry
+f_lost (o_cancel w g s) = lost_retry
+f_lost (o_unknown w g s) = lost_retry

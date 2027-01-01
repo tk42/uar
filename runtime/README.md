@@ -128,6 +128,20 @@ log written ahead of the outputs and the recovery from it after a crash.
                          refine's `sensors_run` and the values computed for
                          it by `refl`; the bodies of its messages, outputs,
                          inputs, replies, readings and statuses
+    samples/feed/        the crate `uar_feed` (docs/phase5a.md section 16),
+                         with its own spec (`specs/Lib.antt`): a WebSocket
+                         connection actor that opens when its pacer says,
+                         subscribes its keys each generation, pings on its
+                         own deadline and fails when no pong came; a pacer
+                         that keeps the backoff, its reset and a jitter
+                         made from a logged seed across generations; two
+                         watchers and a controller that sends HTTP
+                         requests (retried with the same id, or at most
+                         once) with a deadline; what to do with an effect
+                         left open after a fall (`lost`); each function's
+                         contract is the spec's; the bodies of the frames,
+                         the readings from WebSocket messages, the HTTP
+                         request and the reading of its answer
     shell/               the executable `uar_shell` (form (b)): the main
       src/main.rt        and its rounds in Rattle: wait for inputs up to the
                          next deadline, read the clock, round, hand effects
@@ -155,28 +169,44 @@ log written ahead of the outputs and the recovery from it after a crash.
                          and checks it against the link form (T-24), and
                          measures the round trip
     netshell/            the executable `uar_netshell` (form (b)): the
-      src/main.rt        sample `uar_sensors` on a real connection (TCP or
-                         TLS), a child process and the clock; the main hands
-                         in `Start` when a generation's init ends, runs the
-                         effects `Open`, `Command` and `Cancel`, and closes
-                         what belonged to a generation that ended; also the
-                         input log, its replay, the port form (`port`), one
-                         connection check (`probe`) and refine's script
-                         (`script`)
-      host.rs            the outside Rust: eleven functions and one type,
-                         each an axiom (docs/phase5a.md section 11.9);
-                         threads for stdin, the connection and the child
-                         process, one bounded channel (`UAR_CHANNEL`) to the
-                         main thread; rustls and webpki-roots through
+      src/main.rt        sample `uar_feed` on a WebSocket connection (ws://
+                         or wss://), HTTP requests and the clock; the main
+                         hands in `Start` and the pacer's seed when an init
+                         ends, runs the effects `Open`, `Send`, `Ping`,
+                         `Command`, `Once` and `Cancel`, and closes what
+                         belonged to a generation that ended; skips rounds
+                         in which nothing happens; the input log written
+                         ahead, recovery from it (the live connection's
+                         generation is told `Lost(8)`), its replay, the port
+                         form (`port`) and one connection check (`probe`)
+      sensors/src/main.rt  the executable `uar_netshell_sensors`: the
+                         sample `uar_sensors` on a framed connection (TCP or
+                         TLS), a child process and the clock, as before
+                         (docs/phase5a.md sections 11 and 12)
+      host.rs            the outside Rust of both: seventeen functions and
+                         one type for `uar_netshell`, eleven and one for
+                         `uar_netshell_sensors`, each an axiom
+                         (docs/phase5a.md sections 11.9 and 16.9); threads
+                         for stdin, the connection, each HTTP request and
+                         the child process, one bounded channel
+                         (`UAR_CHANNEL`) to the main thread; rustls,
+                         webpki-roots, tungstenite and httparse through
                          crate_universe (`Cargo.toml`, `Cargo.lock`,
                          `crates.MODULE.bazel`); a panic anywhere aborts
       actuator.py        the child process: answers commands
       reference.py       a separate model of the sample's decisions, checked
                          against an input log
-      certs.sh           certificates for the TLS server on 127.0.0.1
-      drive.py           reconnection and escalation, the sample, a burst
-                         against a small channel, the port form, the
-                         connection check, panics, the hand-off time
+      certs.sh           certificates for the TLS servers on 127.0.0.1
+      drive.py           for `uar_netshell_sensors`: reconnection and
+                         escalation, the sample, a burst against a small
+                         channel, the port form, the connection check,
+                         panics, the hand-off time
+      feed.py            for `uar_netshell`: a WebSocket server and an HTTP
+                         server on 127.0.0.1; subscription, resubscription,
+                         keepalive, oversize messages, close frames, backoff
+                         and jitter, HTTP answers, deadlines and refusals,
+                         recovery after SIGKILL, latency; each run's log
+                         replayed and played again in the port form
     logic/               the model and refine/ as AnTT libraries, added to
                          Rattle's logic; their src/ is copied at sync
     negative/mutants.sh  copies of a crate, each wrong in one place, that
@@ -199,7 +229,9 @@ upstream workspace, as `//uar/runtime/...`.
     spike/rattle/vm.sh build //uar/runtime/shell:uar_shell
     spike/rattle/vm.sh build //uar/runtime/port:uar_portform
     spike/rattle/vm.sh build //uar/runtime/samples/sensors:uar_sensors
+    spike/rattle/vm.sh build //uar/runtime/samples/feed:uar_feed
     spike/rattle/vm.sh build //uar/runtime/netshell:uar_netshell
+    spike/rattle/vm.sh build //uar/runtime/netshell/sensors:uar_netshell_sensors
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh'
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh NAME...'   only these
 
@@ -216,17 +248,25 @@ The shell and the port form are run on the VM too, from the workspace
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell pipe 10000 /tmp data'
     spike/rattle/vm.sh sh 'python3 uar/runtime/port/drive.py bazel-bin/uar/runtime/port/uar_portform bench 100000'
 
-The shell with connections (`uar_netshell`) makes its own certificates and
-servers, all on 127.0.0.1; only `probe` with a host name goes outside, for
-one TLS handshake:
+The shells with connections make their own certificates and servers, all
+on 127.0.0.1; only `probe` with a host name goes outside, for one TLS
+handshake. `uar_netshell` (WebSocket and HTTP):
 
     spike/rattle/vm.sh sh 'bash uar/runtime/netshell/certs.sh /tmp/uar-certs'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell links tcp /tmp/uar-certs'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell links tls /tmp/uar-certs'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell sample /tmp/uar-certs /tmp'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell burst /tmp'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell port'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell panic /tmp'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell handoff'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell probe /tmp/uar-certs'
-    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell probe /tmp/uar-certs example.com:443'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell ws ws /tmp/uar-certs /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell ws wss /tmp/uar-certs /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell http /tmp/uar-certs /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell recover /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/feed.py bazel-bin/uar/runtime/netshell/uar_netshell latency /tmp'
+
+`uar_netshell_sensors` (framed connections and a child process):
+
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors links tcp /tmp/uar-certs'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors links tls /tmp/uar-certs'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors sample /tmp/uar-certs /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors burst /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors port'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors panic /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors handoff'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors probe /tmp/uar-certs'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/sensors/uar_netshell_sensors probe /tmp/uar-certs example.com:443'
