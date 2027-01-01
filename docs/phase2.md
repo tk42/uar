@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2027-01-01):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)と、ホストから見た tick(§3.3)について、その層とモデルの一致を証明した。ホスト操作の列(モデルの `play` と `answers`)についても一致を証明した。これで、モデルの手続きとホスト操作はすべて `refine/` にある。さらに、モデルの上限の不変条件(I-1、I-11)と、操作の後はステップの外で Stopping でないことを、Kernel が到達する状態に移した。数で宣言した木(`Decl`)から、モデルの仕様(`Spec`)、番号付け(`Frame`)、整形式性(`WellFormed`)、Kernel の初期状態を作った。検査を通る宣言ならどれでも、これらについて一致と上限が成り立つことを示した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick の入力の4つと、ホスト操作の5つ(tick、advance、inject、drain、shutdown)と、ホスト操作の列を書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.5)。アクターは trait の実装として渡し、公理は使っていない(§2.5)。
+**状態(2027-01-01):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)と、ホストから見た tick(§3.3)について、その層とモデルの一致を証明した。ホスト操作の列(モデルの `play` と `answers`)についても一致を証明した。これで、モデルの手続きとホスト操作はすべて `refine/` にある。さらに、モデルの上限の不変条件(I-1、I-11)と、操作の後はステップの外で Stopping でないことを、Kernel が到達する状態に移した。数で宣言した木(`Decl`)から、モデルの仕様(`Spec`)、番号付け(`Frame`)、整形式性(`WellFormed`)、Kernel の初期状態を作った。検査を通る宣言ならどれでも、これらについて一致と上限が成り立つことを示した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick の入力の4つと、ホスト操作の5つ(tick、advance、inject、drain、shutdown)と、ホスト操作の列を書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.5)。アクターは trait の実装として渡し、公理は使っていない(§2.5)。Kernel の最初の状態を作る関数を書き、そこから操作の列を行うとき、操作の `requires` が契約から出ることを示した。停止しないメソッドを持つアクターが検証済みビルドで拒否されることも確かめた(設計書 §12.1 の T-12。§2.6)。
 
 ## 1. 決めたこと
 
@@ -494,18 +494,82 @@ escalate の契約が `c_climb` を使うのは、`refine/` が escalate(s) を�
 
 **ビルドの時間**(2 vCPU)。クレートと `proofs/` を変えた後のビルドは約60秒(59.7秒)だった。`main` の `refine/`(`Declared.antt`、`Reached.antt` を含む)に rebase した後、論理の作り直しを含むビルドは 112.9 秒で通った。`refine/` は変えていない。否定的な確認は rebase の前に行った。
 
+### 2.6 Rattle の側: 最初の状態と、停止しないアクター(T-12)
+
+`runtime/kernel/src/lib.rt` に、Kernel の最初の状態を作る関数と、最初の状態から操作の列を行う関数を足した。VM でビルドし、契約の証明まで通った。`refine/` と `proofs/` は変えていない。
+
+**最初の状態。** `refine/` の `c_start n m`(`Declared.antt`)は、ワーカー `n` 個と Supervisor `m` 個の Kernel の最初の状態である。フェーズは Active、時刻と通し番号は 0 で、どのワーカーも世代 0 の created(Mailbox は空、slot は空の項目が `n` 個)、どの Supervisor も稼働中(履歴は空)、実行キューは位置の順(`upto n`)、実行中のワーカーは無く、Outbox は空である。宣言した木の初期状態 `c_init d` は `c_start d.count d.nsups` で、それがモデルの初期状態を表すことは `init-sim` が示している(§2)。
+
+    impl Kernel {
+        pub fn start(cfg: &Config, sh: &Shape, n: usize, m: usize) -> Kernel
+            ensures { result ≡ specs.c_start n m }
+            ensures seq { result.seq ≤ cfg.now.seq_max }
+            ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.workers) ≡ true }
+    }
+    pub fn play_from_start<A: Actors>(cfg: &Config, sh: &Shape, act: &A, n: usize, m: usize, ops: &Vec<Op>)
+        -> (Acc, Vec<HostOut>)
+        ensures {
+            result
+            ≡ (specs.c_play cfg.now sh.now specs.c_first (specs.with_actors (A-Actors.actors act.now) ops.now)
+                 (specs.c_fresh (specs.c_start n m)),
+               specs.c_answers cfg.now sh.now specs.c_first (specs.with_actors (A-Actors.actors act.now) ops.now)
+                 (specs.c_fresh (specs.c_start n m)))
+        }
+    pub fn play_quiet(cfg: &Config, sh: &Shape, n: usize, m: usize, ops: &Vec<Op>) -> (Acc, Vec<HostOut>)
+
+`start` の本体は `cfg` と `sh` を使わない。後の2つの `ensures` が、操作に渡す上限を名指すためだけに受け取る。ワーカー、Supervisor、実行キューの列は、それぞれ末尾に1つずつ足すループで作る(`new_workers`、`new_sups`、`new_queue`。契約は `c_copies` と `upto` に対して述べる)。`play_quiet` は、例のアクター `Quiet`(§2.5)を `play_from_start` に渡す。契約は持たず、total であることだけが検査される(下の T-12)。
+
+**`requires` を示すこと。** `play_from_start` は、`start` で最初の状態を作り、`fresh` で Acc にして、`play`(§2.5)を呼ぶ。`play` の2つの `requires`(通し番号が上限を越えていない、どのワーカーの世代も上限以下である)は、既定のタクティクが `start` の契約から示した。手で答えたゴールはない。`play` の中では、操作ごとの `ensures` がこの2つを保つ(§2.5)。したがって、Rattle の main は、最初の状態を作って操作を続けるとき、上限について何も示さなくてよい。
+
+否定的な確認で分かったことがある。`start` の上限の `ensures` は、値の `ensures`(`result ≡ specs.c_start n m`)があれば要らなかった。どちらを外しても受理された。タクティクは `c_start` の値から、通し番号が 0 であることと、世代の列が 0 の列であること(下の `gens-replicate`、`zeros-le`)を出す。値の `ensures` も外すと、上限の `ensures` が `play` の `requires` を示すのに使われる(下の `first-only-seq`、`first-only-bounded`)。上限の `ensures` は、値を展開しなくても呼ぶ側が使える形として残した。
+
+**証明。** 手で答えたゴールはない。補題は `runtime/kernel/proofs/Start.antt`(5個、約40行)に書き、タクティクの規則に加えた。
+
+- `c_copies` を `replicate` にする式(`copies-replicate`)。`upto 0` の式と、1つ進んだ `upto` を末尾に1つ足した形にする式(`upto-zero`、`upto-snoc`)。
+- 複製の世代の列は世代の複製であること(`gens-replicate`)と、0 の列はどの上限にも収まること(`zeros-le`)。
+- **ループの不変条件**(`proofs/Invariants.antt`、3つ)。§2.2 の `downs` と同じ形で、「作った列は、数えた個数の複製(実行キューは `upto`)」と「数えた数は `n` 以下」である。測度は `n` との差である。
+- 最初のビルドで残ったゴールは1つで、実行キューのループの初めの `[] ≡ upto 0` だった。`upto-zero` を規則に加えると通った。
+
+`proofs/` は全体で補題が280個になった。実装(`src/lib.rt`)は約2300行になった。
+
+**停止しないアクター(設計書 §12.1 の T-12)。** 上流の文書によれば、`#[total]` は「panic せず、終わる」ことである。クレートの `#![total]` はその既定を与え、`#[partial]` は関数ごとにそれを外す(`docs/REFERENCE.md`「Contracts」)。ジェネリックな関数の `#[total]` は、境界の trait のメソッドが終わり、panic しないことを仮定する(同じ節と、`compiler/proving/statements/README.md`「The spec that each word means」の `total_if (λ call _. bounds-end call)`)。ループと再帰には、`proofs/Invariants.antt` で測度(減っていく数)を与え、それが減ることを示す(`docs/GUIDE.md`)。したがって、Kernel の `tick`、`operate`、`play` は「アクターのメソッドが終わるなら、終わる」として証明されている。具体的なアクターを渡す total な関数が、そのアクターのメソッドが終わることを示す。
+
+`play_quiet` がその関数である(クレートが `#![total]`)。`Quiet` のメソッドを停止しないものにした6通りは、すべて拒否された。
+
+- `on_step` に終わらないループ(`while st == st {}`)を入れる。ループの不変条件と測度が無いので、`impl-Actors-for-Quiet-on_step` のゴール(`loop-st-init`、`loop-st-preserved`、`loop-st-smaller`、`returns`)が残る。
+- 同じループに、不変条件(`st ≡ st`)と測度(`st`)を与える(`proofs/Invariants.antt` にも1つ足すミュータント)。残るゴールは `loop-st-smaller` だけで、その中身は「測度 < 同じ測度」である。ループは状態を変えないので、どの測度を与えても示せない。
+- `on_step` が、`st` が 0 でなければ自分を呼ぶ。「`impl-Actors-for-Quiet-on_step` is recursive and has to end, so it needs a size」で拒否される。条件なしに自分を呼ぶ形は、証明の前にコンパイラが「this method always calls itself」で拒否したので、条件を付けた。
+- `on_step` に `#[partial]` を付ける。本体は受理され、`play_quiet` でゴール `play_from_start-ends` と `play_from_start-allowed`(panic しないこと)が残る。検査器は「a generic function promises only what its bounds' methods do」と書く。
+- `on_step` に `#[partial]` を付け、終わらないループも入れる。同じく `play_quiet` で拒否される。
+- `on_init` に `#[partial]` を付ける。同じく `play_quiet` で拒否される。
+
+**拒否されるものと、されないもの。** 拒否される場所は2つある。アクターのメソッドが total(クレートの既定か `#[total]`)なら、終わることを示せないループや再帰が、その本体で拒否される。メソッドが `#[partial]` なら、本体は受理され、そのアクターを Kernel に渡す total な関数で拒否される。どちらも無ければ受理される。`#[partial]` で終わらないループを持つ `on_step` は、`play_quiet` を除いた写しでは受理された(VM で1回だけ行った確認で、ミュータントには入れていない)。上流の文書によれば、total なコードは入出力をしない(戻ることを公理が述べる外部関数を除く)。入出力をする main は total にならない。したがって T-12 を検証済みビルドの性質にするには、次のどちらかが要る。
+
+- アプリケーションのクレートを `#![total]` にして、アクターのメソッドに `#[partial]` を付けない。
+- main から、アクターを Kernel に渡す total な関数(入出力をしない、1周期分の駆動)を呼ぶ。`play_quiet` がこの形である。
+
+trait のメソッドに `spec` を書けば、すべての実装に停止を課せる(上流の `compiler/proving/statements/README.md`「A trait's methods」)。これは試していない。
+
+**否定的な確認。** 最初の状態を誤らせた11通りと、上の T-12 の6通りを足し、すべて拒否された(`refused 17, accepted 0`)。`mutants.sh` には、2つのファイルを書き換えるミュータントのための関数(`mutant_two`)を足し、そのために既存の関数を部品に分けた。同じ実行で、既存の2通りが変わらず拒否されることも確かめた(19通りで約20分)。全体では134通りになった。134通りすべての実行はしていない。
+
+- 最初の状態(11通り): 通し番号を 1 にする、実行キューを空にする、実行キューを逆の順にする、Supervisor を稼働していない状態で作る、Supervisor をワーカーの数だけ作る、世代を 1 にする、slot の列を作らない、値の `ensures` を外す、値の `ensures` と世代の上限の `ensures` を外す(`first-only-seq`)、値の `ensures` と通し番号の上限の `ensures` を外す(`first-only-bounded`)、`zeros-le` を規則から外す。`start` の `returns`、ループの `loop-count-preserved`(`new_workers`、`new_sups`、`new_queue`)、`play_from_start` の `returns` と `play-requires-clause-bounded`、`play-requires-clause-seq`、`start` の `returns-clause-bounded` で拒否された。
+- 最初の実行では、上限の `ensures` を1つずつ外す2通りが受理された(上の **`requires` を示すこと**)。この2通りを、値の `ensures` も外すものに直した。また、新しいミュータントの名前が既存のもの(`start-forgets-seq`)と重なっていた。ミュータントは名前で選ぶので、新しいものは `first-` で始めた。
+
+**ビルドの時間**(2 vCPU)。`main` の `refine/`(`c_start` を含む)で論理を作り直した最初のビルドは 119.4 秒だった(上のゴールが1つ残って失敗)。`upto-zero` を足した後のビルドは 45.4 秒、最後のビルドは 51.8 秒だった。`refine/` は変えていない。
+
 ## 3. まだ確かめていないこと
 
-- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick の入力の4つと、ホスト操作の5つと、ホスト操作の列である(§2.1〜§2.5)。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。tick と操作の列では、入力と操作の後もそれが成り立つことを `ensures` に書いた(§2.5)。操作の列の契約は、どの tick にも同じアクターを渡す場合である(§2.5)。Rattle の main(殻)から Kernel を駆動することは、まだしていない。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。
+- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick の入力の4つと、ホスト操作の5つと、ホスト操作の列である(§2.1〜§2.5)。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。tick と操作の列では、入力と操作の後もそれが成り立つことを `ensures` に書いた(§2.5)。操作の列の契約は、どの tick にも同じアクターを渡す場合である(§2.5)。最初の状態から操作の列を行う関数は書いた(`play_from_start`、§2.6)。入出力をする main(殻)から Kernel を駆動することは、まだしていない。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。
 - **アクターの対応。** ホストから見た tick の定理は、Kernel の側のアクターとモデルのアクターが同じことをする(`ActSim`)と仮定する。Rattle の側では、アクターは trait `Actors` の実装で、その契約から見た値が Kernel の側のアクター(`CActors`)である(§2.5)。実装のメンバーを書くことは、アクターを書く側の仕事になる。実際のアクターで、それがどれだけの手間かは確かめていない。Kernel の側のアクターからモデルのアクターを作ることはしていない。作るには、位置からワーカーへの逆の番号付けと、送信の宛先がメッセージを受け付けるという証明(モデルの `Call` が持つ)が要る。Kernel は受け付けるかを確かめない。
-- **宣言から先。** 数で宣言した木(`Decl`)から、`Spec`、`Frame`、`WellFormed`、初期状態を作った。まだしていないことが2つある。設定ファイルを読んで `Decl` を作ること、Rattle の側の Kernel を `Decl` の初期状態から始めることである。方針や上限の表の長さは検査しておらず、足りなければ既定の値を使う。
-- **モデルの性質を実装へ移すこと。** 上限(I-1、I-11)と、操作の後の落ち着き(ステップの外、Stopping でない)は Kernel が到達する状態に移した(`reached-bounds`)。ほかの不変条件(I-2〜I-10、I-12)は移していない。Rattle の側の `requires` はこの形の言明で示せるが、Rattle の側の契約から `reached-bounds` を使うことは、まだしていない。
+- **宣言から先。** 数で宣言した木(`Decl`)から、`Spec`、`Frame`、`WellFormed`、初期状態を作った。Rattle の側の `Kernel::start` は `c_start n m` を作る。`n` と `m` が宣言のワーカーと Supervisor の数なら、これは `c_init d` である(§2.6)。まだしていないことが2つある。設定ファイルを読んで `Decl` を作ること、Rattle の側の `Config`、`Shape`、`n`、`m` が同じ `Decl` から来ることを契約で結ぶことである。方針や上限の表の長さは検査しておらず、足りなければ既定の値を使う。
+- **モデルの性質を実装へ移すこと。** 上限(I-1、I-11)と、操作の後の落ち着き(ステップの外、Stopping でない)は Kernel が到達する状態に移した(`reached-bounds`)。ほかの不変条件(I-2〜I-10、I-12)は移していない。Rattle の側の `requires` はこの形の言明で示せるが、Rattle の側の契約から `reached-bounds` を使うことは、まだしていない。最初の状態から操作の列を行う場合は、`reached-bounds` を使わず、最初の状態と操作の `ensures` で示した(§2.6)。
+- **停止性(T-12)。** 停止しないアクターが拒否されるのは、アクターのメソッドの本体か、アクターを Kernel に渡す total な関数である。どちらも無ければ受理される(§2.6)。trait のメソッドに `spec` を書いて、すべての実装に停止を課すことは試していない。State、Message、出力の Drop の停止性(設計書 §6.4)は確かめていない。
 
 ## 4. 次の作業
 
-1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick の入力の4つと、ホスト操作の5つと、ホスト操作の列を書いた(§2.1〜§2.5)。次は、Rattle の main から Kernel を駆動し(ADR-028)、初期状態が `requires` を満たすことを示す。
+1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick の入力の4つと、ホスト操作の5つと、ホスト操作の列を書いた(§2.1〜§2.5)。最初の状態を作り、そこから操作の列を行うとき `requires` が契約から出ることを示した(§2.6)。次は、入出力をする main から、アクターを Kernel に渡す total な関数を呼ぶ形で、Kernel を駆動する(ADR-028)。
 2. Kernel の手続き、ホスト操作、操作の列は、すべて `refine/` に書いて一致を証明した。
-3. 数で宣言した木から、`Spec`、`Frame`、`WellFormed` と初期状態を作った(`Declared.antt`)。次は、Rattle の側の初期状態をこれに合わせる。
+3. 数で宣言した木から、`Spec`、`Frame`、`WellFormed` と初期状態を作った(`Declared.antt`)。Rattle の側の最初の状態は `c_start` で、`c_init` と同じものである(§2.6)。次は、設定ファイルから `Decl` を作る。
 
 ## 5. GitHub Actions での Rattle の側の検査
 

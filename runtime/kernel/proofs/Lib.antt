@@ -1,7 +1,7 @@
 -- Actor Kernel の証明。
 --
 -- 既定のタクティクに、refine/ の手続きの定義の式(`Equations.antt`、`Supervision.antt`、
--- `Ticks.antt`、`Operate.antt`)を加える。
+-- `Ticks.antt`、`Operate.antt`、`Start.antt`)を加える。
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
@@ -57,11 +57,13 @@ from Rattle.uar_kernel.crate.proofs.Operate use
     tick_out-stopped, apply-is, run-nil, run-cons, tick_inputs-is, tick-is, after-is,
     operate-tick, operate-advance, operate-inject, operate-drain, operate-shutdown, perform-after,
     play-nil, play-cons, answers-nil, answers-cons, with_actors-nil, with_actors-cons
+from Rattle.uar_kernel.crate.proofs.Start use copies-replicate, upto-zero, upto-snoc, gens-replicate, zeros-le
 from native.List use drop_of_length-le, get_or-eq_default, set_of_length-le, take_of_length-le
 pub mod Equations
 pub mod Supervision
 pub mod Ticks
 pub mod Operate
+pub mod Start
 
 pub ruleset default_tactic = (
     auto, deliver-is, deliver_phase-active, deliver_phase-stopping, deliver_phase-stopped,
@@ -112,5 +114,6 @@ pub ruleset default_tactic = (
     begins-emit_result, begins-done, begins-invalid, tick_out-active, tick_out-stopping,
     tick_out-stopped, apply-is, run-nil, run-cons, tick_inputs-is, tick-is, after-is,
     operate-tick, operate-advance, operate-inject, operate-drain, operate-shutdown, perform-after,
-    play-nil, play-cons, answers-nil, answers-cons, with_actors-nil, with_actors-cons
+    play-nil, play-cons, answers-nil, answers-cons, with_actors-nil, with_actors-cons,
+    copies-replicate, upto-zero, upto-snoc, gens-replicate, zeros-le
   )

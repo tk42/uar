@@ -2209,3 +2209,97 @@ impl Acc {
         (a, outs)
     }
 }
+
+// ── 最初の状態 ──────────────────────────────────────────────────────────────
+//
+// ワーカー `n` 個と Supervisor `m` 個の Kernel の最初の状態(refine/ の `c_start`。宣言した木の
+// 初期状態 `c_init d` は `c_start d.count d.nsups` である)。フェーズは Active、時刻と通し番号は
+// 0、どのワーカーも世代 0 の created で、Mailbox は空、slot は空の項目が `n` 個、どの Supervisor
+// も稼働中で履歴は空、実行キューは位置の順、実行中のワーカーは無く、Outbox は空である。
+//
+// 操作の `requires`(通し番号が上限を越えていない、どのワーカーの世代も上限以下である)が
+// 成り立つことも契約に書く。操作はそれを保つことを契約に持つので(docs/phase2.md §2.5)、main は最初の状態を
+// 作った後、何も示さずに操作を続けられる。
+
+/// 最初のワーカーの列: `n` 個。どれも世代 0 の created で、Mailbox は空、slot は空の項目が
+/// `n` 個。
+fn new_workers(n: usize) -> Vec<Worker>
+    ensures { result ≡ specs.c_copies n (specs.c_new_worker n) }
+{
+    let mut made = Vec::new();
+    let mut count = 0;
+    while count < n {
+        made.push(Worker { generation: 0, life: Life::Live(Stage::Created, Vec::new(), empties(n)) });
+        count += 1;
+    }
+    made
+}
+
+/// 最初の Supervisor の列: `n` 個。どれも稼働中で、再起動の履歴は空。
+fn new_sups(n: usize) -> Vec<Sup>
+    ensures { result ≡ specs.c_copies n specs.c_new_sup }
+{
+    let mut made = Vec::new();
+    let mut count = 0;
+    while count < n {
+        made.push(Sup { up: true, history: Vec::new() });
+        count += 1;
+    }
+    made
+}
+
+/// 最初の実行キュー: 位置 0 から `n - 1` まで、順に。
+fn new_queue(n: usize) -> Vec<usize>
+    ensures { result ≡ specs.upto n }
+{
+    let mut queue = Vec::new();
+    let mut count = 0;
+    while count < n {
+        queue.push(count);
+        count += 1;
+    }
+    queue
+}
+
+impl Kernel {
+    /// ワーカー `n` 個と Supervisor `m` 個の最初の状態。`cfg` と `sh` は、操作に渡すものである。
+    /// 契約が、その上限について操作の `requires` が成り立つことを言うためだけに受け取る。
+    pub fn start(cfg: &Config, sh: &Shape, n: usize, m: usize) -> Kernel
+        ensures { result ≡ specs.c_start n m }
+        ensures seq { result.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.workers) ≡ true }
+    {
+        Kernel {
+            phase: Phase::Active,
+            now: 0,
+            seq: 0,
+            workers: new_workers(n),
+            sups: new_sups(m),
+            queue: new_queue(n),
+            running: None,
+            outbox: Vec::new(),
+        }
+    }
+}
+
+/// 最初の状態から操作の列を行う。操作の列の `requires` は、最初の状態の契約から出る。
+pub fn play_from_start<A: Actors>(cfg: &Config, sh: &Shape, act: &A, n: usize, m: usize, ops: &Vec<Op>) -> (Acc, Vec<HostOut>)
+    ensures {
+        result
+        ≡ (specs.c_play cfg.now sh.now specs.c_first (specs.with_actors (A-Actors.actors act.now) ops.now)
+             (specs.c_fresh (specs.c_start n m)),
+           specs.c_answers cfg.now sh.now specs.c_first (specs.with_actors (A-Actors.actors act.now) ops.now)
+             (specs.c_fresh (specs.c_start n m)))
+    }
+{
+    let c = Kernel::start(cfg, sh, n, m);
+    let a = fresh(c);
+    a.play(cfg, sh, act, ops)
+}
+
+/// 例のアクター `Quiet` で、最初の状態から操作の列を行う。具体的なアクターを渡す total な関数で
+/// ある。停止しないメソッドを持つアクターを渡すと、ここで拒否される(設計書 §12.1 の T-12)。
+pub fn play_quiet(cfg: &Config, sh: &Shape, n: usize, m: usize, ops: &Vec<Op>) -> (Acc, Vec<HostOut>) {
+    let act = Quiet {};
+    play_from_start(cfg, sh, &act, n, m, ops)
+}

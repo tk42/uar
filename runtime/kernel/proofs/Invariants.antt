@@ -7,8 +7,12 @@ from native.List use length, replicate, take
 from std.Path use ◌≡◌
 from uar_refine.Kernel use c_empty, c_remove, c_sdead
 from uar_refine.Policy use c_recent
+from uar_refine.Declared use c_new_sup, c_new_worker
+from uar_refine.Watch use upto
 use Rattle.uar_kernel.crate.given as given
-from Rattle.uar_kernel.crate.given use downs-given, empties-given, recent-given, remove-given
+from Rattle.uar_kernel.crate.given use
+    downs-given, empties-given, new_queue-given, new_sups-given, new_workers-given, recent-given,
+    remove-given
 
 -- end_down は `k` を1つずつ減らして自分を呼ぶ。
 abbrev pub impl-Acc-end_down-size {𝓁} : given.impl-Acc-end_down-size-type {𝓁}
@@ -82,3 +86,23 @@ impl-Acc-7-run_body-size self cfg sh calls i r = length calls.now - i
 
 abbrev pub impl-Acc-8-play_from-size {𝓁} : given.impl-Acc-8-play_from-size-type {𝓁}
 impl-Acc-8-play_from-size A A-Actors self cfg sh act ops i outs = length ops.now - i
+
+-- 最初の状態の部品(new_workers、new_sups、new_queue)。作った列は、数えた個数の複製か、位置の列
+-- である。
+abbrev pub new_workers {𝓁} : new_workers-given {𝓁, _}
+new_workers = record {
+  loop-count = λ now. (now.made ≡ replicate now.count (c_new_worker now.n)) × (now.count ≤ now.n);
+  loop-count-measure = λ now. now.n - now.count;
+}
+
+abbrev pub new_sups {𝓁} : new_sups-given {𝓁, _}
+new_sups = record {
+  loop-count = λ now. (now.made ≡ replicate now.count c_new_sup) × (now.count ≤ now.n);
+  loop-count-measure = λ now. now.n - now.count;
+}
+
+abbrev pub new_queue {𝓁} : new_queue-given {𝓁, _}
+new_queue = record {
+  loop-count = λ now. (now.queue ≡ upto now.count) × (now.count ≤ now.n);
+  loop-count-measure = λ now. now.n - now.count;
+}

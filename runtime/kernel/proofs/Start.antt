@@ -1,0 +1,50 @@
+-- 最初の状態(refine/ の `c_start`)の部品の式。
+--
+-- `Equations.antt` と同じく、`Lib.antt` でタクティクの規則に加える。refine/ はワーカーと
+-- Supervisor の列を `c_copies` で、実行キューを `upto` で書く。Rattle の側は、どれも末尾に
+-- 1つずつ足すループで作る(`new_workers`、`new_sups`、`new_queue`)。ループの不変条件は
+-- `replicate` と `upto` で書き(`Invariants.antt`)、ここで `c_copies` を `replicate` に、
+-- `upto` の1つ進んだ形を末尾に1つ足した形にする。世代の列が 0 の列であることと、0 の列が
+-- どの上限にも収まることも示す。
+from RattleGenerated.Prelude use ThisTarget
+mod Start ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.List use replicate
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from uar_refine.Declared use c_copies
+from uar_refine.Kernel use CWorker
+from uar_refine.Watch use upto
+from Rattle.uar_kernel.specs use gens, gens_le
+
+pub copies-replicate : {A : Type 0} (n : ℕ) (x : A) → c_copies n x ≡ replicate n x
+unfolding c_copies replicate
+copies-replicate zero x = refl
+copies-replicate {A = A} (suc k) x = ap (λ (t : List A). x ∷ t) (copies-replicate k x)
+
+pub upto-zero : upto 0 ≡ []
+unfolding upto
+upto-zero = refl
+
+-- 位置の列を1つ延ばす。Rattle のループが1つ進むときの式。
+pub upto-snoc : (k : ℕ) → upto (k + 1) ≡ upto k ++ [ k ]
+unfolding upto
+upto-snoc k =
+    let e : k + 1 ≡ suc k = omega in
+    ap upto e
+
+pub gens-replicate :
+    {Msg St Code : Type 0} (n : ℕ) (w : CWorker Msg St Code) → gens (replicate n w) ≡ replicate n w.gen
+unfolding gens replicate
+gens-replicate zero w = refl
+gens-replicate (suc k) w = ap (λ (t : List ℕ). w.gen ∷ t) (gens-replicate k w)
+
+-- 0 の列は、どの上限にも収まる。
+pub zeros-le : (m n : ℕ) → gens_le m (replicate n 0) ≡ true
+unfolding gens_le replicate
+zeros-le m zero = refl
+zeros-le m (suc k) =
+    let rest : gens_le m (replicate k 0) ≡ true = zeros-le m k in
+    grind
