@@ -223,7 +223,12 @@ jobs:
             uar_refine.Adapted.replay \
             uar_refine.Adapting.t20-due \
             uar_refine.Adapting.t21-discarded \
-            uar_refine.Adapting.t23-latest
+            uar_refine.Adapting.t23-latest \
+            uar_refine.Facade.accepted-handled \
+            uar_refine.Jobs.aggregator-handles \
+            uar_refine.Jobs.jobs-valid \
+            uar_refine.Jobs.jobs-sent \
+            uar_refine.Jobs.jobs-ends
           do
             rattle/antt/target/release/antt-core --allow-native-ext nat --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")
