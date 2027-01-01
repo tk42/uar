@@ -388,7 +388,7 @@ GitHub Actions のワークフロー `rattle` は、2つのクレートをビル
 
 ### 5.4 否定的な確認
 
-`runtime/negative/mutants.sh` に23通りを足した。サンプルのクレートは `runtime/samples/jobs` と入れ子なので、写しを作る `copy` を直し、写しが無ければ書き換えの失敗とするようにした。足した23通りと、既存の2通り(`deliver-ignores-runtime`、`first-seq-one`)を実行し、すべて拒否された(`refused 25, accepted 0`)。どれも、誤らせた手続きのゴールで拒否された。最初の実行では、`copy` の誤りのためにサンプルの12通りが写しを作れず、ビルドの失敗を拒否と数えていた。直してから、その12通りだけを実行し直した。
+`runtime/negative/mutants.sh` に21通りを足した。サンプルのクレートは `runtime/samples/jobs` と入れ子なので、写しを作る `copy` を直し、写しが無ければ書き換えの失敗とするようにした。足した21通りと、既存の2通り(`deliver-ignores-runtime`、`first-seq-one`)を実行し、23通りすべてが拒否され、受理されたものは無かった。どれも、誤らせた手続きのゴールで拒否された。最初の実行では、`copy` の誤りのためにサンプルの12通りが写しを作れず、写しの無いビルドの失敗を拒否と数えていた。そこで、その実行からは Kernel とファサードの11通りの結果だけを取り、`copy` を直してから、サンプルの12通りを実行し直した(`refused 12, accepted 0`)。
 
 - **Kernel(1通り)。** `Config::new` が通し番号と論理時刻の上限を入れ替える(`kernel-config-new-swapped` → `Config::new`)。
 - **ファサード(8通り)。** 役割によらずアドレスを作る(`facade-addr-any-role` → `Tree::addr`)、別の位置のアドレスを作る(`facade-addr-wrong-place` → `Tree::addr`)、宣言の範囲の外の位置に役割があるとする(`facade-role-out-of-range` → `has_role`)、Pid を Addr として送る(`facade-pid-is-addr` → `Pid::dest`)、init に世代 0 の Pid を渡す(`facade-pid-generation-zero` → `Addr::pid`)、射影できないメッセージを別のコードで拒否する(`facade-step-wrong-code` → `step_as`)、検査付きの送信が検査しない(`facade-checked-always-sends` → `send_checked`)、宛先の位置を読み誤る(`facade-checked-wrong-place` → `dest_place`)。
@@ -398,7 +398,7 @@ GitHub Actions のワークフロー `rattle` は、2つのクレートをビル
 - **Outbox と手順(3通り)。** Ack の後に容量より多く出す(`jobs-credit-three` → `ack`)、Pid を Ack のたびに知らせる(`jobs-hello-every-ack` → `hello`)、失敗するジョブを取り違える(`jobs-poison-other` → ワーカーの `step`)。
 - **期待する出力(1通り)。** 失われたジョブ 3 に結果があったとする(`jobs-sent-no-loss` → `run_jobs` の `ensures sent`)。
 
-全体では190通りになった。190通りすべての実行はしていない。
+全体では188通りになった。188通りすべての実行はしていない。
 
 ### 5.5 ビルドの時間
 
