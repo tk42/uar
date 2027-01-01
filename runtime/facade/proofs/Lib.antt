@@ -1,0 +1,12 @@
+-- 型付きファサードの証明。
+--
+-- refine/ のファサードの関数はどれも `abbrev` なので、既定のタクティクに中身が見える。加える
+-- 補題は、Rattle の `get` の答えを refine/ の `get_or` で読むもの(`Equations.antt`)だけである。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.uar_facade.crate.proofs.Equations use get_or-at
+from native.List use drop_of_length-le, get_or-eq_default, take_of_length-le
+pub mod Equations
+
+pub ruleset default_tactic = ( auto, drop_of_length-le, get_or-eq_default, take_of_length-le, get_or-at )

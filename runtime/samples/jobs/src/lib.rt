@@ -1,0 +1,619 @@
+//! 設計書 §12.2 のサンプル: 監視付きジョブ処理(docs/phase4.md §5)。
+//!
+//! 型付きファサード(クレート `uar_facade`)の上にアクターを書き、ホストアダプタ(クレート
+//! `uar_adapter`)でラウンドを行う。アクターは refine/ の `Jobs.antt` の `j_actors` に等しく、
+//! ラウンドを最後まで行う total な関数 `run_jobs` の結果は、refine/ の `jobs_run` に等しい。
+//! `jobs_run` の値は refine/ で計算してある(`refl`)。
+//!
+//! 木。根の Supervisor 0 の下に、振り分け役(位置 0)、Supervisor 1、集計役(位置 3)がある。
+//! Supervisor 1 の下に、2つのワーカー(位置 1 と 2)がある。役割の番号は、振り分け役が 1、
+//! ワーカーが 2、集計役が 3 である。
+//!
+//! - ホストは、ジョブ(`Submit`)を振り分け役へ、`Ack` を集計役へ入れ、出力を取り出す。
+//! - 振り分け役は、ジョブをワーカーの Addr へ、応答先の集計役の Pid を付けて送り、集計役に
+//!   そのジョブがどのワーカーにあるかを知らせる。集計役は、最初の Ack で自分の Pid を振り分け役に
+//!   知らせる。
+//! - ジョブ 3 で、ワーカーはコード 7 で失敗する。
+//! - 集計役は、2つのワーカーを watch する。Down を受けると、そのワーカーにあって終わっていない
+//!   ジョブを、1度だけ入れ直す。入れ直したジョブでまた失敗したら、失われたと出力する。
+//! - 集計役は、Ack の後に 2つまでしか出力しない(Outbox の容量)。残りは状態(`backlog`)で待つ。
+
+#![total]
+
+use std::marker::Model;
+use std::mem::replace;
+use uar_adapter::{Adapter, Ask, Inbound, Policy, Reads, Round};
+use uar_facade::{Part, Pid, Role, Tree, emit, init_as, reply, send, step_as};
+use uar_kernel::{Actors, Call, Config, Event, InitAnswer, Kernel, Mode, Shape, StepAnswer};
+
+// ── メッセージ、出力、状態 ──────────────────────────────────────────────────
+
+/// 振り分け役のメッセージ: ジョブ(番号と、それまでに入れ直した回数)、集計役の Pid。
+#[derive(Drop)]
+pub enum DispMsg {
+    Submit(u64, u64),
+    Here(Pid<AggMsg>),
+}
+
+impl Model for DispMsg {
+    ghost Value = { specs.DMsg };
+    ghost Submit = { λ j n. specs.d_submit j n };
+    ghost Here = { λ p. specs.d_here p };
+}
+
+/// ワーカーのメッセージ: ジョブと、応答先の Pid。
+#[derive(Drop)]
+pub enum WorkMsg {
+    Work(u64, Pid<AggMsg>),
+}
+
+impl Model for WorkMsg {
+    ghost Value = { specs.WMsg };
+    ghost Work = { λ j p. specs.w_work j p };
+}
+
+/// 集計役のメッセージ: ジョブがワーカーにある(入れ直した回数と)、ジョブがワーカーで終わった、
+/// ホストが出力を取り出した。
+#[derive(Drop)]
+pub enum AggMsg {
+    Track(u64, usize, u64),
+    Done(u64, usize),
+    Ack,
+}
+
+impl Model for AggMsg {
+    ghost Value = { specs.GMsg };
+    ghost Track = { λ j x n. specs.g_track j x n };
+    ghost Done = { λ j r. specs.g_done j r };
+    ghost Ack = { specs.g_ack };
+}
+
+/// アプリケーションのメッセージ型。Kernel はこれについて動く。
+#[derive(Drop)]
+pub enum Msg {
+    D(DispMsg),
+    W(WorkMsg),
+    G(AggMsg),
+}
+
+impl Model for Msg {
+    ghost Value = { specs.JMsg };
+    ghost D = { λ m. specs.j_d m };
+    ghost W = { λ m. specs.j_w m };
+    ghost G = { λ m. specs.j_g m };
+}
+
+/// 出力: ジョブの結果(行ったワーカーの位置)、失われたジョブ。
+#[derive(Drop)]
+pub enum Out {
+    Result(u64, usize),
+    Lost(u64),
+}
+
+impl Model for Out {
+    ghost Value = { specs.JOut };
+    ghost Result = { λ j r. specs.o_result j r };
+    ghost Lost = { λ j. specs.o_lost j };
+}
+
+/// ワーカーにあって終わっていないジョブ。
+#[derive(Clone, Copy)]
+pub struct Pend {
+    pub job: u64,
+    pub worker: usize,
+    pub tries: u64,
+}
+
+impl Model for Pend {
+    ghost Value = { specs.Pend };
+    ghost Pend = { λ job worker tries. record { job = job; worker = worker; tries = tries } };
+}
+
+/// アクターの状態。`agg` は、振り分け役では集計役の Pid、集計役では自分の Pid である。残りは
+/// 集計役のもの: Pid を知らせたか、あといくつ出力してよいか、終わっていないジョブ、待っている出力。
+#[derive(Drop)]
+pub struct St {
+    agg: Option<Pid<AggMsg>>,
+    said: bool,
+    credit: u64,
+    pending: Vec<Pend>,
+    backlog: Vec<Out>,
+}
+
+impl Model for St {
+    ghost Value = { specs.JSt };
+    ghost St = {
+        λ agg said credit pending backlog.
+            record { agg = agg; said = said; credit = credit; pending = pending; backlog = backlog }
+    };
+}
+
+fn st0(agg: Option<Pid<AggMsg>>) -> St
+    ensures { result ≡ specs.st0 agg }
+{
+    St { agg: agg, said: false, credit: 0, pending: Vec::new(), backlog: Vec::new() }
+}
+
+// ── 役割の型 ────────────────────────────────────────────────────────────────
+
+impl Part<Msg> for DispMsg {
+    const KIND: u64 = 1;
+
+    ghost into = { λ m. specs.j_d m };
+    ghost back = { λ e. specs.back_d e };
+
+    fn inject(self) -> Msg {
+        Msg::D(self)
+    }
+
+    fn project(e: Msg) -> Option<DispMsg> {
+        match e {
+            Msg::D(m) => Some(m),
+            Msg::W(_) => None,
+            Msg::G(_) => None,
+        }
+    }
+}
+
+impl Part<Msg> for WorkMsg {
+    const KIND: u64 = 2;
+
+    ghost into = { λ m. specs.j_w m };
+    ghost back = { λ e. specs.back_w e };
+
+    fn inject(self) -> Msg {
+        Msg::W(self)
+    }
+
+    fn project(e: Msg) -> Option<WorkMsg> {
+        match e {
+            Msg::D(_) => None,
+            Msg::W(m) => Some(m),
+            Msg::G(_) => None,
+        }
+    }
+}
+
+impl Part<Msg> for AggMsg {
+    const KIND: u64 = 3;
+
+    ghost into = { λ m. specs.j_g m };
+    ghost back = { λ e. specs.back_g e };
+
+    fn inject(self) -> Msg {
+        Msg::G(self)
+    }
+
+    fn project(e: Msg) -> Option<AggMsg> {
+        match e {
+            Msg::D(_) => None,
+            Msg::W(_) => None,
+            Msg::G(m) => Some(m),
+        }
+    }
+}
+
+// ── 振り分け役 ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+pub struct Dispatcher {}
+
+/// ジョブを受け取るワーカーの位置: 奇数のジョブは 1、偶数は 2。
+fn target(j: u64) -> usize
+    ensures { result ≡ specs.j_target j }
+{
+    if j % 2 == 1 { 1 } else { 2 }
+}
+
+/// ジョブ `j` をワーカーへ送り、集計役に知らせる。集計役の Pid をまだ知らなければ、何もしない。
+fn submit(t: &Tree, j: u64, n: u64, st: St) -> (Vec<Call<Msg, Out>>, StepAnswer<St>)
+    ensures { result ≡ specs.d_submit_to t.now j n st.agg st }
+{
+    let mut calls = Vec::new();
+    match &st.agg {
+        None => {}
+        Some(p) => {
+            let x = target(j);
+            match t.addr::<Msg, WorkMsg>(x) {
+                None => {}
+                Some(a) => send(&mut calls, &a, WorkMsg::Work(j, p.copy())),
+            }
+            reply(&mut calls, p, AggMsg::Track(j, x, n));
+        }
+    }
+    (calls, StepAnswer::Next(st))
+}
+
+impl Role<Msg, Out, St, DispMsg> for Dispatcher {
+    ghost init_of = { λ me t p. specs.d_init t p };
+    ghost step_of = { λ me t w st e. specs.d_step t w st e };
+
+    fn init(&self, _t: &Tree, _me: Pid<DispMsg>) -> InitAnswer<St> {
+        InitAnswer::Ok(st0(None))
+    }
+
+    fn step(&self, t: &Tree, _w: usize, st: St, e: Event<DispMsg>) -> (Vec<Call<Msg, Out>>, StepAnswer<St>) {
+        match e {
+            Event::Message(m) => match m {
+                DispMsg::Submit(j, n) => submit(t, j, n, st),
+                DispMsg::Here(p) => {
+                    let mut st = st;
+                    st.agg = Some(p);
+                    (Vec::new(), StepAnswer::Next(st))
+                }
+            },
+            Event::Down(_, _, _) => (Vec::new(), StepAnswer::Next(st)),
+        }
+    }
+}
+
+// ── ワーカー ────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+pub struct Worker {}
+
+impl Role<Msg, Out, St, WorkMsg> for Worker {
+    ghost init_of = { λ me t p. specs.w_init t p };
+    ghost step_of = { λ me t w st e. specs.w_step t w st e };
+
+    fn init(&self, _t: &Tree, _me: Pid<WorkMsg>) -> InitAnswer<St> {
+        InitAnswer::Ok(st0(None))
+    }
+
+    /// ジョブ 3 では失敗する。ほかのジョブは行って、Pid へ応答する。
+    fn step(&self, _t: &Tree, w: usize, st: St, e: Event<WorkMsg>) -> (Vec<Call<Msg, Out>>, StepAnswer<St>) {
+        match e {
+            Event::Message(m) => match m {
+                WorkMsg::Work(j, p) => {
+                    if j == 3 {
+                        return (Vec::new(), StepAnswer::Fail(7));
+                    }
+                    let mut calls = Vec::new();
+                    reply(&mut calls, &p, AggMsg::Done(j, w));
+                    (calls, StepAnswer::Next(st))
+                }
+            },
+            Event::Down(_, _, _) => (Vec::new(), StepAnswer::Next(st)),
+        }
+    }
+}
+
+// ── 集計役 ──────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+pub struct Aggregator {}
+
+/// 待っている出力を、あと `c` 個まで出す(refine/ の g_emit)。先頭を取り出し、残りで自分を呼ぶ。
+fn emit_each(c: u64, backlog: Vec<Out>, calls: &mut Vec<Call<Msg, Out>>) -> (u64, Vec<Out>)
+    ensures { (calls.new, result) ≡ specs.g_emit c backlog calls.old }
+{
+    let mut backlog = backlog;
+    match backlog.get(0) {
+        None => return (c, backlog),
+        Some(_) => {}
+    }
+    if c == 0 {
+        return (c, backlog);
+    }
+    let o = backlog.remove(0);
+    emit(calls, o);
+    emit_each(c - 1, backlog, calls)
+}
+
+/// 集計役のステップの終わり: 出してよいだけ出す(refine/ の g_after)。
+fn after(st: St, calls: Vec<Call<Msg, Out>>) -> (Vec<Call<Msg, Out>>, StepAnswer<St>)
+    ensures { result ≡ specs.g_after st calls }
+{
+    let mut st = st;
+    let mut calls = calls;
+    let backlog = replace(&mut st.backlog, Vec::new());
+    let (c, rest) = emit_each(st.credit, backlog, &mut calls);
+    st.credit = c;
+    st.backlog = rest;
+    (calls, StepAnswer::Next(st))
+}
+
+/// 終わっていないジョブから、ジョブ `j` を取り除く(refine/ の g_finish)。あったかどうかも返す。
+fn finish(j: u64, pending: Vec<Pend>) -> (bool, Vec<Pend>)
+    ensures { result ≡ specs.g_finish j pending }
+{
+    let mut pending = pending;
+    match pending.get(0) {
+        None => return (false, pending),
+        Some(_) => {}
+    }
+    let p = pending.remove(0);
+    if p.job == j {
+        return (true, pending);
+    }
+    let (found, rest) = finish(j, pending);
+    let mut rest = rest;
+    rest.insert(0, p);
+    (found, rest)
+}
+
+/// Down を受けたワーカー `x` にあったジョブを扱う(refine/ の g_down)。入れ直したことのない
+/// ジョブは振り分け役へ入れ直し、入れ直したジョブは失われたと出力に待たせる。ほかのワーカーの
+/// ジョブは残す。
+fn down_each(t: &Tree, x: usize, l: Vec<Pend>, st: &mut St, calls: &mut Vec<Call<Msg, Out>>)
+    ensures { (st.new, calls.new) ≡ specs.g_down t.now x l (st.old, calls.old) }
+{
+    let mut l = l;
+    match l.get(0) {
+        None => return,
+        Some(_) => {}
+    }
+    let p = l.remove(0);
+    if p.worker == x {
+        if p.tries == 0 {
+            match t.addr::<Msg, DispMsg>(0) {
+                None => {}
+                Some(a) => send(calls, &a, DispMsg::Submit(p.job, 1)),
+            }
+        } else {
+            st.backlog.push(Out::Lost(p.job));
+        }
+    } else {
+        st.pending.push(p);
+    }
+    down_each(t, x, l, st, calls);
+}
+
+/// 最初の Ack で、振り分け役に自分の Pid を知らせる(refine/ の g_hello)。
+fn hello(t: &Tree, st: &St) -> Vec<Call<Msg, Out>>
+    ensures { result ≡ specs.g_hello t.now st.now }
+{
+    let mut calls = Vec::new();
+    if st.said {
+        return calls;
+    }
+    match &st.agg {
+        None => {}
+        Some(p) => match t.addr::<Msg, DispMsg>(0) {
+            None => {}
+            Some(a) => send(&mut calls, &a, DispMsg::Here(p.copy())),
+        },
+    }
+    calls
+}
+
+fn ack(t: &Tree, st: St) -> (Vec<Call<Msg, Out>>, StepAnswer<St>)
+    ensures { result ≡ specs.g_after (record st { said = true; credit = specs.j_credit }) (specs.g_hello t.now st) }
+{
+    let calls = hello(t, &st);
+    let mut st = st;
+    st.said = true;
+    st.credit = 2;
+    after(st, calls)
+}
+
+fn done(j: u64, r: usize, st: St) -> (Vec<Call<Msg, Out>>, StepAnswer<St>)
+    ensures { result ≡ specs.g_finished j r st (specs.g_finish j st.pending) }
+{
+    let mut st = st;
+    let pending = replace(&mut st.pending, Vec::new());
+    let (found, rest) = finish(j, pending);
+    st.pending = rest;
+    if found {
+        st.backlog.push(Out::Result(j, r));
+    }
+    after(st, Vec::new())
+}
+
+fn downed(t: &Tree, x: usize, st: St) -> (Vec<Call<Msg, Out>>, StepAnswer<St>)
+    ensures { result ≡ specs.g_downed (specs.g_down t.now x st.pending (record st { pending = [] }, [])) }
+{
+    let mut st = st;
+    let pending = replace(&mut st.pending, Vec::new());
+    let mut calls = Vec::new();
+    down_each(t, x, pending, &mut st, &mut calls);
+    after(st, calls)
+}
+
+impl Role<Msg, Out, St, AggMsg> for Aggregator {
+    ghost init_of = { λ me t p. specs.g_init t p };
+    ghost step_of = { λ me t w st e. specs.g_step t w st e };
+
+    /// 自分の Pid を持つ。
+    fn init(&self, _t: &Tree, me: Pid<AggMsg>) -> InitAnswer<St> {
+        InitAnswer::Ok(st0(Some(me)))
+    }
+
+    fn step(&self, t: &Tree, _w: usize, st: St, e: Event<AggMsg>) -> (Vec<Call<Msg, Out>>, StepAnswer<St>) {
+        match e {
+            Event::Message(m) => match m {
+                AggMsg::Track(j, x, n) => {
+                    let mut st = st;
+                    st.pending.push(Pend { job: j, worker: x, tries: n });
+                    (Vec::new(), StepAnswer::Next(st))
+                }
+                AggMsg::Done(j, r) => done(j, r, st),
+                AggMsg::Ack => ack(t, st),
+            },
+            Event::Down(x, _, _) => downed(t, x, st),
+        }
+    }
+}
+
+// ── アプリケーション ────────────────────────────────────────────────────────
+
+/// アクター。宣言を持ち、各位置で、宣言の役割の handler をファサードを通して呼ぶ。
+/// 契約からは宣言(refine/ の `FTree`)に見える。
+#[derive(Drop)]
+pub struct Jobs {
+    tree: Tree,
+}
+
+impl Model for Jobs {
+    ghost Value = { specs.FTree };
+    ghost Jobs = { λ tree. tree };
+}
+
+impl Actors<Msg, Out, St> for Jobs {
+    ghost actors = { λ me. specs.j_actors me };
+
+    fn on_init(&self, w: usize, g: u64) -> InitAnswer<St> {
+        let k = self.tree.role(w);
+        if k == 1 {
+            init_as::<Msg, Out, St, DispMsg, Dispatcher>(&Dispatcher {}, &self.tree, w, g)
+        } else if k == 2 {
+            init_as::<Msg, Out, St, WorkMsg, Worker>(&Worker {}, &self.tree, w, g)
+        } else if k == 3 {
+            init_as::<Msg, Out, St, AggMsg, Aggregator>(&Aggregator {}, &self.tree, w, g)
+        } else {
+            InitAnswer::Err(65535)
+        }
+    }
+
+    fn on_step(&self, w: usize, st: St, e: Event<Msg>) -> (Vec<Call<Msg, Out>>, StepAnswer<St>) {
+        let k = self.tree.role(w);
+        if k == 1 {
+            step_as::<Msg, Out, St, DispMsg, Dispatcher>(&Dispatcher {}, &self.tree, w, st, e)
+        } else if k == 2 {
+            step_as::<Msg, Out, St, WorkMsg, Worker>(&Worker {}, &self.tree, w, st, e)
+        } else if k == 3 {
+            step_as::<Msg, Out, St, AggMsg, Aggregator>(&Aggregator {}, &self.tree, w, st, e)
+        } else {
+            (Vec::new(), StepAnswer::Fail(65535))
+        }
+    }
+}
+
+/// どの出力も外界へ渡す。
+impl Reads<Msg, Out> for Jobs {
+    ghost reads = { λ me o. specs.j_read o };
+
+    fn read(&self, o: Out) -> Ask<Msg, Out> {
+        Ask::Out(o)
+    }
+}
+
+// ── 宣言とラウンド ──────────────────────────────────────────────────────────
+
+fn tree() -> Tree
+    ensures { result ≡ specs.jtree }
+{
+    let mut roles = Vec::new();
+    roles.push(1);
+    roles.push(2);
+    roles.push(2);
+    roles.push(3);
+    Tree::new(0, roles)
+}
+
+/// 振り分け役の Mailbox は 3、ワーカーは 2、集計役は 8。
+fn config() -> Config
+    ensures { result ≡ specs.jcfg }
+{
+    let mut caps = Vec::new();
+    caps.push(3);
+    caps.push(2);
+    caps.push(2);
+    caps.push(8);
+    Config::new(0, caps, 1000, 100)
+}
+
+/// 集計役は 2つのワーカーを watch する。ワーカーの Supervisor の予算は、窓 10 の間に 1 回。
+/// Outbox の容量は 2。
+fn shape() -> Shape
+    ensures { result ≡ specs.jshape }
+{
+    let mut both = Vec::new();
+    both.push(1);
+    both.push(2);
+    let mut watches = Vec::new();
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    watches.push(both);
+    let mut parents = Vec::new();
+    parents.push(0);
+    parents.push(1);
+    parents.push(1);
+    parents.push(0);
+    let mut root = Vec::new();
+    root.push(0);
+    let mut ancestors = Vec::new();
+    ancestors.push(Vec::new());
+    ancestors.push(root);
+    let mut worker_modes = Vec::new();
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    let mut sup_modes = Vec::new();
+    sup_modes.push(Mode::Permanent);
+    sup_modes.push(Mode::Permanent);
+    let mut max_restarts = Vec::new();
+    max_restarts.push(5);
+    max_restarts.push(1);
+    let mut windows = Vec::new();
+    windows.push(10);
+    windows.push(10);
+    Shape::new(watches, 9, parents, ancestors, worker_modes, sup_modes, max_restarts, windows, 2)
+}
+
+/// 振り分け役へのジョブ `j`。まだ入れ直していない。
+fn job(j: u64) -> Inbound<Msg>
+    ensures { result ≡ specs.j_job j }
+{
+    Inbound { policy: Policy::Keep, key: 0, worker: 0, msg: DispMsg::Submit(j, 0).inject() }
+}
+
+/// 集計役への Ack。
+fn ack_in() -> Inbound<Msg>
+    ensures { result ≡ specs.j_ack }
+{
+    Inbound { policy: Policy::Keep, key: 0, worker: 3, msg: AggMsg::Ack.inject() }
+}
+
+fn round(inbound: Vec<Inbound<Msg>>) -> Round<Msg>
+    ensures { result ≡ specs.j_round inbound }
+{
+    Round { dt: 0, replies: Vec::new(), inbound: inbound }
+}
+
+fn just_ack() -> Round<Msg>
+    ensures { result ≡ specs.j_round [ specs.j_ack ] }
+{
+    let mut is = Vec::new();
+    is.push(ack_in());
+    round(is)
+}
+
+/// Ack、6つのジョブと Ack、Ack、Ack。
+fn rounds() -> Vec<Round<Msg>>
+    ensures { result ≡ specs.jrounds }
+{
+    let mut jobs = Vec::new();
+    jobs.push(job(1));
+    jobs.push(job(2));
+    jobs.push(job(4));
+    jobs.push(job(3));
+    jobs.push(job(5));
+    jobs.push(job(6));
+    jobs.push(ack_in());
+    let mut rs = Vec::new();
+    rs.push(just_ack());
+    rs.push(round(jobs));
+    rs.push(just_ack());
+    rs.push(just_ack());
+    rs
+}
+
+/// サンプルを行う: 最初の状態から、ラウンドを最後まで。1ラウンドの tick は 40 回まで、待たせる
+/// 入力は 8 つまで。結果は refine/ の `jobs_run` で、外界へ渡した出力はその `sent` である。
+pub fn run_jobs() -> Adapter<Msg, Out, St>
+    ensures { specs.a_full (specs.j_actors specs.jtree) result ≡ specs.jobs_run }
+    ensures sent {
+        result.sent
+        ≡ [ specs.o_result 1 1, specs.o_result 2 2, specs.o_result 4 2, specs.o_result 5 1,
+            specs.o_result 6 2, specs.o_lost 3 ]
+    }
+{
+    let cfg = config();
+    let sh = shape();
+    let app = Jobs { tree: tree() };
+    let s = Adapter::start(Kernel::start(&cfg, &sh, 4, 2));
+    s.rounds(&cfg, &sh, &app, &app, 40, 8, rounds())
+}

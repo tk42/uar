@@ -1,0 +1,15 @@
+-- 設計書 §12.2 のサンプルの仕様。
+--
+-- 契約は、refine/ のサンプル(`uar_refine.Jobs`)に対して述べる。アクターは refine/ の `j_actors`
+-- で、ラウンドを最後まで行ったアダプタの状態は refine/ の `jobs_run` である。その値(外界へ渡した
+-- 出力、監視の観測イベントなど)は、refine/ で `refl` により計算してある。ここでは、契約が引く
+-- 名前を取り込むだけで、新しく定義するものは無い。
+pub from uar_refine.Jobs use
+    DMsg, GMsg, JMsg, JOut, JSt, Pend, WMsg, back_d, back_g, back_w, d_here, d_init, d_step,
+    d_submit, d_submit_to, g_ack, g_after, g_done, g_down, g_down_one, g_downed, g_emit, g_end,
+    g_finish, g_finished, g_hello, g_init, g_keep, g_lose, g_step, g_tell, g_track, j_actors,
+    j_ack, j_credit, j_d, j_g, j_in, j_init, j_job, j_kind, j_read, j_round, j_step, j_target, j_w,
+    jcfg, jobs_after, jobs_run, jr0, jr1, jr2, jr3, jrounds, jshape, jtree, o_lost, o_result, st0,
+    w_init, w_step, w_work
+pub from Rattle.uar_adapter.specs use AView, a_full, inbound_total
+pub from Rattle.uar_facade.specs use FTree

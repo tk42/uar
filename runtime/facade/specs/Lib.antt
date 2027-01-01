@@ -1,0 +1,26 @@
+-- 型付きファサードの仕様。
+--
+-- 契約は、refine/ のファサード(`uar_refine.Facade`)の関数に対して述べる。ファサードが約束する
+-- こと(アドレスは宣言の役割のとおりにしか作られない、型付きの送信は宣言が受理する、など)は、
+-- refine/ の Facade.antt で証明してある(docs/phase4.md §5)。ここでは、契約が引く名前を取り込み、
+-- trait の ghost メンバーの型に使う2つの略記を定義する。
+pub from uar_refine.Facade use
+    FTree, f_accepts, f_addr, f_checked, f_has_role, f_init, f_init_at, f_pid, f_rejected, f_role,
+    f_send_opt, f_step, f_step_msg
+pub from uar_refine.Kernel use CDest, c_addr, c_dest_worker, c_pid
+pub from uar_refine.Actors use CCall, c_call_emit, c_call_send
+pub from uar_refine.Tick use CEvent, c_down, c_message
+pub from uar.Uar.Host use InitAnswer, StepAnswer, answer_err, answer_fail
+pub from std.Option use Option, none, some
+
+from Prim.Native.Nat use ℕ
+from std.List use List
+
+-- 型付きの handler の init: 自分の Pid を受け取る。
+abbrev pub FInit : Type 0 → Type 0
+FInit S = CDest → InitAnswer S ℕ
+
+-- 型付きの handler のステップ: 位置、状態、役割の型 `M` の事象を受け取り、アプリケーションの
+-- メッセージ型 `E` の呼び出しの列と終わり方を返す。
+abbrev pub FHandler : Type 0 → Type 0 → Type 0 → Type 0 → Type 0
+FHandler E O S M = ℕ → S → CEvent M ℕ → List (CCall E O) × StepAnswer S ℕ

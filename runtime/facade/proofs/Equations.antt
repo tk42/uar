@@ -1,0 +1,16 @@
+-- ファサードの証明が使う補題。
+from RattleGenerated.Prelude use ThisTarget
+mod Equations ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+from native.List use get_elem?, get_or
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- 列の要素。Rattle の `get` が与えるのは `get_elem?` で、refine/ が読むのは `get_or` である
+-- (Kernel の Equations.antt と同じ)。
+pub get_or-at : {A : Type 0} (l : List A) (n : ℕ) (x d : A) → get_elem? l n ≡ some x → get_or l n d ≡ x
+get_or-at [] n x d h = absurd grind
+get_or-at (y ∷ ys) zero x d h = grind
+get_or-at (y ∷ ys) (suc n) x d h = get_or-at ys n x d h

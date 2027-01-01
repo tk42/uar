@@ -1,0 +1,16 @@
+-- 再帰の大きさ。
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from native.List use length
+use Rattle.uar_jobs.crate.given as given
+
+-- 先頭を取り出して自分を呼ぶ再帰(emit_each、finish、down_each)の大きさは、列の長さである。
+abbrev pub emit_each-size {𝓁} : given.emit_each-size-type {𝓁}
+emit_each-size c backlog calls = length backlog
+
+abbrev pub finish-size {𝓁} : given.finish-size-type {𝓁}
+finish-size j pending = length pending
+
+abbrev pub down_each-size {𝓁} : given.down_each-size-type {𝓁}
+down_each-size t x l st calls = length l

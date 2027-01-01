@@ -46,13 +46,12 @@ from uar_refine.Adapter use AState, Ask, Inbound, Round, a_busy, a_fire_due, a_f
     a_fire_one, a_flush_each, a_flush_one, a_gen_of, a_hold, a_is, a_keeps, a_op, a_others,
     a_others_one, a_outs, a_read_each, a_read_one, a_reply_each, a_reply_one, a_rounds, a_sent_ok,
     a_start, a_take_by, a_take_each, a_taken, a_ticks, ask_out, keep
-from uar_refine.Declared use Decl, all_below, all_upto, c_copies, c_init, c_start, chain_at, d_valid,
-    list_eqb
+from uar_refine.Declared use Decl, all_below, all_upto, c_copies, c_start, chain_at, d_valid, list_eqb
 from uar_refine.Escalate use c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower,
     c_lower_from, c_notify_all, c_say_decided, c_say_sup_exited, c_terminate
 from uar_refine.Facade use FTree, accepted-handled, f_accepts, f_addr, f_init, f_rejected, f_role,
     f_send_opt, f_step
-from uar_refine.Kernel use CDest, CKind, CLife, CObs, CWorker, Config, c_a_sup, c_a_worker, c_dead,
+from uar_refine.Kernel use CDest, CKind, CLife, CObs, Config, c_a_sup, c_a_worker, c_dead,
     c_decided, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase, c_downs, c_end_down,
     c_end_generation, c_end_if_live, c_end_list, c_enqueue, c_exited, c_gen_ok, c_halt, c_has,
     c_is_live, c_live, c_miss, c_none, c_of_down, c_of_init, c_of_msg, c_pid, c_remove,
