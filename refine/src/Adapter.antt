@@ -21,20 +21,19 @@
 --      anything else goes to the outside.
 -- Every host operation is written into the log before the next (`a_op`), so
 -- the log plays back to the same run (`replay`).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Prim.Native.Nat use suc, zero, ℕ
 from native.Bool use eqb, ltb
 from native.List use get_or, length
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
-from uar.Uar.Io use
-    HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, emit_accepted, full, gone,
+from uar.Uar.Io use HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, full, gone,
     host_invalid, injected, not_running, send_stopped, shut_down, tick_idle, tick_progress,
     tick_stopped, wrong_runtime
 from uar_refine.Actors use CActors
 from uar_refine.Kernel use CAcc, CState, CWorker, Config, c_dead, c_is_live
-from uar_refine.Operate use COp, c_op_advance, c_op_drain, c_op_inject, c_op_tick, c_operate, c_perform, c_play
+from uar_refine.Operate use COp, c_op_advance, c_op_drain, c_op_inject, c_op_tick, c_operate,
+    c_perform
 from uar_refine.Watch use Shape
 
 -- ── What the adapter handles ────────────────────────────────────────────────

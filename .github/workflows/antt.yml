@@ -219,7 +219,11 @@ jobs:
             uar_refine.Scenarios.t17-sends \
             uar_refine.Scenarios.t19-told \
             uar_refine.Supervised.t07-kinds \
-            uar_refine.Supervised.t18-ends
+            uar_refine.Supervised.t18-ends \
+            uar_refine.Adapted.replay \
+            uar_refine.Adapting.t20-due \
+            uar_refine.Adapting.t21-discarded \
+            uar_refine.Adapting.t23-latest
           do
             rattle/antt/target/release/antt-core --allow-native-ext nat --show "$name" "$ANTT_CACHE_DIR" > "$RUNNER_TEMP/recheck.log"
             verdict=$(tail -n 1 "$RUNNER_TEMP/recheck.log")

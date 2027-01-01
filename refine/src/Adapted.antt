@@ -13,19 +13,18 @@
 --   or is counted as dropped; one with the policy `latest` leaves no other
 --   waiting input of its key with that policy.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
-from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.Bool use eqb, ltb
 from native.List use length, length-append
 from std.Bool use Bool, cond, false, true, true≢false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from uar_refine.Actors use CActors
-from uar_refine.Adapter use
-    AState, Ask, Deadline, Inbound, Policy, Reply, Round, a_drain, a_fire, a_fire_due,
-    a_fire_each, a_fire_one, a_flush, a_flush_each, a_flush_one, a_hold, a_inject, a_keeps,
-    a_live, a_op, a_busy, a_others, a_others_one, a_outs, a_read_each, a_read_one, a_replies, a_reply_each,
-    a_reply_one, a_round, a_rounds, a_start, a_take_by, a_take_each, a_ticks, a_told, a_took, ask_deadline,
-    ask_out, drop, keep, latest
+from uar_refine.Adapter use AState, Ask, Deadline, Inbound, Policy, Reply, Round, a_fire, a_fire_due,
+    a_fire_each, a_fire_one, a_flush, a_flush_each, a_flush_one, a_hold, a_inject, a_keeps, a_live,
+    a_op, a_busy, a_others, a_others_one, a_outs, a_read_each, a_read_one, a_replies, a_reply_each,
+    a_reply_one, a_round, a_rounds, a_start, a_take_by, a_take_each, a_ticks, a_told, a_took,
+    ask_deadline, ask_out, drop, keep, latest
 from uar_refine.Kernel use CAcc, CState, Config
 from uar_refine.Operate use COp, c_op_advance, c_op_drain, c_op_inject, c_op_tick, c_perform, c_play
 from uar_refine.Watch use Shape
