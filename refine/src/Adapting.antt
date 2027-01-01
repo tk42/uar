@@ -7,7 +7,7 @@
 -- any other output goes to the outside.
 from Prim.Native.Nat use ℕ, ◌-◌
 from native.List use length
-from std.List use List, [], ◌++◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use refl, ◌≡◌
 from native.Bool use eqb, ltb
 from std.Bool use cond
