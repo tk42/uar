@@ -1,0 +1,421 @@
+-- The tests of the host adapter (docs/design.md, section 12.1: T-20, T-21
+-- and T-23), as rounds of the adapter of Adapter.antt, computed. Each
+-- statement holds by `refl`. T-22 is the theorem `replay` of Adapted.antt.
+--
+-- Outputs are numbers. An output of 100 or more asks for a deadline at the
+-- time `o - 100`, with the message 7, for the generation 0 of the worker 0;
+-- any other output goes to the outside.
+from Prim.Native.Nat use ℕ, ◌-◌
+from native.List use length
+from std.List use List, [], ◌++◌
+from std.Path use refl, ◌≡◌
+from native.Bool use eqb, ltb
+from std.Bool use cond
+from uar.Uar.Host use StepAnswer, answer_fail, answer_next
+from uar.Uar.Io use fits, fits_step, is_init_result, is_step_result, outcome
+from uar.Uar.Running use is_stopping
+from uar.Uar.Types use choose, classify, is_live, is_none, is_running_stage, is_stopped, permanent,
+    pos, wants
+from uar_refine.Actors use CCall, c_apply, c_begins, c_body, c_call_emit, c_call_input,
+    c_init_result, c_reply, c_run, c_step_result, c_tick, c_tick_inputs, c_tick_out
+from uar_refine.Adapter use AState, Ask, Inbound, Policy, Round, a_busy, a_fire_due, a_fire_each,
+    a_fire_one, a_flush_each, a_flush_one, a_gen_of, a_hold, a_is, a_keeps, a_op, a_others,
+    a_others_one, a_outs, a_read_each, a_read_one, a_reply_each, a_reply_one, a_rounds, a_sent_ok,
+    a_start, a_take_by, a_take_each, a_taken, a_ticks, ask_deadline, ask_out, drop, keep, latest
+from uar_refine.Declared use c_copies, c_start
+from uar_refine.Escalate use c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower,
+    c_lower_from, c_notify_all, c_say_decided, c_say_sup_exited, c_terminate
+from uar_refine.Kernel use Config, c_deliver, c_deliver_life, c_deliver_live, c_deliver_phase,
+    c_downs, c_end_down, c_end_generation, c_end_if_live, c_end_list, c_enqueue, c_gen_ok, c_halt,
+    c_has, c_is_live, c_miss, c_remove, c_stop, c_wake, countdown
+from uar_refine.Operate use c_after, c_answers, c_operate, c_perform, c_play
+from uar_refine.Ops use c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping,
+    c_idle, c_inject, c_injected, c_shut_out, c_shut_result, c_shutdown
+from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, c_recent, c_start_node
+from uar_refine.Restart use c_empties, c_raise, c_raise_from, c_say_sup_restarted, c_start_below,
+    c_start_subtree, c_start_worker, c_unless_stopped
+from uar_refine.Tick use CEvent, c_allowed, c_allowed_life, c_begin_life, c_begin_pick,
+    c_begin_ready, c_begin_slot, c_better, c_ctx_emit, c_ctx_send, c_down, c_end_active, c_end_phase,
+    c_end_stopping, c_first, c_has_pending, c_in_step_of, c_is_running, c_least_slot, c_message,
+    c_next_event, c_put_life, c_settle, c_settle_life, c_sidle, c_step, c_tick_begin, c_tick_end,
+    c_tick_end_at, c_tick_end_of
+from uar_refine.Watch use Shape, c_notify, c_notify_each, c_notify_life, c_notify_one, c_notify_slot,
+    c_put_slot, c_with_slot, upto
+from uar_refine.Scenarios use Act, ok0
+
+abbrev pub read : ℕ → Ask ℕ ℕ
+read o = cond (ltb o 100) (ask_out o) (ask_deadline (record { worker = 0; gen = 0; due = o - 100; msg = 7 }))
+
+abbrev pub cfga : List ℕ → Config
+cfga caps = record { rid = 0; caps = caps; seq_max = 100; time_max = 100 }
+
+abbrev pub sha : Shape
+sha = record {
+  watches = [ [], [] ];
+  gen_max = 9;
+  parents = [ 0, 0 ];
+  ancestors = [ [] ];
+  worker_modes = [ permanent, permanent ];
+  sup_modes = [ permanent ];
+  max_restarts = [ 5 ];
+  windows = [ 10 ];
+  k_out = 4
+}
+
+-- The message 1 asks for a deadline at 5; the message 7 (the deadline)
+-- hands out 70; the message 2 fails; the message 9 (a reply) hands out 90.
+abbrev pub clock_on : ℕ → ℕ → List (CCall ℕ ℕ) × StepAnswer ℕ ℕ
+clock_on st m =
+    cond (eqb m 1) ([ c_call_emit 105 ], answer_next st)
+      (cond (eqb m 2) ([], answer_fail 3)
+        (cond (eqb m 7) ([ c_call_emit 70 ], answer_next st)
+          (cond (eqb m 9) ([ c_call_emit 90 ], answer_next st) ([], answer_next st))))
+
+abbrev pub clock_step : ℕ → ℕ → CEvent ℕ ℕ → List (CCall ℕ ℕ) × StepAnswer ℕ ℕ
+clock_step w st (c_message m) = clock_on st m
+clock_step w st (c_down v g r) = ([], answer_next st)
+
+abbrev pub clock : Act
+clock = record { on_init = ok0; on_step = clock_step }
+
+abbrev pub rounds : List ℕ → List (Round ℕ) → AState ℕ ℕ ℕ ℕ
+rounds caps rs = a_rounds (cfga caps) sha c_first clock read 5 2 rs (a_start (c_start 2 1))
+
+abbrev pub input : Policy → ℕ → ℕ → ℕ → Inbound ℕ
+input p key w m = record { policy = p; key = key; worker = w; msg = m }
+
+abbrev pub wait : ℕ → Round ℕ
+wait dt = record { dt = dt; replies = []; inbound = [] }
+
+abbrev pub given : List (Inbound ℕ) → Round ℕ
+given is = record { dt = 0; replies = []; inbound = is }
+
+-- ── T-20: deadlines ─────────────────────────────────────────────────────────
+
+-- set at the time 0 for the time 5; the clock goes 2, 2, then 1
+abbrev pub t20 : List (Round ℕ)
+t20 = [ given [ input keep 0 0 1 ], wait 2, wait 2 ]
+
+-- not before the time 5: at the time 4 nothing has come, and the deadline
+-- waits in the table
+pub t20-early : (rounds [ 4, 4 ] t20).sent ≡ []
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t20-early = refl
+
+pub t20-waits : length (rounds [ 4, 4 ] t20).deadlines ≡ 1
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t20-waits = refl
+
+-- at the time 5 it comes, and the worker hands out 70
+pub t20-due : (rounds [ 4, 4 ] (t20 ++ [ wait 1 ])).sent ≡ [ 70 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t20-due = refl
+
+-- if the generation that set it ends first, it never comes, and it is gone
+-- from the table
+pub t20-ended : (rounds [ 4, 4 ] (t20 ++ [ given [ input keep 0 0 2 ], wait 1, wait 1 ])).sent ≡ []
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t20-ended = refl
+
+pub t20-gone : length (rounds [ 4, 4 ] (t20 ++ [ given [ input keep 0 0 2 ], wait 1, wait 1 ])).deadlines ≡ 0
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t20-gone = refl
+
+-- ── T-21: a reply after a restart ───────────────────────────────────────────
+
+-- the worker 0 fails and is restarted; then the reply for its generation 0
+-- comes
+abbrev pub t21 : List (Round ℕ)
+t21 = [ given [ input keep 0 0 2 ], record { dt = 0; replies = [ record { worker = 0; gen = 0; msg = 9 } ]; inbound = [] } ]
+
+-- it does not reach the new generation, and it is recorded as discarded
+pub t21-not-taken : (rounds [ 4, 4 ] t21).sent ≡ []
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t21-not-taken = refl
+
+pub t21-discarded : length (rounds [ 4, 4 ] t21).discarded ≡ 1
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t21-discarded = refl
+
+-- a reply for the live generation is taken
+pub t21-live : (rounds [ 4, 4 ] [ given [ input keep 0 0 0 ], record { dt = 0; replies = [ record { worker = 0; gen = 0; msg = 9 } ]; inbound = [] } ]).sent ≡ [ 90 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t21-live = refl
+
+-- ── T-23: more inputs than fit ──────────────────────────────────────────────
+
+-- The worker 1 holds one message, and nothing runs: the ticks are 0.
+abbrev pub still : List (Round ℕ) → AState ℕ ℕ ℕ ℕ
+still rs = a_rounds (cfga [ 4, 1 ]) sha c_first clock read 0 2 rs (a_start (c_start 2 1))
+
+-- keep: three inputs, room for two to wait; one is taken, one waits, one is
+-- counted
+pub t23-keep-waits : length (still [ given [ input keep 0 1 11, input keep 0 1 12, input keep 0 1 13 ] ]).held ≡ 1
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t23-keep-waits = refl
+
+pub t23-keep-counted : (still [ given [ input keep 0 1 11, input keep 0 1 12, input keep 0 1 13 ] ]).dropped ≡ 1
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t23-keep-counted = refl
+
+-- latest: 12 replaces 11 before it is tried, and is taken; 13 comes when
+-- the mailbox is full, and waits alone
+pub t23-latest : (still [ given [ input latest 5 1 11, input latest 5 1 12 ], given [ input latest 5 1 13 ] ]).held ≡ [ input latest 5 1 13 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t23-latest = refl
+
+-- drop: what does not fit is counted and gone
+pub t23-drop-counted : (still [ given [ input drop 0 1 11, input drop 0 1 12, input drop 0 1 13 ] ]).dropped ≡ 2
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t23-drop-counted = refl
+
+pub t23-drop-gone : length (still [ given [ input drop 0 1 11, input drop 0 1 12, input drop 0 1 13 ] ]).held ≡ 0
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping
+t23-drop-gone = refl
