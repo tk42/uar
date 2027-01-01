@@ -3,7 +3,8 @@
 -- 契約は、refine/ の手続き(`uar_refine.Kernel` など)に対して述べる。その手続きが Phase 1 の
 -- モデルと一致することは refine/ で証明してある(docs/phase2.md)。ここでは、契約が引く
 -- 名前を取り込む。新しく定義するのは、契約の `requires` が使う世代の上限の述語(`gens`、
--- `gens_le`)と、操作の列の tick にアクターを渡す `with_actors` だけである。
+-- `gens_le`)と、ワーカーの段階を読む `stage_of` と、ホスト操作(`HostOp`)と、それにアクターを
+-- 渡して refine/ の操作にする `c_op_of` と `with_actors` と、例のアクターの `relay` だけである。
 pub from native.List use drop, get_or, replicate
 pub from uar.Uar.Io use
     EmitResult, HostOut, Outcome, SendResult, StepResult, accepted, adv_ok, adv_stopped,
@@ -66,10 +67,37 @@ unfoldable pub gens_le : ℕ → List ℕ → Bool
 gens_le m [] = true
 gens_le m (g ∷ gs) = cond (ltb m g) false (gens_le m gs)
 
--- 操作の列の各 tick に、アクター `act` を渡す。Rattle の操作(`Op`)は、契約からは、アクターを
--- 受け取って refine/ の操作(`COp`)になる関数に見える。
+-- ワーカーの生存の段階。生存していなければ created とする。refine/ の c_notify_life と c_deliver_live は
+-- 段階を `c_live` から取り出して渡す。Rattle の側は段階をコピーせず、その場で読むので、契約はこれで
+-- 述べる。生存していないときの created は、実行キューを変えない(c_wake)。
+unfoldable pub stage_of : {Msg St Code : Type 0} → CLife Msg St Code → Stage St
+stage_of c_none = created
+stage_of (c_live stg mb sl) = stg
+
+-- ホスト操作。tick はアクターを持たない。Rattle の操作(`Op`)は、契約からはこれに見える。
+pub data HostOp (Msg : Type 0) : Type 0 where
+  do_tick : HostOp Msg
+  do_advance : ℕ → HostOp Msg
+  do_inject : ℕ → ℕ → Msg → HostOp Msg
+  do_drain : HostOp Msg
+  do_shutdown : HostOp Msg
+
+-- ホスト操作に、tick ならアクター `act` を渡して、refine/ の操作にする。
+unfoldable pub c_op_of : {Msg Out St Code : Type 0} → CActors Msg Out St Code → HostOp Msg → COp Msg Out St Code
+c_op_of act do_tick = c_op_tick act
+c_op_of act (do_advance dt) = c_op_advance dt
+c_op_of act (do_inject r w m) = c_op_inject r w m
+c_op_of act do_drain = c_op_drain
+c_op_of act do_shutdown = c_op_shutdown
+
+-- 操作の列の各 tick に、アクター `act` を渡す。
 unfoldable pub with_actors :
-    {Msg Out St Code : Type 0} → CActors Msg Out St Code → List (CActors Msg Out St Code → COp Msg Out St Code)
-    → List (COp Msg Out St Code)
+    {Msg Out St Code : Type 0} → CActors Msg Out St Code → List (HostOp Msg) → List (COp Msg Out St Code)
 with_actors act [] = []
-with_actors act (o ∷ os) = o act ∷ with_actors act os
+with_actors act (o ∷ os) = c_op_of act o ∷ with_actors act os
+
+-- 例のアクター `Relay`(src/lib.rt)の呼び出し。メッセージは runtime 0 のワーカー 0 へそのまま送り、
+-- 終了の知らせには何もしない。
+unfoldable pub relay : {Msg Out Code : Type 0} → CEvent Msg Code → List (CCall Msg Out)
+relay (c_message m) = [ c_call_send (c_addr 0 0) m ]
+relay (c_down x g r) = []

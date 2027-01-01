@@ -7,22 +7,22 @@ from RattleGenerated.Prelude use ThisTarget
 mod Operate ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ
-from native.List use get_or, set
+from native.List use drop, get_elem?, get_or, set
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Option use Option
+from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from uar.Uar.Host use
     InitAnswer, StepAnswer, answer_err, answer_fail, answer_next, answer_ok, answer_stop
 from uar.Uar.Io use
     EmitResult, HostOut, SendResult, StepResult, fail, init_err, init_ok, next, stop_self, tick_idle,
     tick_progress, tick_stopped
-from uar.Uar.Types use Phase, StopReason, active, stopped, stopping
-from uar_refine.Kernel use CAcc, CDest, CObs, CState, CWorker, Config, c_dead
+from uar.Uar.Types use Phase, Reason, StopReason, active, stopped, stopping
+from uar_refine.Kernel use CAcc, CDest, CObs, CState, CWorker, Config, c_addr, c_dead
 from uar_refine.Ops use CResult, c_advance, c_drain, c_fresh, c_inject, c_shutdown
 from uar_refine.Tick use
-    CEvent, CInternal, CStepInput, c_ctx_emit_in, c_ctx_send_in, c_done, c_emit_result,
-    c_invalid, c_no_step, c_send_result, c_start_init, c_start_step, c_step, c_tick_begin,
+    CEvent, CInternal, CStepInput, c_ctx_emit_in, c_ctx_send_in, c_done, c_down, c_emit_result,
+    c_invalid, c_message, c_no_step, c_send_result, c_start_init, c_start_step, c_step, c_tick_begin,
     c_tick_begin_in, c_tick_end_in
 from uar_refine.Watch use Shape
 from uar_refine.Actors use
@@ -31,7 +31,8 @@ from uar_refine.Actors use
 from uar_refine.Operate use
     COp, c_after, c_answers, c_op_advance, c_op_drain, c_op_inject, c_op_shutdown, c_op_tick,
     c_operate, c_perform, c_play
-from Rattle.uar_kernel.specs use gens, with_actors
+from Rattle.uar_kernel.specs use
+    HostOp, c_op_of, gens, do_advance, do_drain, do_inject, do_shutdown, do_tick, relay, with_actors
 from Rattle.uar_kernel.crate.proofs.Supervision use append-nil
 
 -- ── 世代の列 ────────────────────────────────────────────────────────────────
@@ -100,6 +101,21 @@ pub body-cons :
     → c_body (x ∷ xs) r ≡ c_call_input x ∷ c_body xs r
 unfolding c_body
 body-cons x xs r = refl
+
+-- Rattle の側は、呼び出しの列を `get(0)` で見てから `remove(0)` で先頭を取り出す。その形の式。
+pub body-empty :
+    {Msg Out St Code : Type 0} (l : List (CCall Msg Out)) (r : StepResult St Code)
+    → get_elem? l 0 ≡ none → c_body l r ≡ [ c_tick_end_in r ]
+unfolding c_body
+body-empty [] r h = refl
+body-empty (x ∷ xs) r h = absurd grind
+
+pub body-head :
+    {Msg Out St Code : Type 0} (l : List (CCall Msg Out)) (e : CCall Msg Out) (r : StepResult St Code)
+    → get_elem? l 0 ≡ some e → c_body l r ≡ c_call_input e ∷ c_body (drop 1 l) r
+unfolding c_body
+body-head [] e r h = absurd grind
+body-head (x ∷ xs) e r h = grind
 
 pub reply-start_init :
     {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (w g : ℕ)
@@ -341,13 +357,67 @@ unfolding c_answers
 answers-cons cfg sh cp op ops a = refl
 
 pub with_actors-nil :
-    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors act [] ≡ []
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors {Msg = Msg} act [] ≡ []
 unfolding with_actors
 with_actors-nil act = refl
 
 pub with_actors-cons :
-    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code)
-    (o : CActors Msg Out St Code → COp Msg Out St Code) (os : List (CActors Msg Out St Code → COp Msg Out St Code))
-    → with_actors act (o ∷ os) ≡ o act ∷ with_actors act os
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (o : HostOp Msg) (os : List (HostOp Msg))
+    → with_actors act (o ∷ os) ≡ c_op_of act o ∷ with_actors act os
 unfolding with_actors
 with_actors-cons act o os = refl
+
+-- Rattle の側は、操作の列を `get(0)` で見てから `remove(0)` で先頭を取り出す。その形の式。
+pub with_actors-empty :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (l : List (HostOp Msg))
+    → get_elem? l 0 ≡ none → with_actors act l ≡ []
+unfolding with_actors
+with_actors-empty act [] h = refl
+with_actors-empty act (o ∷ os) h = absurd grind
+
+pub with_actors-head :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (l : List (HostOp Msg)) (o : HostOp Msg)
+    → get_elem? l 0 ≡ some o → with_actors act l ≡ c_op_of act o ∷ with_actors act (drop 1 l)
+unfolding with_actors
+with_actors-head act [] o h = absurd grind
+with_actors-head act (x ∷ xs) o h = grind
+
+-- ホスト操作にアクターを渡す式。
+pub op_of-tick :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → c_op_of act do_tick ≡ c_op_tick act
+unfolding c_op_of
+op_of-tick act = refl
+
+pub op_of-advance :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (dt : ℕ)
+    → c_op_of act (do_advance dt) ≡ c_op_advance dt
+unfolding c_op_of
+op_of-advance act dt = refl
+
+pub op_of-inject :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (r w : ℕ) (m : Msg)
+    → c_op_of act (do_inject r w m) ≡ c_op_inject r w m
+unfolding c_op_of
+op_of-inject act r w m = refl
+
+pub op_of-drain :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → c_op_of act do_drain ≡ c_op_drain
+unfolding c_op_of
+op_of-drain act = refl
+
+pub op_of-shutdown :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → c_op_of act do_shutdown ≡ c_op_shutdown
+unfolding c_op_of
+op_of-shutdown act = refl
+
+-- 例のアクター `Relay` の呼び出し。
+pub relay-message :
+    {Msg Out Code : Type 0} (m : Msg)
+    → relay {Out = Out} {Code = Code} (c_message m) ≡ [ c_call_send (c_addr 0 0) m ]
+unfolding relay
+relay-message m = refl
+
+pub relay-down :
+    {Msg Out Code : Type 0} (x g : ℕ) (r : Reason Code) → relay {Msg = Msg} {Out = Out} (c_down x g r) ≡ []
+unfolding relay
+relay-down x g r = refl

@@ -2,21 +2,23 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌≤◌
 from native.List use length, replicate, take
-from std.Path use ◌≡◌
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from uar_refine.Kernel use c_empty, c_remove, c_sdead
 from uar_refine.Policy use c_recent
 from uar_refine.Declared use c_new_sup, c_new_worker
 from uar_refine.Watch use upto
 use Rattle.uar_kernel.crate.given as given
+from Rattle.uar_kernel.crate.contracts use new_workers-Generics
 from Rattle.uar_kernel.crate.given use
     downs-given, empties-given, new_queue-given, new_sups-given, new_workers-given, recent-given,
     remove-given
 
 -- end_down は `k` を1つずつ減らして自分を呼ぶ。
-abbrev pub impl-Acc-end_down-size {𝓁} : given.impl-Acc-end_down-size-type {𝓁}
-impl-Acc-end_down-size self k r = k
+abbrev pub impl-Acc-M-O-S-end_down-size {𝓁} : given.impl-Acc-M-O-S-end_down-size-type {𝓁}
+impl-Acc-M-O-S-end_down-size M O S M-Drop O-Drop S-Drop self k r = k
 
 -- 読んだところまでの実行キューから `w` を取り除いたものが `kept` である。
 abbrev pub remove {𝓁} : remove-given {𝓁, _}
@@ -50,14 +52,14 @@ recent = record {
 }
 
 -- 位置を数え下ろす再帰(notify_up、start_below、live_below)の大きさは、その位置である。
-abbrev pub impl-Acc-2-notify_up-size {𝓁} : given.impl-Acc-2-notify_up-size-type {𝓁}
-impl-Acc-2-notify_up-size self cfg sh k x g r = k
+abbrev pub impl-Acc-M-O-S-2-notify_up-size {𝓁} : given.impl-Acc-M-O-S-2-notify_up-size-type {𝓁}
+impl-Acc-M-O-S-2-notify_up-size M O S M-Drop O-Drop S-Drop self cfg sh k x g r = k
 
-abbrev pub impl-Acc-3-start_below-size {𝓁} : given.impl-Acc-3-start_below-size-type {𝓁}
-impl-Acc-3-start_below-size self sh s k = k
+abbrev pub impl-Acc-M-O-S-3-start_below-size {𝓁} : given.impl-Acc-M-O-S-3-start_below-size-type {𝓁}
+impl-Acc-M-O-S-3-start_below-size M O S M-Drop O-Drop S-Drop self sh s k = k
 
-abbrev pub impl-Kernel-5-live_below-size {𝓁} : given.impl-Kernel-5-live_below-size-type {𝓁}
-impl-Kernel-5-live_below-size self sh s k out = k
+abbrev pub impl-Kernel-M-O-S-5-live_below-size {𝓁} : given.impl-Kernel-M-O-S-5-live_below-size-type {𝓁}
+impl-Kernel-M-O-S-5-live_below-size M O S M-Drop O-Drop S-Drop self sh s k out = k
 
 -- 末尾から1つずつ取り出す再帰(raise、lower)の大きさは、列の長さである。
 abbrev pub raise-size {𝓁} : given.raise-size-type {𝓁}
@@ -67,30 +69,30 @@ abbrev pub lower-size {𝓁} : given.lower-size-type {𝓁}
 lower-size sh s sups = length sups.old
 
 -- 列を前から読む再帰(end_list、notify_all、climb)の大きさは、残りの長さである。
-abbrev pub impl-Acc-5-end_list-size {𝓁} : given.impl-Acc-5-end_list-size-type {𝓁}
-impl-Acc-5-end_list-size self k i r = length k.now - i
+abbrev pub impl-Acc-M-O-S-5-end_list-size {𝓁} : given.impl-Acc-M-O-S-5-end_list-size-type {𝓁}
+impl-Acc-M-O-S-5-end_list-size M O S M-Drop O-Drop S-Drop self k i r = length k.now - i
 
-abbrev pub impl-Acc-5-notify_all-size {𝓁} : given.impl-Acc-5-notify_all-size-type {𝓁}
-impl-Acc-5-notify_all-size self cfg sh k i = length k.now - i
+abbrev pub impl-Acc-M-O-S-5-notify_all-size {𝓁} : given.impl-Acc-M-O-S-5-notify_all-size-type {𝓁}
+impl-Acc-M-O-S-5-notify_all-size M O S M-Drop O-Drop S-Drop self cfg sh k i = length k.now - i
 
-abbrev pub impl-Acc-5-climb-size {𝓁} : given.impl-Acc-5-climb-size-type {𝓁}
-impl-Acc-5-climb-size self cfg sh s above i = length above.now - i
+abbrev pub impl-Acc-M-O-S-5-climb-size {𝓁} : given.impl-Acc-M-O-S-5-climb-size-type {𝓁}
+impl-Acc-M-O-S-5-climb-size M O S M-Drop O-Drop S-Drop self cfg sh s above i = length above.now - i
 
 -- least_from は、watch する位置の列を1つずつ進めて自分を呼ぶ。
 abbrev pub least_from-size {𝓁} : given.least_from-size-type {𝓁}
 least_from-size watched i slots = length watched.now - i
 
--- 呼び出しの列と操作の列を前から読む再帰(run_body、play_from)の大きさは、残りの長さである。
-abbrev pub impl-Acc-7-run_body-size {𝓁} : given.impl-Acc-7-run_body-size-type {𝓁}
-impl-Acc-7-run_body-size self cfg sh calls i r = length calls.now - i
+-- 呼び出しの列と操作の列の先頭を取り出す再帰(run_body、play_from)の大きさは、列の長さである。
+abbrev pub impl-Acc-M-O-S-7-run_body-size {𝓁} : given.impl-Acc-M-O-S-7-run_body-size-type {𝓁}
+impl-Acc-M-O-S-7-run_body-size M O S M-Drop O-Drop S-Drop self cfg sh calls r = length calls
 
-abbrev pub impl-Acc-8-play_from-size {𝓁} : given.impl-Acc-8-play_from-size-type {𝓁}
-impl-Acc-8-play_from-size A A-Actors self cfg sh act ops i outs = length ops.now - i
+abbrev pub impl-Acc-M-O-S-8-play_from-size {𝓁} : given.impl-Acc-M-O-S-8-play_from-size-type {𝓁}
+impl-Acc-M-O-S-8-play_from-size M O S M-Drop O-Drop S-Drop A A-Actors self cfg sh act ops outs = length ops
 
 -- 最初の状態の部品(new_workers、new_sups、new_queue)。作った列は、数えた個数の複製か、位置の列
 -- である。
-abbrev pub new_workers {𝓁} : new_workers-given {𝓁, _}
-new_workers = record {
+abbrev pub new_workers {𝓁} : (generics : new_workers-Generics {𝓁}) → new_workers-given {𝓁, _} generics
+new_workers generics = record {
   loop-count = λ now. (now.made ≡ replicate now.count (c_new_worker now.n)) × (now.count ≤ now.n);
   loop-count-measure = λ now. now.n - now.count;
 }
@@ -106,3 +108,16 @@ new_queue = record {
   loop-count = λ now. (now.queue ≡ upto now.count) × (now.count ≤ now.n);
   loop-count-measure = λ now. now.n - now.count;
 }
+
+-- 列の長さは、その要素をどう読むかによらない。`run_body` と `play_from` の大きさは、メッセージの型
+-- `M` を含む列の長さである。`M` が `&mut` を含むかもしれないので、大きさがそれの最後の値に
+-- よらないこと(`-settled`)を示す。列を読むのは要素ごとの `map` なので、長さは同じである。
+map-length : {A B : Type 0} (f : A → B) (l : List A) → length (map f l) ≡ length l
+map-length f [] = refl
+map-length f (x ∷ xs) = ap suc (map-length f xs)
+
+pub impl-Acc-M-O-S-7-run_body-size-settled {𝓁} : given.impl-Acc-M-O-S-7-run_body-size-settled-goal {𝓁} impl-Acc-M-O-S-7-run_body-size
+impl-Acc-M-O-S-7-run_body-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)
+
+pub impl-Acc-M-O-S-8-play_from-size-settled {𝓁} : given.impl-Acc-M-O-S-8-play_from-size-settled-goal {𝓁} impl-Acc-M-O-S-8-play_from-size
+impl-Acc-M-O-S-8-play_from-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)

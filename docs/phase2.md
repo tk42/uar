@@ -2,7 +2,7 @@
 
 Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモデル(`proofs/`)の手続きと一致することを証明する段階である(設計書 §14.3)。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2027-01-01):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)と、ホストから見た tick(§3.3)について、その層とモデルの一致を証明した。ホスト操作の列(モデルの `play` と `answers`)についても一致を証明した。これで、モデルの手続きとホスト操作はすべて `refine/` にある。さらに、モデルの上限の不変条件(I-1、I-11)と、操作の後はステップの外で Stopping でないことを、Kernel が到達する状態に移した。数で宣言した木(`Decl`)から、モデルの仕様(`Spec`)、番号付け(`Frame`)、整形式性(`WellFormed`)、Kernel の初期状態を作った。検査を通る宣言ならどれでも、これらについて一致と上限が成り立つことを示した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick の入力の4つと、ホスト操作の5つ(tick、advance、inject、drain、shutdown)と、ホスト操作の列を書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.5)。アクターは trait の実装として渡し、公理は使っていない(§2.5)。Kernel の最初の状態を作る関数を書き、そこから操作の列を行うとき、操作の `requires` が契約から出ることを示した。停止しないメソッドを持つアクターが検証済みビルドで拒否されることも確かめた(設計書 §12.1 の T-12。§2.6)。
+**状態(2027-01-01):** 数の表現を決めた。実装とモデルの間に置く層(`refine/`)を作り、手続きの3つ(deliver、endGeneration、halt。Core Semantics §4.2、§4.3、§4.7)と、tick を除くホスト操作の4つ(advance、inject、drain、shutdown。§3.3)と、notify(§4.4)、startWorker と startSubtree(§4.5)、decide と escalate(§4.6)、terminate(§4.7)と、tick の入力の4つ(TickBegin、CtxSend、CtxEmit、TickEnd。§5.1〜§5.3)と、ホストから見た tick(§3.3)について、その層とモデルの一致を証明した。ホスト操作の列(モデルの `play` と `answers`)についても一致を証明した。これで、モデルの手続きとホスト操作はすべて `refine/` にある。さらに、モデルの上限の不変条件(I-1、I-11)と、操作の後はステップの外で Stopping でないことを、Kernel が到達する状態に移した。数で宣言した木(`Decl`)から、モデルの仕様(`Spec`)、番号付け(`Frame`)、整形式性(`WellFormed`)、Kernel の初期状態を作った。検査を通る宣言ならどれでも、これらについて一致と上限が成り立つことを示した。Rattle の側では、Core Semantics §4 の手続きのすべて(deliver、endGeneration、halt、notify、startWorker、startSubtree、decide、escalate、terminate)と、tick の入力の4つと、ホスト操作の5つ(tick、advance、inject、drain、shutdown)と、ホスト操作の列を書き、それぞれの契約を `refine/` の対応する手続きに対して述べて、VM でビルドと証明が通った(§2.1〜§2.5)。アクターは trait の実装として渡し、公理は使っていない(§2.5)。Kernel の最初の状態を作る関数を書き、そこから操作の列を行うとき、操作の `requires` が契約から出ることを示した。停止しないメソッドを持つアクターが検証済みビルドで拒否されることも確かめた(設計書 §12.1 の T-12。§2.6)。Kernel を、メッセージ、出力、アクターの状態の型についてジェネリックにした。境界は `Drop` だけで、メッセージと状態はコピーせずに動かす(§2.7)。
 
 ## 1. 決めたこと
 
@@ -275,7 +275,7 @@ T-12(停止しないステップを持つアクターは、検証済みのビル
 
 **`refine/` を Rattle の論理に取り込む。** モデル(`proofs/src`)と `refine/src` を、それぞれ AnTT のライブラリ(`runtime/logic/model`、`runtime/logic/refine`)にし、`rattle_logic` で論理に加えた(`runtime/logic/BUILD.bazel`)。`refine/` の `nat` 拡張はそのまま受け入れられた。上流の論理のライブラリも同じ拡張を使っている。Bazel の側のプロジェクトファイルは、mount の相対パスだけが `refine/antt-project.json` と違う。`src/` は `spike/rattle/vm.sh sync` が写す。`main` の `312d4ff` の `refine/`(`Ops.antt`、`Host.antt` を含む)で論理を作り直しても通った。
 
-**状態の型。** Rattle の構造体と enum に `impl Model` を付け、契約からは `refine/` の型に見えるようにした。`Kernel` は `CState ℕ ℕ ℕ ℕ`、`Worker` は `CWorker`、`Life` は `CLife`、`Slot` は `CSlot`、`Config` は `Config`、`Dest` は `CDest` である。`Phase`、`Stage`、`Reason`、`StopReason` はモデルの型(`uar.Uar.Types`)に、`SendResult` は `uar.Uar.Io` の型に見える。メッセージ、出力、アクターの状態、失敗の理由のコードは、どれも `u64` に固定した。`Vec<T>` は列に見え、`Vec` の要素の書き換えは `native.List.set` で述べられる(上流の `LendsAt`)。これは `refine/` が使う `set` と同じである。
+**状態の型。** Rattle の構造体と enum に `impl Model` を付け、契約からは `refine/` の型に見えるようにした。`Kernel` は `CState ℕ ℕ ℕ ℕ`、`Worker` は `CWorker`、`Life` は `CLife`、`Slot` は `CSlot`、`Config` は `Config`、`Dest` は `CDest` である。`Phase`、`Stage`、`Reason`、`StopReason` はモデルの型(`uar.Uar.Types`)に、`SendResult` は `uar.Uar.Io` の型に見える。メッセージ、出力、アクターの状態、失敗の理由のコードは、どれも `u64` に固定した(§2.7 で、失敗の理由のコードのほかはジェネリックにした)。`Vec<T>` は列に見え、`Vec` の要素の書き換えは `native.List.set` で述べられる(上流の `LendsAt`)。これは `refine/` が使う `set` と同じである。
 
 **契約。**
 
@@ -594,17 +594,87 @@ trait のメソッドに `spec` を書けば、すべての実装に停止を課
 
 **ビルドの時間**(2 vCPU)。`main` の `refine/`(`c_start` を含む)で論理を作り直した最初のビルドは 119.4 秒だった(上のゴールが1つ残って失敗)。`upto-zero` を足した後のビルドは 45.4 秒、最後のビルドは 51.8 秒だった。`refine/` は変えていない。
 
+### 2.7 Rattle の側: ジェネリックな Kernel
+
+§2.1〜§2.6 では、メッセージ、出力、アクターの状態、失敗の理由のコードを、どれも `u64` に固定していた。`runtime/kernel/src/lib.rt` の Kernel を、メッセージの型 `M`、出力の型 `O`、アクターの状態の型 `S` についてジェネリックにした(設計書 §8.1)。失敗の理由のコードは `u64` のままである。VM でビルドし、契約の証明まで通った。`refine/` と、モデル(`proofs/`)は変えていない。`refine/` の手続きは、もともと `Msg Out St Code` についてジェネリックなので、契約はその型引数に Rattle の型引数を渡す形になった。
+
+**型引数と境界。** 型は `Kernel<M, O, S>`、`Acc<M, O, S>`、`Outcome<M, O, S>`、`Step<M, O, S>`、`Internal<M, O, S>`、`Input<M, O, S>`、`Worker<M, S>`、`Life<M, S>`、`Stage<S>`、`SendResult<M>`、`HostOut<M, O>`、`Event<M>`、`EmitResult<O>`、`StepResult<S>`、`InitAnswer<S>`、`StepAnswer<S>`、`Call<M, O>`、`Op<M>` である。trait は `Actors<M, O, S>` にした(型引数で渡す。上流の文書は、関連型より型引数を勧めている。`docs/REFERENCE.md`「Other rules」)。Kernel の手続きの境界は `M: Drop, O: Drop, S: Drop` だけである。
+
+- **`Drop` が要る理由。** 上流の Rattle では、`Drop` を持たない型は線形で、値を使い切らずにスコープから出すと拒否される。ジェネリックなコードが `T` を捨てるには `T: Drop` が要る(`docs/REFERENCE.md`「A type is linear unless it has `Drop`」)。Kernel はモデルどおりに値を捨てる。世代を終えるとき(endGeneration、halt)は Mailbox のメッセージと段階が持つ状態を捨て、入力の答え(`Internal`。受理されなかった送信のメッセージや出力を持つ)は tick の中で捨てる。`#[derive(Drop)]` も、各型引数に `Drop` を求める。
+- **`Clone` と `Copy` は求めない。** メッセージと状態は、コピーせずに動かした(下の **動かし方**)。
+- **アプリケーションへの帰結。** メッセージ、出力、状態の型は、`#[derive(Drop)]` を持つ enum や構造体でよく、`Vec` を持ってよい。コピーできなくてよい。線形な型(`Drop` を持たないもの)は使えない。クレートが `#![total]` なので、ジェネリックな手続きは、境界のメソッド(`drop`)が終わり panic しないことを仮定する(`docs/REFERENCE.md`「Contracts」)。具体的な型を渡す total な関数(`play_quiet`、`play_relay`)で、それが検査される。
+- 例として、データを持つメッセージ `Note`(送り手の位置と語の列 `Vec<u64>`。契約からは `ℕ × List ℕ`)と、受け取ったメッセージをそのまま runtime 0 のワーカー 0 へ送るアクター `Relay` を書いた(`specs/Lib.antt` の `relay`)。`play_relay` は、メッセージの型が `Note` の Kernel で、最初の状態から操作の列を行う。例のアクター `Quiet` は `u64` の Kernel のままである(`impl Actors<u64, u64, u64> for Quiet`)。
+
+**契約から見た値。** Rattle の型引数 `M` は、契約では AnTT の型 `M`(その値の型)に見える(上流の `tests/programs/queue/tasks` の `impl<T> Model for Node<T>` が `List T` と書く形)。`Kernel<M, O, S>` は `CState M O S ℕ` に、`Acc<M, O, S>` は `CAcc M O S ℕ` に、trait のメンバーは `Self → specs.CActors M O S ℕ` に見える。契約の式は §2.1〜§2.6 と同じで、型だけが変わった。
+
+    impl<M: Drop, O: Drop, S: Drop> Kernel<M, O, S> {
+        pub fn deliver(&mut self, cfg: &Config, d: Dest, m: M) -> SendResult<M>
+            requires { self.old.seq ≤ cfg.now.seq_max }
+            ensures { (self.new, result) ≡ specs.c_deliver cfg.now d m self.old }
+        pub fn tick<A: Actors<M, O, S>>(self, cfg: &Config, sh: &Shape, act: &A) -> Outcome<M, O, S>
+            requires seq { … }  requires bounded { … }
+            ensures { result ≡ specs.c_tick cfg.now sh.now specs.c_first (A-Actors.actors act.now) self }
+    }
+    impl<M: Drop, O: Drop, S: Drop> Acc<M, O, S> {
+        pub fn play<A: Actors<M, O, S>>(self, cfg: &Config, sh: &Shape, act: &A, ops: Vec<Op<M>>)
+            -> (Acc<M, O, S>, Vec<HostOut<M, O>>)
+            requires seq { … }  requires bounded { … }
+            ensures {
+                result ≡ (specs.c_play cfg.now sh.now specs.c_first (specs.with_actors (A-Actors.actors act.now) ops) self,
+                          specs.c_answers cfg.now sh.now specs.c_first (specs.with_actors (A-Actors.actors act.now) ops) self)
+            }
+    }
+
+`requires` と、上限が保たれることの `ensures`(通し番号と世代の列)は、§2.5 のままである。変わったのは次の2つである。
+
+- **操作の表し方。** §2.5 では、`Op` は契約からアクターを受け取る関数(`CActors ℕ ℕ ℕ ℕ → COp ℕ ℕ ℕ ℕ`)に見えた。`Op<M>` はメッセージの型しか持たないので、その値の型は `O` と `S` を名指せない。`Op<M>` を `specs/Lib.antt` のデータ `HostOp M`(`do_tick`、`do_advance`、`do_inject`、`do_drain`、`do_shutdown`)に見せ、アクターを渡して `refine/` の操作にする関数 `c_op_of` を書いた。`operate` と `perform` の契約は `(op (A-Actors.actors act.now))` を `(specs.c_op_of (A-Actors.actors act.now) op)` に、`with_actors` は各要素に `c_op_of` を当てる形にした。
+- **操作の列を値で受け取る。** `play`、`play_from_start` は、操作の列を `&Vec<Op>` でなく `Vec<Op<M>>` で受け取る。操作はメッセージを持つので、列から取り出して動かす(下)。契約は `ops.now` でなく `ops` を見る。
+
+**動かし方。** §2.1〜§2.6 の実装は、`u64` をコピーしていた箇所が6つあった。それぞれ次のようにした。
+
+- **deliver と notify の段階。** どちらも、ワーカーが Ready なら実行キューに入れるために、段階を `*stage` でコピーしていた。Ready の段階は状態を持つので、コピーできない。Kernel の手続き `wake_worker` が段階をその場で借りて読み、実行キューを書き換える(`wake` は `&Stage<S>` を受け取る)。契約は、生存の段階を取り出す `specs.stage_of`(生存していなければ created)で述べる。`notify_slot` は段階を引数に取らず、契約は `c_notify_slot … (specs.stage_of (specs.get_or self.old.st.workers v specs.c_dead).life) slot self.old` である。deliver は、Mailbox に入れる前に `wake_worker` を呼ぶ。
+- **TickBegin。** 段階と、Mailbox の先頭のメッセージをコピーしていた(`Next::TakeMsg(s, m)`)。何をするかを、ワーカーを読むだけで、メッセージも状態も持たない計画(`Begin`: 何もしない、init、通し番号 `s` のメッセージ、位置 `x` の slot)として決める。`refine/` の `c_next_event` の場合分けを、その場で行う(§2.4 の `next_event` と `Next` は外した)。それから、状態を `mem::replace(stage, Stage::Running)` で段階から取り出し、メッセージを `mailbox.remove(0)` で Mailbox から取り出して、どちらも答え(`StartStep`)へ動かす。到達しない分岐は `unreachable!()` で、それが到達しないことは既定のタクティクが、先に読んだワーカーの値から示した。
+- **TickEnd。** 段階と結果をコピーしていた。`allowed`、`is_init`、`is_step`、`outcome` は参照を受け取る。
+- **呼び出しの列と操作の列。** `*c` と `*op` で列の `i` 番目をコピーしていた。`run_body` と `play_from` は列を値で受け取り、`get(0)` で空かを見てから、`remove(0)` で先頭を取り出して動かし、残りで自分を呼ぶ。契約は `c_body (drop i calls) r` でなく `c_body calls r` になった。
+
+メッセージを返すところ(受理されなかった送信の `SendResult`、満杯の出力の `EmitResult::Full`)は、もともと受け取った値をそのまま返していたので、変えていない。
+
+**証明。** 手で答えた契約のゴールはない。補題を13個足し、タクティクの規則に加えた(`proofs/` は全体で293個)。
+
+- `stage_of` の式(2個、`Equations.antt`)。
+- 列の先頭を取り出す形の式(4個、`Operate.antt`)。`get(0)` が `none` なら `c_body l r ≡ [ c_tick_end_in r ]`、`some e` なら `c_body l r ≡ c_call_input e ∷ c_body (drop 1 l) r`(`body-empty`、`body-head`)。`with_actors` も同じ形(`with_actors-empty`、`with_actors-head`)。`remove(0)` の後の列(`take 0 l ++ drop 1 l`)を `drop 1 l` にするのは、既定のタクティクが上流の定義から行った。
+- `c_op_of` の式(5個)と、例のアクターの `relay` の式(2個)。
+- **`proofs/Invariants.antt`。** 再帰の大きさの名前が、impl の型引数を含む形(`impl-Acc-M-O-S-5-climb-size` など)になり、引数の前に型引数と境界(`M O S M-Drop O-Drop S-Drop`)を取る。ジェネリックな関数のループの不変条件(`new_workers`)は、型引数の記録(`new_workers-Generics`)を受け取る形になる。`run_body` と `play_from` の大きさは、型 `M` を含む列の長さである。`M` が `&mut` を含むかもしれないので、大きさがその最後の値によらないこと(ゴール `-settled`)を示す必要があった。列を読むのは要素ごとの `map` なので、`length (map f l) ≡ length l`(`map-length`、帰納法)から出る。
+- ほかの補題は、もともと `{Msg Out St Code : Type 0}` についての式だったので、そのまま使えた。
+
+**まだ `u64` に固定しているもの。** 失敗の理由のコード(`Reason::Failed`、`InitErr`、`Fail`。契約からは `CState M O S ℕ` の最後の `ℕ`)。世代、通し番号、時刻、runtime の識別子、位置は、もともと数である。例のアクター `Quiet`(`u64` の Kernel)と `Relay`(メッセージが `Note`、出力と状態が `u64`)は具体的な型である。
+
+**否定的な確認。** 既存の134通りの書き換えの式を新しいコードに合わせ(名前は変えていない)、ジェネリックな Kernel に特有の誤りを7通り足した。141通りすべてを実行し、すべて拒否された(`refused 141, accepted 0`。全体の実行に2時間11分8秒)。
+
+- 式を直したもの。段階を読むところは `wake` と `enqueue` の本体を誤らせる(`deliver-wakes-created`、`deliver-queues-twice`。deliver と notify が使う)。`notify-does-not-wake` は `wake_worker` の呼び出しを消す。`begin-ties-to-message` は計画 `Begin` の比較を誤らせる。`play-skips-op` は取り出した次の操作も捨て、`play-from-second` は最初の操作を捨ててから行う。trait と `Quiet` のメソッドの型を書き換える T-12 の5通りは、型引数の付いた形に合わせた。`model-inject-swaps` は `HostOp` の `do_inject` の引数を入れ替える。
+- 型の検査で拒否されるようになったもの(3通り)。観測イベントにメッセージを番号として書く(`begin-message-kind`、`expected u64, found M`)、送信を出力にする(`call-send-as-emit`、`expected O, found M`)、ステップに状態 0 を渡す(`reply-step-state-zero`、`expected S, found i32`)。ジェネリックなコードは、型 `M`、`O`、`S` の値を作れず、受け取ったものを動かすことしかできない。そのため、これらの誤りは証明の前に型で拒否される。
+- 最初の実行では、`actor-step-loops-measured` が、誤らせたところではなく、`proofs/Invariants.antt` に足す名前(`impl-Actors-for-Quiet-on_step`)が無いことで拒否された。trait がジェネリックになり、実装の名前が `impl-Actors-u64-u64-u64-for-Quiet-on_step` になったからである。名前を直して、それだけを実行し直し、§2.6 と同じく `loop-st-smaller` だけが残って拒否されることを確かめた。ほかの138通りは、誤らせた手続きか、それを呼ぶ手続きのゴールで拒否された。
+- 足したもの(7通り)。どれも型の検査を通り、契約の証明で拒否された。
+  - 受理しなかった送信で、渡されたメッセージを Mailbox の先頭と入れ替え、先頭のほうを返す(`deliver-full-returns-other`。deliver の満杯の分岐のゴール)。
+  - 満杯のとき、メッセージを捨てて受理したと答える(`deliver-full-drops`。`M: Drop` なので、捨てること自体は型が許す)。
+  - 新しいメッセージを Mailbox の先頭に入れる(`deliver-pushes-front`)。
+  - TickBegin で、Mailbox の先頭ではなく最後のメッセージを取る(`begin-takes-last-message`)。
+  - 状態を取り出した後の段階を Running でなく Created にする(`begin-leaves-created`)。
+  - 呼び出しの列を後ろから行う(`body-takes-last`)、操作の列を後ろから行う(`play-takes-last`)。
+
+**ビルドの時間**(2 vCPU)。`refine/` は変えていないので、論理は作り直していない。ジェネリックにした後の最初の通ったビルドは 49.4 秒、`Relay` を足した後は 58.5 秒だった。それまでのビルド(名前の変わった再帰の大きさと `-settled` のゴールで失敗)は、どれも 50 秒前後だった。ジェネリックにする前の最後のビルドは 51.8 秒である(§2.6)。
+
 ## 3. まだ確かめていないこと
 
-- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick の入力の4つと、ホスト操作の5つと、ホスト操作の列である(§2.1〜§2.5)。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。tick と操作の列では、入力と操作の後もそれが成り立つことを `ensures` に書いた(§2.5)。操作の列の契約は、どの tick にも同じアクターを渡す場合である(§2.5)。最初の状態から操作の列を行う関数は書いた(`play_from_start`、§2.6)。入出力をする main(殻)から Kernel を駆動することは、まだしていない。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすること、アクターの型を `u64` に固定しない形(ジェネリックな Kernel)は、まだしていない。
+- **Rattle の側。** 書いたのは Core Semantics §4 の手続きのすべてと、tick の入力の4つと、ホスト操作の5つと、ホスト操作の列である(§2.1〜§2.5)。通し番号と世代の上限は、呼ぶ側が `requires` で示す形のままである。tick と操作の列では、入力と操作の後もそれが成り立つことを `ensures` に書いた(§2.5)。操作の列の契約は、どの tick にも同じアクターを渡す場合である(§2.5)。最初の状態から操作の列を行う関数は書いた(`play_from_start`、§2.6)。入出力をする main(殻)から Kernel を駆動することは、まだしていない。`Config` を `Kernel` に入れて通し番号の上限を構造体の不変条件にすることは、まだしていない。Kernel はメッセージ、出力、状態の型についてジェネリックにした(§2.7)。失敗の理由のコードは `u64` のままである。型付きのファサード(設計書 §8.1 の `Addr<M>`、`Pid<M>`)は、まだ書いていない。アプリケーションの実際のメッセージの型で、アクターのメンバー(`CActors M O S ℕ`)を書く手間は、例の `Relay` のほかは確かめていない。
 - **アクターの対応。** ホストから見た tick の定理は、Kernel の側のアクターとモデルのアクターが同じことをする(`ActSim`)と仮定する。Rattle の側では、アクターは trait `Actors` の実装で、その契約から見た値が Kernel の側のアクター(`CActors`)である(§2.5)。実装のメンバーを書くことは、アクターを書く側の仕事になる。実際のアクターで、それがどれだけの手間かは確かめていない。Kernel の側のアクターからモデルのアクターを作ることはしていない。作るには、位置からワーカーへの逆の番号付けと、送信の宛先がメッセージを受け付けるという証明(モデルの `Call` が持つ)が要る。Kernel は受け付けるかを確かめない。
 - **宣言から先。** 数で宣言した木(`Decl`)から、`Spec`、`Frame`、`WellFormed`、初期状態を作った。Rattle の側の `Kernel::start` は `c_start n m` を作る。`n` と `m` が宣言のワーカーと Supervisor の数なら、これは `c_init d` である(§2.6)。まだしていないことが2つある。設定ファイルを読んで `Decl` を作ること、Rattle の側の `Config`、`Shape`、`n`、`m` が同じ `Decl` から来ることを契約で結ぶことである。方針や上限の表の長さは検査しておらず、足りなければ既定の値を使う。
 - **モデルの性質を実装へ移すこと。** 上限(I-1、I-11)と、操作の後の落ち着き(ステップの外、Stopping でない)は Kernel が到達する状態に移した(`reached-bounds`)。ほかの不変条件(I-2〜I-10、I-12)は移していない。Rattle の側の `requires` はこの形の言明で示せるが、Rattle の側の契約から `reached-bounds` を使うことは、まだしていない。最初の状態から操作の列を行う場合は、`reached-bounds` を使わず、最初の状態と操作の `ensures` で示した(§2.6)。
-- **停止性(T-12)。** 停止しないアクターが拒否されるのは、アクターのメソッドの本体か、アクターを Kernel に渡す total な関数である。どちらも無ければ受理される(§2.6)。trait のメソッドに `spec` を書いて、すべての実装に停止を課すことは試していない。State、Message、出力の Drop の停止性(設計書 §6.4)は確かめていない。
+- **停止性(T-12)。** 停止しないアクターが拒否されるのは、アクターのメソッドの本体か、アクターを Kernel に渡す total な関数である。どちらも無ければ受理される(§2.6)。trait のメソッドに `spec` を書いて、すべての実装に停止を課すことは試していない。State、Message、出力の Drop の停止性(設計書 §6.4)は、ジェネリックな手続きでは境界の仮定である。具体的な型を渡す total な関数(`play_quiet`、`play_relay`)で検査されるが、停止しない `drop` を持つ型を渡して拒否されることは確かめていない(§2.7)。
 
 ## 4. 次の作業
 
-1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick の入力の4つと、ホスト操作の5つと、ホスト操作の列を書いた(§2.1〜§2.5)。最初の状態を作り、そこから操作の列を行うとき `requires` が契約から出ることを示した(§2.6)。次は、入出力をする main から、アクターを Kernel に渡す total な関数を呼ぶ形で、Kernel を駆動する(ADR-028)。
+1. Rattle の側で Core Semantics §4 の手続きのすべてと、tick の入力の4つと、ホスト操作の5つと、ホスト操作の列を書いた(§2.1〜§2.5)。最初の状態を作り、そこから操作の列を行うとき `requires` が契約から出ることを示した(§2.6)。Kernel をメッセージ、出力、状態の型についてジェネリックにした(§2.7)。次は、入出力をする main から、アクターを Kernel に渡す total な関数を呼ぶ形で、Kernel を駆動する(ADR-028)。
 2. Kernel の手続き、ホスト操作、操作の列は、すべて `refine/` に書いて一致を証明した。
 3. 数で宣言した木から、`Spec`、`Frame`、`WellFormed` と初期状態を作った(`Declared.antt`)。Rattle の側の最初の状態は `c_start` で、`c_init` と同じものである(§2.6)。次は、設定ファイルから `Decl` を作る。
 

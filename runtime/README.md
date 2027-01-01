@@ -11,11 +11,18 @@ The Rattle code of UAR. Its contracts are stated against the procedures of
                          of the Core Semantics (deliver to terminate), the
                          inputs of a tick (section 5), the host operations
                          (section 3.3) and a row of them; the actors are a
-                         trait, `Actors`, whose ghost member is refine's
-                         `CActors`; the first state (refine's `c_start`)
-                         and a row of operations from it
+                         trait, `Actors<M, O, S>`, whose ghost member is
+                         refine's `CActors`; the first state (refine's
+                         `c_start`) and a row of operations from it. The
+                         kernel is generic in the message type `M`, the
+                         output type `O` and the actor state type `S`, each
+                         bound only by `Drop`; messages and states are moved,
+                         never copied. Two example actors: `Quiet` over
+                         `u64`, and `Relay`, whose messages are a struct
+                         that holds a `Vec`
       specs/Lib.antt     the names that the contracts cite, from the model
-                         and from refine/
+                         and from refine/; what the host operations are seen
+                         as (`HostOp`)
       proofs/            the equations of refine's procedures, and the lemmas
                          on lists, added to the default tactic's rules;
                          Equations.antt for deliver, endGeneration, halt
