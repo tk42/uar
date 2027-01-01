@@ -5,6 +5,7 @@
 -- 名前を取り込む。新しく定義するのは、契約の `requires` が使う世代の上限の述語(`gens`、
 -- `gens_le`)と、ワーカーの段階を読む `stage_of` と、ホスト操作(`HostOp`)と、それにアクターを
 -- 渡して refine/ の操作にする `c_op_of` と `with_actors` と、例のアクターの `relay` だけである。
+-- アダプタのための問い合わせ(`current_gen`)の契約は、refine/ の `a_current` で述べる。
 pub from native.List use drop, get_or, replicate
 pub from uar.Uar.Io use
     EmitResult, HostOut, Outcome, SendResult, StepResult, accepted, adv_ok, adv_stopped,
@@ -15,7 +16,7 @@ pub from uar.Uar.Io use
 pub from uar.Uar.Types use
     Class, Decision, Mode, Phase, Reason, Stage, StopReason, active, classify, counter_exhausted,
     created, ends_abnormal, ends_normal, ends_planned, escalate, failed, host_shutdown,
-    initializing, normal, permanent, ready, resource_exceeded, restart, restart_limit,
+    initializing, is_none, normal, permanent, ready, resource_exceeded, restart, restart_limit,
     root_restart_limit, running, shutdown, stop, stopped, stopping, temporary, transient, wants
 pub from uar_refine.Kernel use
     CAcc, CDest, CKind, CLife, CNode, CObs, CSlot, CState, CSup, CWorker, Config, c_a_sup,
@@ -51,6 +52,7 @@ pub from uar_refine.Operate use
     COp, c_after, c_answers, c_op_advance, c_op_drain, c_op_inject, c_op_shutdown, c_op_tick,
     c_operate, c_perform, c_play
 pub from uar_refine.Declared use c_copies, c_new_sup, c_new_worker, c_start
+pub from uar_refine.Adapter use a_current, a_gen_of
 
 from Prim.Native.Nat use ℕ
 from native.Bool use ltb

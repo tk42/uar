@@ -14,7 +14,7 @@ from Rattle.uar_kernel.crate.proofs.Equations use
     halt_if-stopped, none-is, some-is, stopped-active, stopped-stopping, stopped-stopped,
     adv_out-active, adv_out-stopping, adv_out-stopped, shut_out-active, shut_out-stopping,
     shut_out-stopped, fresh-is, idle-is, adv_result-is, shut_result-is, injected-is, drain-is,
-    shutdown-is, advance-is, inject-is
+    shutdown-is, advance-is, inject-is, gen_of-is
 from Rattle.uar_kernel.crate.proofs.Supervision use
     append-nil, drop-next, drop-zero, snoc-append, gens-keep, gens-keep-at, bounded-at, bounded-next,
     with_slot-none, with_slot-live, put_slot-is, notify_slot-empty, notify_slot-pending,
@@ -119,5 +119,5 @@ pub ruleset default_tactic = (
     play-nil, play-cons, answers-nil, answers-cons, with_actors-nil, with_actors-cons,
     body-empty, body-head, with_actors-empty, with_actors-head, op_of-tick, op_of-advance,
     op_of-inject, op_of-drain, op_of-shutdown, relay-message, relay-down, stage_of-none, stage_of-live,
-    copies-replicate, upto-zero, upto-snoc, gens-replicate, zeros-le
+    copies-replicate, upto-zero, upto-snoc, gens-replicate, zeros-le, gen_of-is
   )

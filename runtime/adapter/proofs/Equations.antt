@@ -1,0 +1,702 @@
+-- refine/ のアダプタ(`uar_refine.Adapter`)の定義の式と、それが使う補題。
+--
+-- refine/ の関数は `unfoldable` で、既定のタクティクには中身が見えない。Kernel のクレートと同じく、
+-- 定義の式を1つずつ補題にし、`Lib.antt` でタクティクの規則に加える。このクレートの規則には、
+-- Kernel の操作(`c_operate`、`c_perform`)の式を入れない。アダプタの証明は、Kernel の操作を
+-- Kernel の契約どおりの値として扱い、中を見ない。中を見るのは、inject が受理しなかったときに
+-- メッセージを返すこと(`inject-taken`、`inject-back`)と、ステップの途中の inject が何もしない
+-- こと(`inject-idle`、`taken-idle`)の4つの補題の証明だけである。
+from RattleGenerated.Prelude use ThisTarget
+mod Equations ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar.Uar.Cases use cond_holds
+from uar.Uar.Io use
+    HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, full, gone, host_invalid, injected,
+    not_running, send_stopped, shut_down, tick_idle, tick_progress, tick_stopped, wrong_runtime
+from uar.Uar.Types use Phase, Stage, StopReason, active, is_none, stopped, stopping
+from uar_refine.Actors use CActors
+from uar_refine.Adapter use
+    AState, Ask, Deadline, Inbound, Policy, Reply, Round, a_busy, a_drain, a_fire, a_fire_due,
+    a_fire_each, a_fire_one, a_flush, a_flush_each, a_flush_one, a_hold, a_inject, a_is, a_keeps,
+    a_live, a_op, a_others, a_others_one, a_outs, a_read_each, a_read_one, a_replies, a_reply_each,
+    a_reply_one, a_round, a_rounds, a_sent_ok, a_take_by, a_take_each, a_taken, a_ticks, a_told,
+    a_took, ask_deadline, ask_out, keep, latest
+from uar_refine.Adapter use drop as discard
+from uar_refine.Kernel use
+    CAcc, CDest, CLife, CObs, CSlot, CState, Config, c_addr, c_dead, c_deliver, c_deliver_life, c_deliver_live,
+    c_deliver_phase, c_dest_rid, c_dest_worker, c_gen_ok, c_live, c_miss, c_none, c_pid
+from uar_refine.Operate use COp, c_after, c_op_advance, c_op_drain, c_op_inject, c_op_tick, c_operate, c_perform
+from uar_refine.Ops use c_fresh, c_idle, c_inject, c_injected
+from uar_refine.Watch use Shape
+from Rattle.uar_kernel.specs use HostOp, c_op_of, do_advance, do_drain, do_inject, do_tick, with_actors
+from Rattle.uar_adapter.specs use inbound_total, or_else, out_back, seen_ops, sent_back
+
+-- ── 列 ──────────────────────────────────────────────────────────────────────
+
+pub append-nil : {A : Type 0} (l : List A) → l ++ [] ≡ l
+append-nil [] = refl
+append-nil {A = A} (y ∷ ys) = ap (λ (r : List A). y ∷ r) (append-nil ys)
+
+-- ログの `Seen` の列から、見た操作の列を取り出す。
+pub seen_ops-nil : {K X : Type 0} → seen_ops {K = K} {X = X} [] ≡ []
+unfolding seen_ops
+seen_ops-nil = refl
+
+pub seen_ops-snoc : {K X : Type 0} (l : List (K × X)) (x : K × X) → seen_ops (l ++ [ x ]) ≡ seen_ops l ++ [ x.1 ]
+unfolding seen_ops
+seen_ops-snoc [] x = refl
+seen_ops-snoc {X = X} (y ∷ ys) x = ap (λ (r : List X). y.1 ∷ r) (seen_ops-snoc ys x)
+
+-- ログの各 tick にアクターを渡す。
+pub with_actors-nil : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors {Msg = Msg} act [] ≡ []
+unfolding with_actors
+with_actors-nil act = refl
+
+pub with_actors-snoc :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (l : List (HostOp Msg)) (o : HostOp Msg)
+    → with_actors act (l ++ [ o ]) ≡ with_actors act l ++ [ c_op_of act o ]
+unfolding with_actors
+with_actors-snoc act [] o = refl
+with_actors-snoc {Msg = Msg} {Out = Out} {St = St} {Code = Code} act (x ∷ xs) o =
+    ap (λ (r : List (COp Msg Out St Code)). c_op_of act x ∷ r) (with_actors-snoc act xs o)
+
+pub op_of-tick : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → c_op_of act do_tick ≡ c_op_tick act
+unfolding c_op_of
+op_of-tick act = refl
+
+pub op_of-advance :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (dt : ℕ) → c_op_of act (do_advance dt) ≡ c_op_advance dt
+unfolding c_op_of
+op_of-advance act dt = refl
+
+pub op_of-inject :
+    {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) (r w : ℕ) (m : Msg)
+    → c_op_of act (do_inject r w m) ≡ c_op_inject r w m
+unfolding c_op_of
+op_of-inject act r w m = refl
+
+pub op_of-drain : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → c_op_of act do_drain ≡ c_op_drain
+unfolding c_op_of
+op_of-drain act = refl
+
+-- ── 答えを読む ──────────────────────────────────────────────────────────────
+
+pub sent_ok-accepted : {Msg : Type 0} → a_sent_ok {Msg = Msg} accepted ≡ true
+unfolding a_sent_ok
+sent_ok-accepted = refl
+
+pub sent_ok-full : {Msg : Type 0} (m : Msg) → a_sent_ok (full m) ≡ false
+unfolding a_sent_ok
+sent_ok-full m = refl
+
+pub sent_ok-not_running : {Msg : Type 0} (m : Msg) → a_sent_ok (not_running m) ≡ false
+unfolding a_sent_ok
+sent_ok-not_running m = refl
+
+pub sent_ok-gone : {Msg : Type 0} (m : Msg) → a_sent_ok (gone m) ≡ false
+unfolding a_sent_ok
+sent_ok-gone m = refl
+
+pub sent_ok-wrong_runtime : {Msg : Type 0} (m : Msg) → a_sent_ok (wrong_runtime m) ≡ false
+unfolding a_sent_ok
+sent_ok-wrong_runtime m = refl
+
+pub sent_ok-stopped : {Msg : Type 0} (m : Msg) → a_sent_ok (send_stopped m) ≡ false
+unfolding a_sent_ok
+sent_ok-stopped m = refl
+
+pub sent_back-accepted : {Msg : Type 0} → sent_back {Msg = Msg} accepted ≡ none
+unfolding sent_back
+sent_back-accepted = refl
+
+pub sent_back-full : {Msg : Type 0} (m : Msg) → sent_back (full m) ≡ some m
+unfolding sent_back
+sent_back-full m = refl
+
+pub sent_back-not_running : {Msg : Type 0} (m : Msg) → sent_back (not_running m) ≡ some m
+unfolding sent_back
+sent_back-not_running m = refl
+
+pub sent_back-gone : {Msg : Type 0} (m : Msg) → sent_back (gone m) ≡ some m
+unfolding sent_back
+sent_back-gone m = refl
+
+pub sent_back-wrong_runtime : {Msg : Type 0} (m : Msg) → sent_back (wrong_runtime m) ≡ some m
+unfolding sent_back
+sent_back-wrong_runtime m = refl
+
+pub sent_back-stopped : {Msg : Type 0} (m : Msg) → sent_back (send_stopped m) ≡ some m
+unfolding sent_back
+sent_back-stopped m = refl
+
+-- ── ホスト操作の答え ─────────────────────────────────────────────────────────
+
+pub taken-tick_progress : {Msg Out : Type 0} → a_taken {Msg = Msg} {Out = Out} tick_progress ≡ false
+unfolding a_taken
+taken-tick_progress = refl
+
+pub taken-tick_idle : {Msg Out : Type 0} → a_taken {Msg = Msg} {Out = Out} tick_idle ≡ false
+unfolding a_taken
+taken-tick_idle = refl
+
+pub taken-tick_stopped : {Msg Out : Type 0} (r : StopReason) → a_taken {Msg = Msg} {Out = Out} (tick_stopped r) ≡ false
+unfolding a_taken
+taken-tick_stopped r = refl
+
+pub taken-adv_ok : {Msg Out : Type 0} → a_taken {Msg = Msg} {Out = Out} adv_ok ≡ false
+unfolding a_taken
+taken-adv_ok = refl
+
+pub taken-adv_stopped : {Msg Out : Type 0} (r : StopReason) → a_taken {Msg = Msg} {Out = Out} (adv_stopped r) ≡ false
+unfolding a_taken
+taken-adv_stopped r = refl
+
+pub taken-injected : {Msg Out : Type 0} (r : SendResult Msg) → a_taken {Msg = Msg} {Out = Out} (injected r) ≡ a_sent_ok r
+unfolding a_taken
+taken-injected r = refl
+
+pub taken-drained_out : {Msg Out : Type 0} (os : List Out) → a_taken {Msg = Msg} {Out = Out} (drained_out os) ≡ false
+unfolding a_taken
+taken-drained_out os = refl
+
+pub taken-shut_down : {Msg Out : Type 0} (r : StopReason) → a_taken {Msg = Msg} {Out = Out} (shut_down r) ≡ false
+unfolding a_taken
+taken-shut_down r = refl
+
+pub taken-host_invalid : {Msg Out : Type 0} → a_taken {Msg = Msg} {Out = Out} host_invalid ≡ false
+unfolding a_taken
+taken-host_invalid = refl
+
+pub busy-tick_progress : {Msg Out : Type 0} → a_busy {Msg = Msg} {Out = Out} tick_progress ≡ true
+unfolding a_busy
+busy-tick_progress = refl
+
+pub busy-tick_idle : {Msg Out : Type 0} → a_busy {Msg = Msg} {Out = Out} tick_idle ≡ false
+unfolding a_busy
+busy-tick_idle = refl
+
+pub busy-tick_stopped : {Msg Out : Type 0} (r : StopReason) → a_busy {Msg = Msg} {Out = Out} (tick_stopped r) ≡ false
+unfolding a_busy
+busy-tick_stopped r = refl
+
+pub busy-adv_ok : {Msg Out : Type 0} → a_busy {Msg = Msg} {Out = Out} adv_ok ≡ false
+unfolding a_busy
+busy-adv_ok = refl
+
+pub busy-adv_stopped : {Msg Out : Type 0} (r : StopReason) → a_busy {Msg = Msg} {Out = Out} (adv_stopped r) ≡ false
+unfolding a_busy
+busy-adv_stopped r = refl
+
+pub busy-injected : {Msg Out : Type 0} (r : SendResult Msg) → a_busy {Msg = Msg} {Out = Out} (injected r) ≡ false
+unfolding a_busy
+busy-injected r = refl
+
+pub busy-drained_out : {Msg Out : Type 0} (os : List Out) → a_busy {Msg = Msg} {Out = Out} (drained_out os) ≡ false
+unfolding a_busy
+busy-drained_out os = refl
+
+pub busy-shut_down : {Msg Out : Type 0} (r : StopReason) → a_busy {Msg = Msg} {Out = Out} (shut_down r) ≡ false
+unfolding a_busy
+busy-shut_down r = refl
+
+pub busy-host_invalid : {Msg Out : Type 0} → a_busy {Msg = Msg} {Out = Out} host_invalid ≡ false
+unfolding a_busy
+busy-host_invalid = refl
+
+pub outs-tick_progress : {Msg Out : Type 0} → a_outs {Msg = Msg} {Out = Out} tick_progress ≡ []
+unfolding a_outs
+outs-tick_progress = refl
+
+pub outs-tick_idle : {Msg Out : Type 0} → a_outs {Msg = Msg} {Out = Out} tick_idle ≡ []
+unfolding a_outs
+outs-tick_idle = refl
+
+pub outs-tick_stopped : {Msg Out : Type 0} (r : StopReason) → a_outs {Msg = Msg} {Out = Out} (tick_stopped r) ≡ []
+unfolding a_outs
+outs-tick_stopped r = refl
+
+pub outs-adv_ok : {Msg Out : Type 0} → a_outs {Msg = Msg} {Out = Out} adv_ok ≡ []
+unfolding a_outs
+outs-adv_ok = refl
+
+pub outs-adv_stopped : {Msg Out : Type 0} (r : StopReason) → a_outs {Msg = Msg} {Out = Out} (adv_stopped r) ≡ []
+unfolding a_outs
+outs-adv_stopped r = refl
+
+pub outs-injected : {Msg Out : Type 0} (r : SendResult Msg) → a_outs {Msg = Msg} {Out = Out} (injected r) ≡ []
+unfolding a_outs
+outs-injected r = refl
+
+pub outs-drained_out : {Msg Out : Type 0} (os : List Out) → a_outs {Msg = Msg} {Out = Out} (drained_out os) ≡ os
+unfolding a_outs
+outs-drained_out os = refl
+
+pub outs-shut_down : {Msg Out : Type 0} (r : StopReason) → a_outs {Msg = Msg} {Out = Out} (shut_down r) ≡ []
+unfolding a_outs
+outs-shut_down r = refl
+
+pub outs-host_invalid : {Msg Out : Type 0} → a_outs {Msg = Msg} {Out = Out} host_invalid ≡ []
+unfolding a_outs
+outs-host_invalid = refl
+
+pub out_back-tick_progress : {Msg Out : Type 0} → out_back {Msg = Msg} {Out = Out} tick_progress ≡ none
+unfolding out_back
+out_back-tick_progress = refl
+
+pub out_back-tick_idle : {Msg Out : Type 0} → out_back {Msg = Msg} {Out = Out} tick_idle ≡ none
+unfolding out_back
+out_back-tick_idle = refl
+
+pub out_back-tick_stopped : {Msg Out : Type 0} (r : StopReason) → out_back {Msg = Msg} {Out = Out} (tick_stopped r) ≡ none
+unfolding out_back
+out_back-tick_stopped r = refl
+
+pub out_back-adv_ok : {Msg Out : Type 0} → out_back {Msg = Msg} {Out = Out} adv_ok ≡ none
+unfolding out_back
+out_back-adv_ok = refl
+
+pub out_back-adv_stopped : {Msg Out : Type 0} (r : StopReason) → out_back {Msg = Msg} {Out = Out} (adv_stopped r) ≡ none
+unfolding out_back
+out_back-adv_stopped r = refl
+
+pub out_back-injected : {Msg Out : Type 0} (r : SendResult Msg) → out_back {Msg = Msg} {Out = Out} (injected r) ≡ sent_back r
+unfolding out_back
+out_back-injected r = refl
+
+pub out_back-drained_out : {Msg Out : Type 0} (os : List Out) → out_back {Msg = Msg} {Out = Out} (drained_out os) ≡ none
+unfolding out_back
+out_back-drained_out os = refl
+
+pub out_back-shut_down : {Msg Out : Type 0} (r : StopReason) → out_back {Msg = Msg} {Out = Out} (shut_down r) ≡ none
+unfolding out_back
+out_back-shut_down r = refl
+
+pub out_back-host_invalid : {Msg Out : Type 0} → out_back {Msg = Msg} {Out = Out} host_invalid ≡ none
+unfolding out_back
+out_back-host_invalid = refl
+
+pub none-is : {A : Type 0} → is_none {A = A} none ≡ true
+unfolding is_none
+none-is = refl
+
+pub some-is : {A : Type 0} (x : A) → is_none (some x) ≡ false
+unfolding is_none
+some-is x = refl
+
+pub fresh-is : {Msg Out St Code : Type 0} (c : CState Msg Out St Code) → c_fresh c ≡ record { st = c; log = [] }
+unfolding c_fresh
+fresh-is c = refl
+
+pub or_else-none : {A : Type 0} (d : A) → or_else none d ≡ d
+unfolding or_else
+or_else-none d = refl
+
+pub or_else-some : {A : Type 0} (x d : A) → or_else (some x) d ≡ x
+unfolding or_else
+or_else-some x d = refl
+
+-- ── 世代 ────────────────────────────────────────────────────────────────────
+
+pub is-none : (g : ℕ) → a_is none g ≡ false
+unfolding a_is
+is-none g = refl
+
+pub is-some : (x g : ℕ) → a_is (some x) g ≡ eqb x g
+unfolding a_is
+is-some x g = refl
+
+-- ── 置換の方針 ──────────────────────────────────────────────────────────────
+
+pub keeps-keep : {Msg : Type 0} (i : Inbound Msg) (rest : List (Inbound Msg)) → a_keeps keep i rest ≡ i ∷ rest
+unfolding a_keeps
+keeps-keep i rest = refl
+
+pub keeps-latest : {Msg : Type 0} (i : Inbound Msg) (rest : List (Inbound Msg)) → a_keeps latest i rest ≡ rest
+unfolding a_keeps
+keeps-latest i rest = refl
+
+pub keeps-drop : {Msg : Type 0} (i : Inbound Msg) (rest : List (Inbound Msg)) → a_keeps discard i rest ≡ i ∷ rest
+unfolding a_keeps
+keeps-drop i rest = refl
+
+pub others_one-is :
+    {Msg : Type 0} (k : ℕ) (i : Inbound Msg) (rest : List (Inbound Msg))
+    → a_others_one k i rest ≡ cond (eqb k i.key) (a_keeps i.policy i rest) (i ∷ rest)
+unfolding a_others_one
+others_one-is k i rest = refl
+
+-- Rattle の側は、列を `get(0)` で見てから `remove(0)` で先頭を取り出す。その形の式。
+pub others-empty : {Msg : Type 0} (k : ℕ) (l : List (Inbound Msg)) → get_elem? l 0 ≡ none → a_others k l ≡ []
+unfolding a_others
+others-empty k [] h = refl
+others-empty k (x ∷ xs) h = absurd grind
+
+pub others-head :
+    {Msg : Type 0} (k : ℕ) (l : List (Inbound Msg)) (i : Inbound Msg)
+    → get_elem? l 0 ≡ some i → a_others k l ≡ a_others_one k i (a_others k (drop 1 l))
+unfolding a_others
+others-head k [] i h = absurd grind
+others-head k (x ∷ xs) i h = grind
+
+pub inbound_total-empty : {Msg : Type 0} (l : List (Round Msg)) → get_elem? l 0 ≡ none → inbound_total l ≡ 0
+unfolding inbound_total
+inbound_total-empty [] h = refl
+inbound_total-empty (x ∷ xs) h = absurd grind
+
+pub inbound_total-head :
+    {Msg : Type 0} (l : List (Round Msg)) (r : Round Msg)
+    → get_elem? l 0 ≡ some r → inbound_total l ≡ length r.inbound + inbound_total (drop 1 l)
+unfolding inbound_total
+inbound_total-head [] r h = absurd grind
+inbound_total-head (x ∷ xs) r h = grind
+
+-- ── アダプタの関数 ──────────────────────────────────────────────────────────
+--
+-- どれも refine/ のアダプタの引数(cfg sh cp act read k hm)を取る。
+
+pub op-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (op : COp Msg Out St Code) (s : AState Msg Out St Code)
+    → a_op cfg sh cp act read k hm op s ≡ record s { acc = c_perform cfg sh cp op s.acc; log = s.log ++ [ op ] }
+unfolding a_op
+op-is cfg sh cp act read k hm op s = refl
+
+pub fire_due-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (d : Deadline Msg) (s : AState Msg Out St Code)
+    → a_fire_due cfg sh cp act read k hm d s
+      ≡ cond (a_took cfg sh cp act read k hm d.worker d.msg s)
+          (a_inject cfg sh cp act read k hm d.worker d.msg s)
+          (record (a_inject cfg sh cp act read k hm d.worker d.msg s) { deadlines = s.deadlines ++ [ d ] })
+unfolding a_fire_due
+fire_due-is cfg sh cp act read k hm d s = refl
+
+pub fire_one-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (d : Deadline Msg) (s : AState Msg Out St Code)
+    → a_fire_one cfg sh cp act read k hm d s
+      ≡ cond (a_live s d.worker d.gen)
+          (cond (ltb s.acc.st.now d.due) (record s { deadlines = s.deadlines ++ [ d ] }) (a_fire_due cfg sh cp act read k hm d s))
+          s
+unfolding a_fire_one
+fire_one-is cfg sh cp act read k hm d s = refl
+
+pub fire_each-empty :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Deadline Msg)) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ none → a_fire_each cfg sh cp act read k hm l s ≡ s
+unfolding a_fire_each
+fire_each-empty cfg sh cp act read k hm [] s h = refl
+fire_each-empty cfg sh cp act read k hm (x ∷ xs) s h = absurd grind
+
+pub fire_each-head :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Deadline Msg)) (d : Deadline Msg) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ some d → a_fire_each cfg sh cp act read k hm l s ≡ a_fire_each cfg sh cp act read k hm (drop 1 l) (a_fire_one cfg sh cp act read k hm d s)
+unfolding a_fire_each
+fire_each-head cfg sh cp act read k hm [] d s h = absurd grind
+fire_each-head cfg sh cp act read k hm (x ∷ xs) d s h = grind
+
+pub reply_one-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (r : Reply Msg) (s : AState Msg Out St Code)
+    → a_reply_one cfg sh cp act read k hm r s
+      ≡ cond (a_live s r.worker r.gen)
+          (cond (a_took cfg sh cp act read k hm r.worker r.msg s)
+            (a_inject cfg sh cp act read k hm r.worker r.msg s)
+            (record (a_inject cfg sh cp act read k hm r.worker r.msg s) { waiting = s.waiting ++ [ r ] }))
+          (record s { discarded = s.discarded ++ [ r ] })
+unfolding a_reply_one
+reply_one-is cfg sh cp act read k hm r s = refl
+
+pub reply_each-empty :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Reply Msg)) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ none → a_reply_each cfg sh cp act read k hm l s ≡ s
+unfolding a_reply_each
+reply_each-empty cfg sh cp act read k hm [] s h = refl
+reply_each-empty cfg sh cp act read k hm (x ∷ xs) s h = absurd grind
+
+pub reply_each-head :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Reply Msg)) (r : Reply Msg) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ some r → a_reply_each cfg sh cp act read k hm l s ≡ a_reply_each cfg sh cp act read k hm (drop 1 l) (a_reply_one cfg sh cp act read k hm r s)
+unfolding a_reply_each
+reply_each-head cfg sh cp act read k hm [] r s h = absurd grind
+reply_each-head cfg sh cp act read k hm (x ∷ xs) r s h = grind
+
+-- Rattle の側は、数を `+ 1` で足す。
+pub hold-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (i : Inbound Msg) (s : AState Msg Out St Code)
+    → a_hold cfg sh cp act read k hm i s
+      ≡ cond (ltb (length s.held) hm) (record s { held = s.held ++ [ i ] }) (record s { dropped = s.dropped + 1 })
+unfolding a_hold
+hold-is cfg sh cp act read k hm i s =
+    let e : suc s.dropped ≡ s.dropped + 1 = omega in
+    ap (λ (n : ℕ). cond (ltb (length s.held) hm) (record s { held = s.held ++ [ i ] }) (record s { dropped = n })) e
+
+pub take_by-keep :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (i : Inbound Msg) (s : AState Msg Out St Code)
+    → a_take_by cfg sh cp act read k hm keep i s ≡ a_hold cfg sh cp act read k hm i s
+unfolding a_take_by
+take_by-keep cfg sh cp act read k hm i s = refl
+
+pub take_by-latest :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (i : Inbound Msg) (s : AState Msg Out St Code)
+    → a_take_by cfg sh cp act read k hm latest i s ≡ a_hold cfg sh cp act read k hm i (record s { held = a_others i.key s.held })
+unfolding a_take_by
+take_by-latest cfg sh cp act read k hm i s = refl
+
+pub take_by-drop :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (i : Inbound Msg) (s : AState Msg Out St Code)
+    → a_take_by cfg sh cp act read k hm discard i s
+      ≡ cond (a_took cfg sh cp act read k hm i.worker i.msg s)
+          (a_inject cfg sh cp act read k hm i.worker i.msg s)
+          (record (a_inject cfg sh cp act read k hm i.worker i.msg s) { dropped = s.dropped + 1 })
+unfolding a_take_by
+take_by-drop {Msg = Msg} {Out = Out} {St = St} {Code = Code} cfg sh cp act read k hm i s =
+    let e : suc s.dropped ≡ s.dropped + 1 = omega in
+    ap (λ (n : ℕ). cond (a_took cfg sh cp act read k hm i.worker i.msg s)
+          (a_inject cfg sh cp act read k hm i.worker i.msg s)
+          (record (a_inject cfg sh cp act read k hm i.worker i.msg s) { dropped = n })) e
+
+pub take_each-empty :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Inbound Msg)) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ none → a_take_each cfg sh cp act read k hm l s ≡ s
+unfolding a_take_each
+take_each-empty cfg sh cp act read k hm [] s h = refl
+take_each-empty cfg sh cp act read k hm (x ∷ xs) s h = absurd grind
+
+pub take_each-head :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Inbound Msg)) (i : Inbound Msg) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ some i → a_take_each cfg sh cp act read k hm l s ≡ a_take_each cfg sh cp act read k hm (drop 1 l) (a_take_by cfg sh cp act read k hm i.policy i s)
+unfolding a_take_each
+take_each-head cfg sh cp act read k hm [] i s h = absurd grind
+take_each-head cfg sh cp act read k hm (x ∷ xs) i s h = grind
+
+pub flush_one-is :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (i : Inbound Msg) (s : AState Msg Out St Code)
+    → a_flush_one cfg sh cp act read k hm i s
+      ≡ cond (a_took cfg sh cp act read k hm i.worker i.msg s)
+          (a_inject cfg sh cp act read k hm i.worker i.msg s)
+          (record (a_inject cfg sh cp act read k hm i.worker i.msg s) { held = s.held ++ [ i ] })
+unfolding a_flush_one
+flush_one-is cfg sh cp act read k hm i s = refl
+
+pub flush_each-empty :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Inbound Msg)) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ none → a_flush_each cfg sh cp act read k hm l s ≡ s
+unfolding a_flush_each
+flush_each-empty cfg sh cp act read k hm [] s h = refl
+flush_each-empty cfg sh cp act read k hm (x ∷ xs) s h = absurd grind
+
+pub flush_each-head :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Inbound Msg)) (i : Inbound Msg) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ some i → a_flush_each cfg sh cp act read k hm l s ≡ a_flush_each cfg sh cp act read k hm (drop 1 l) (a_flush_one cfg sh cp act read k hm i s)
+unfolding a_flush_each
+flush_each-head cfg sh cp act read k hm [] i s h = absurd grind
+flush_each-head cfg sh cp act read k hm (x ∷ xs) i s h = grind
+
+pub ticks-zero :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (s : AState Msg Out St Code) → a_ticks cfg sh cp act read k hm 0 s ≡ s
+unfolding a_ticks
+ticks-zero cfg sh cp act read k hm s = refl
+
+pub ticks-pred :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (n : ℕ) (s : AState Msg Out St Code)
+    → 0 < n
+    → a_ticks cfg sh cp act read k hm n s
+      ≡ cond (a_busy (a_told cfg sh cp act read k hm (c_op_tick act) s))
+          (a_ticks cfg sh cp act read k hm (n - 1) (a_op cfg sh cp act read k hm (c_op_tick act) s))
+          (a_op cfg sh cp act read k hm (c_op_tick act) s)
+unfolding a_ticks
+ticks-pred cfg sh cp act read k hm zero s h = absurd omega
+ticks-pred {Msg = Msg} {Out = Out} {St = St} {Code = Code} cfg sh cp act read k hm (suc j) s h =
+    let e : suc j - 1 ≡ j = omega in
+    subst (λ (n : ℕ). a_ticks cfg sh cp act read k hm (suc j) s
+        ≡ cond (a_busy (a_told cfg sh cp act read k hm (c_op_tick act) s))
+            (a_ticks cfg sh cp act read k hm n (a_op cfg sh cp act read k hm (c_op_tick act) s))
+            (a_op cfg sh cp act read k hm (c_op_tick act) s)) (sym e) refl
+
+pub read_one-at :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (d : Deadline Msg) (s : AState Msg Out St Code)
+    → a_read_one cfg sh cp act read k hm (ask_deadline d) s ≡ record s { deadlines = s.deadlines ++ [ d ] }
+unfolding a_read_one
+read_one-at cfg sh cp act read k hm d s = refl
+
+pub read_one-out :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (o : Out) (s : AState Msg Out St Code)
+    → a_read_one cfg sh cp act read k hm (ask_out o) s ≡ record s { sent = s.sent ++ [ o ] }
+unfolding a_read_one
+read_one-out cfg sh cp act read k hm o s = refl
+
+pub read_each-empty :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List Out) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ none → a_read_each cfg sh cp act read k hm l s ≡ s
+unfolding a_read_each
+read_each-empty cfg sh cp act read k hm [] s h = refl
+read_each-empty cfg sh cp act read k hm (x ∷ xs) s h = absurd grind
+
+pub read_each-head :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List Out) (o : Out) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ some o → a_read_each cfg sh cp act read k hm l s ≡ a_read_each cfg sh cp act read k hm (drop 1 l) (a_read_one cfg sh cp act read k hm (read o) s)
+unfolding a_read_each
+read_each-head cfg sh cp act read k hm [] o s h = absurd grind
+read_each-head cfg sh cp act read k hm (x ∷ xs) o s h = grind
+
+pub rounds-empty :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Round Msg)) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ none → a_rounds cfg sh cp act read k hm l s ≡ s
+unfolding a_rounds
+rounds-empty cfg sh cp act read k hm [] s h = refl
+rounds-empty cfg sh cp act read k hm (x ∷ xs) s h = absurd grind
+
+pub rounds-head :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) (act : CActors Msg Out St Code)
+    (read : Out → Ask Msg Out) (k hm : ℕ) (l : List (Round Msg)) (r : Round Msg) (s : AState Msg Out St Code)
+    → get_elem? l 0 ≡ some r → a_rounds cfg sh cp act read k hm l s ≡ a_rounds cfg sh cp act read k hm (drop 1 l) (a_round cfg sh cp act read k hm r s)
+unfolding a_rounds
+rounds-head cfg sh cp act read k hm [] r s h = absurd grind
+rounds-head cfg sh cp act read k hm (x ∷ xs) r s h = grind
+
+-- ── inject が受理しなかったメッセージ ───────────────────────────────────────
+--
+-- 受理しなかった送信は、渡されたメッセージを返す(refine/ の c_deliver の場合分け)。Rattle の
+-- 側は、そのメッセージを答えから取り出して、期限の表や待ち行列に戻す。refine/ は、受理されな
+-- かったものをそのまま戻す。その2つが同じであることを、ここで示す。
+
+abbrev Carries : {Msg : Type 0} → Msg → SendResult Msg → Type 0
+Carries m s = (is_none (sent_back s) ≡ a_sent_ok s) × (or_else (sent_back s) m ≡ m)
+
+carries-miss : {Msg : Type 0} (d : CDest) (m : Msg) → Carries m (c_miss d m)
+unfolding c_miss sent_back a_sent_ok or_else is_none
+carries-miss (c_addr r w) m = (refl, refl)
+carries-miss (c_pid r w g) m = (refl, refl)
+
+carries-live :
+    {Msg Out St Code : Type 0} (cfg : Config) (w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    (g : ℕ) (stg : Stage St) (mb : List (ℕ × Msg)) (sl : List (CSlot Code))
+    → Carries m (c_deliver_live cfg w m c g stg mb sl).1
+unfolding c_deliver_live sent_back a_sent_ok or_else is_none
+carries-live {Msg = Msg} {Out = Out} {St = St} {Code = Code} cfg w m c g stg mb sl =
+    cond_holds (λ (p : CState Msg Out St Code × SendResult Msg). Carries m p.1)
+      (ltb (length mb) (get_or cfg.caps w zero))
+      (cond_holds (λ (p : CState Msg Out St Code × SendResult Msg). Carries m p.1)
+        (eqb c.seq cfg.seq_max) (refl, refl) (refl, refl))
+      (refl, refl)
+
+carries-life :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    (g : ℕ) (l : CLife Msg St Code)
+    → Carries m (c_deliver_life cfg d w m c g l).1
+unfolding c_deliver_life
+carries-life cfg d w m c g c_none = carries-miss d m
+carries-life {Msg = Msg} {Out = Out} {St = St} {Code = Code} cfg d w m c g (c_live stg mb sl) =
+    cond_holds (λ (p : CState Msg Out St Code × SendResult Msg). Carries m p.1)
+      (c_gen_ok d g) (carries-live cfg w m c g stg mb sl) (carries-miss d m)
+
+carries-phase :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (m : Msg) (c : CState Msg Out St Code) (ph : Phase)
+    → Carries m (c_deliver_phase cfg d m c ph).1
+unfolding c_deliver_phase sent_back a_sent_ok or_else is_none
+carries-phase cfg d m c active =
+    carries-life cfg d (c_dest_worker d) m c
+      (get_or c.workers (c_dest_worker d) c_dead).gen (get_or c.workers (c_dest_worker d) c_dead).life
+carries-phase cfg d m c (stopping r) = (refl, refl)
+carries-phase cfg d m c (stopped r) = (refl, refl)
+
+carries-deliver :
+    {Msg Out St Code : Type 0} (cfg : Config) (d : CDest) (m : Msg) (c : CState Msg Out St Code)
+    → Carries m (c_deliver cfg d m c).1
+unfolding c_deliver sent_back a_sent_ok or_else is_none
+carries-deliver {Msg = Msg} {Out = Out} {St = St} {Code = Code} cfg d m c =
+    cond_holds (λ (p : CState Msg Out St Code × SendResult Msg). Carries m p.1)
+      (eqb (c_dest_rid d) cfg.rid) (carries-phase cfg d m c c.phase) (refl, refl)
+
+-- ステップの間の inject の答えは、deliver の答えである。
+inject-out :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (r w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    → is_none c.running ≡ true
+    → (c_operate cfg sh cp (c_op_inject r w m) c).out ≡ injected (c_deliver cfg (c_addr r w) m c).1
+unfolding c_operate c_inject c_injected
+inject-out cfg sh cp r w m c h =
+    ap (λ (b : Bool). (cond b (c_injected (c_deliver cfg (c_addr r w) m c)) (c_idle host_invalid c)).out) h
+
+-- ステップの途中の inject は、Invalid と答えるだけである。
+inject-idle-out :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (r w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    → is_none c.running ≡ false
+    → (c_operate cfg sh cp (c_op_inject r w m) c).out ≡ host_invalid
+unfolding c_operate c_inject c_idle
+inject-idle-out cfg sh cp r w m c h =
+    ap (λ (b : Bool). (cond b (c_injected (c_deliver cfg (c_addr r w) m c)) (c_idle host_invalid c)).out) h
+
+-- 受理されたのは、答えがメッセージを返さないときである。
+pub inject-taken :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (r w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    → is_none c.running ≡ true
+    → a_taken (c_operate cfg sh cp (c_op_inject r w m) c).out
+      ≡ is_none (out_back (c_operate cfg sh cp (c_op_inject r w m) c).out)
+unfolding a_taken out_back
+inject-taken {Msg = Msg} {Out = Out} cfg sh cp r w m c h =
+    subst (λ (o : HostOut Msg Out). a_taken o ≡ is_none (out_back o)) (sym (inject-out cfg sh cp r w m c h))
+      (sym (carries-deliver cfg (c_addr r w) m c).0)
+
+-- 返したメッセージは、渡したものである。
+pub inject-back :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (r w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    → is_none c.running ≡ true
+    → or_else (out_back (c_operate cfg sh cp (c_op_inject r w m) c).out) m ≡ m
+unfolding out_back
+inject-back {Msg = Msg} {Out = Out} cfg sh cp r w m c h =
+    subst (λ (o : HostOut Msg Out). or_else (out_back o) m ≡ m) (sym (inject-out cfg sh cp r w m c h))
+      (carries-deliver cfg (c_addr r w) m c).1
+
+pub taken-idle :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (r w : ℕ) (m : Msg) (c : CState Msg Out St Code)
+    → is_none c.running ≡ false
+    → a_taken (c_operate cfg sh cp (c_op_inject r w m) c).out ≡ false
+unfolding a_taken
+taken-idle {Msg = Msg} {Out = Out} cfg sh cp r w m c h = ap (λ (o : HostOut Msg Out). a_taken o) (inject-idle-out cfg sh cp r w m c h)
+
+-- 観測イベントの列 `l` を持つ、状態 `c`。
+abbrev acc-of : {Msg Out St Code : Type 0} → CState Msg Out St Code → List (CObs Code) → CAcc Msg Out St Code
+acc-of c l = record { st = c; log = l }
+
+pub inject-idle :
+    {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (r w : ℕ) (m : Msg) (a : CAcc Msg Out St Code)
+    → is_none a.st.running ≡ false
+    → c_perform cfg sh cp (c_op_inject r w m) a ≡ a
+unfolding c_perform c_after c_inject c_idle
+inject-idle {Msg = Msg} {Out = Out} {St = St} {Code = Code} cfg sh cp r w m a h =
+    subst (λ (b : Bool). c_after (cond b (c_injected (c_deliver cfg (c_addr r w) m a.st)) (c_idle host_invalid a.st)) a ≡ a)
+      (sym h) (ap (acc-of a.st) (append-nil a.log))

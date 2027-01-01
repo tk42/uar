@@ -1,0 +1,52 @@
+-- ホストアダプタの証明。
+--
+-- 既定のタクティクに、refine/ のアダプタの定義の式と、inject が受理しなかったメッセージについての
+-- 補題(`Equations.antt`)を加える。Kernel の操作の式は加えない(`Equations.antt` の冒頭)。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.uar_adapter.crate.proofs.Equations use
+    append-nil, seen_ops-nil, seen_ops-snoc, with_actors-nil, with_actors-snoc, op_of-tick,
+    op_of-advance, op_of-inject, op_of-drain, sent_ok-accepted, sent_ok-full, sent_ok-not_running,
+    sent_ok-gone, sent_ok-wrong_runtime, sent_ok-stopped, sent_back-accepted, sent_back-full,
+    sent_back-not_running, sent_back-gone, sent_back-wrong_runtime, sent_back-stopped,
+    taken-tick_progress, taken-tick_idle, taken-tick_stopped, taken-adv_ok, taken-adv_stopped,
+    taken-injected, taken-drained_out, taken-shut_down, taken-host_invalid, busy-tick_progress,
+    busy-tick_idle, busy-tick_stopped, busy-adv_ok, busy-adv_stopped, busy-injected,
+    busy-drained_out, busy-shut_down, busy-host_invalid, outs-tick_progress, outs-tick_idle,
+    outs-tick_stopped, outs-adv_ok, outs-adv_stopped, outs-injected, outs-drained_out,
+    outs-shut_down, outs-host_invalid, out_back-tick_progress, out_back-tick_idle,
+    out_back-tick_stopped, out_back-adv_ok, out_back-adv_stopped, out_back-injected,
+    out_back-drained_out, out_back-shut_down, out_back-host_invalid, none-is, some-is, fresh-is,
+    or_else-none, or_else-some, is-none, is-some, keeps-keep, keeps-latest, keeps-drop,
+    others_one-is, others-empty, others-head, inbound_total-empty, inbound_total-head, op-is,
+    fire_due-is, fire_one-is, fire_each-empty, fire_each-head, reply_one-is, reply_each-empty,
+    reply_each-head, hold-is, take_by-keep, take_by-latest, take_by-drop, take_each-empty,
+    take_each-head, flush_one-is, flush_each-empty, flush_each-head, ticks-zero, ticks-pred,
+    read_one-at, read_one-out, read_each-empty, read_each-head, rounds-empty, rounds-head,
+    inject-taken, inject-back, taken-idle, inject-idle
+from native.List use drop_of_length-le, get_or-eq_default, take_of_length-le
+pub mod Equations
+
+pub ruleset default_tactic = (
+    auto, drop_of_length-le, get_or-eq_default, take_of_length-le,
+    append-nil, seen_ops-nil, seen_ops-snoc, with_actors-nil, with_actors-snoc, op_of-tick,
+    op_of-advance, op_of-inject, op_of-drain, sent_ok-accepted, sent_ok-full, sent_ok-not_running,
+    sent_ok-gone, sent_ok-wrong_runtime, sent_ok-stopped, sent_back-accepted, sent_back-full,
+    sent_back-not_running, sent_back-gone, sent_back-wrong_runtime, sent_back-stopped,
+    taken-tick_progress, taken-tick_idle, taken-tick_stopped, taken-adv_ok, taken-adv_stopped,
+    taken-injected, taken-drained_out, taken-shut_down, taken-host_invalid, busy-tick_progress,
+    busy-tick_idle, busy-tick_stopped, busy-adv_ok, busy-adv_stopped, busy-injected,
+    busy-drained_out, busy-shut_down, busy-host_invalid, outs-tick_progress, outs-tick_idle,
+    outs-tick_stopped, outs-adv_ok, outs-adv_stopped, outs-injected, outs-drained_out,
+    outs-shut_down, outs-host_invalid, out_back-tick_progress, out_back-tick_idle,
+    out_back-tick_stopped, out_back-adv_ok, out_back-adv_stopped, out_back-injected,
+    out_back-drained_out, out_back-shut_down, out_back-host_invalid, none-is, some-is, fresh-is,
+    or_else-none, or_else-some, is-none, is-some, keeps-keep, keeps-latest, keeps-drop,
+    others_one-is, others-empty, others-head, inbound_total-empty, inbound_total-head, op-is,
+    fire_due-is, fire_one-is, fire_each-empty, fire_each-head, reply_one-is, reply_each-empty,
+    reply_each-head, hold-is, take_by-keep, take_by-latest, take_by-drop, take_each-empty,
+    take_each-head, flush_one-is, flush_each-empty, flush_each-head, ticks-zero, ticks-pred,
+    read_one-at, read_one-out, read_each-empty, read_each-head, rounds-empty, rounds-head,
+    inject-taken, inject-back, taken-idle, inject-idle
+  )

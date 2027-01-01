@@ -22,13 +22,14 @@ from uar.Uar.Types use
     Phase, Reason, Stage, StopReason, active, counter_exhausted, created, host_shutdown,
     initializing, is_none, is_stopped, ready, running, shutdown, stopped, stopping
 from uar_refine.Kernel use
-    CAcc, CDest, CLife, CSlot, CState, CSup, Config, c_addr, c_dead, c_deliver, c_deliver_life,
+    CAcc, CDest, CLife, CSlot, CState, CSup, CWorker, Config, c_addr, c_dead, c_deliver, c_deliver_life,
     c_deliver_live, c_deliver_phase, c_dest_rid, c_dest_worker, c_downs, c_end_down,
     c_end_generation, c_end_if_live, c_enqueue, c_exited, c_gen_ok, c_halt, c_has, c_is_live,
     c_live, c_miss, c_none, c_pid, c_remove, c_runtime_stopped, c_sdead, c_stop, c_wake
 from uar_refine.Ops use
     CResult, c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping, c_idle,
     c_inject, c_injected, c_shut_out, c_shut_result, c_shutdown
+from uar_refine.Adapter use a_gen_of
 from Rattle.uar_kernel.specs use stage_of
 
 -- 列の要素。Rattle の `get` が与えるのは `get_elem?` で、refine/ が読むのは `get_or` である。
@@ -438,3 +439,9 @@ pub inject-is :
       ≡ cond (is_none c.running) (c_injected (c_deliver cfg (c_addr r w) m c)) (c_idle host_invalid c)
 unfolding c_inject
 inject-is cfg r w m c = refl
+
+-- ワーカーの現在の世代(アダプタのための問い合わせ `current_gen`)。
+pub gen_of-is :
+    {Msg St Code : Type 0} (x : CWorker Msg St Code) → a_gen_of x ≡ cond (c_is_live x.life) (some x.gen) none
+unfolding a_gen_of
+gen_of-is x = refl

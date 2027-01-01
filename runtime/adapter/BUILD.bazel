@@ -1,0 +1,11 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# ホストアダプタ。契約は refine/ のアダプタ(uar_refine.Adapter)に対して述べる。
+rattle_library(
+    name = "uar_adapter",
+    logic = "//uar/runtime/logic",
+    deps = [
+        "//library/std",
+        "//uar/runtime/kernel:uar_kernel",
+    ],
+)
