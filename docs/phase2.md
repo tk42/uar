@@ -680,7 +680,7 @@ trait のメソッドに `spec` を書けば、すべての実装に停止を課
 
 ## 5. GitHub Actions での Rattle の側の検査
 
-Rattle の側も、GitHub Actions のワークフロー `rattle`(`.github/workflows/rattle.yml`)で検査する。上流を固定したコミット(`3237c14`)で取得し、`spike/rattle/vm.sh sync` と同じ配置を `infra/ci/rattle-layout.sh` で作って、上流のワークスペースで `bazel build //uar/runtime/kernel:uar_kernel` を実行する。契約、定理、型付けの検査はこのビルドに含まれ、1つでも通らなければ失敗する。`runtime/`、`refine/`、`proofs/`、`spike/rattle/` を変える push と pull request で動く。
+Rattle の側も、GitHub Actions のワークフロー `rattle`(`.github/workflows/rattle.yml`)で検査する。上流を固定したコミット(`3237c14`)で取得し、`spike/rattle/vm.sh sync` と同じ配置を `infra/ci/rattle-layout.sh` で作って、上流のワークスペースで `bazel build //uar/runtime/kernel:uar_kernel` を実行する(Phase 4 からは、ホストアダプタのクレート `//uar/runtime/adapter:uar_adapter` も。`docs/phase4.md` §4)。契約、定理、型付けの検査はこのビルドに含まれ、1つでも通らなければ失敗する。`runtime/`、`refine/`、`proofs/`、`spike/rattle/` を変える push と pull request で動く。
 
 - **コンパイラ。** 上流はコンパイラのバイナリを配布していないので、ランナーでブートストラップ(`rattle/bootstrap.sh` の Stage 0〜5)を行う。標準のランナーのジョブは6時間で止まるので、`infra/ci/rattle-bootstrap.sh` が段階を時間の内に進められるだけ進め、残りを次のジョブに渡す(最大4ジョブ、`.github/workflows/rattle-bootstrap.yml`)。Stage 1 は途中から続けられる。ほかの段階は、残りの時間が足りなければ次のジョブで初めから行う。できた `build/rattle` は、固定したコミットを鍵にして actions/cache に置き、次からはブートストラップを行わない。7日使われないキャッシュは消されるので、週に1回ワークフローを動かす。
 - **Bazel のキャッシュ。** リポジトリキャッシュとディスクキャッシュを actions/cache に置く。鍵は、固定したコミットと、`uar/` が足すモジュール(`spike/rattle/*/NAME.MODULE.bazel` と `Cargo.lock`)である。ディスクキャッシュは圧縮して約 1.5 GB ある。すべての結果がキャッシュから得られた実行では、保存し直さない。

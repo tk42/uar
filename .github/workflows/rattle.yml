@@ -1,9 +1,9 @@
 name: rattle
 
-# Builds the Rattle crate uar_kernel (runtime/kernel) in the upstream Bazel
-# workspace at a pinned commit, as the VM does (spike/rattle/vm.sh). The build
-# checks the contracts, the theorem and the typing of the crate; a proof that
-# does not go through fails it.
+# Builds the Rattle crates uar_kernel (runtime/kernel) and uar_adapter
+# (runtime/adapter) in the upstream Bazel workspace at a pinned commit, as the
+# VM does (spike/rattle/vm.sh). The build checks the contracts, the theorem and
+# the typing of each crate; a proof that does not go through fails it.
 #
 # The compiler comes from upstream's bootstrap. No release has a binary, and
 # the bootstrap takes many hours, so it runs only when the cache has no
@@ -172,7 +172,7 @@ jobs:
           } > rattle/rattle/user.bazelrc
           cat rattle/rattle/user.bazelrc
 
-      - name: Build uar_kernel
+      - name: Build uar_kernel and uar_adapter
         id: build
         working-directory: rattle/rattle
         run: |
@@ -180,7 +180,7 @@ jobs:
           start=$(date +%s)
           bazel build \
             --execution_log_json_file="$RUNNER_TEMP/exec.json" --execution_log_sort=false \
-            //uar/runtime/kernel:uar_kernel 2>&1 | tee "$RUNNER_TEMP/build.log"
+            //uar/runtime/kernel:uar_kernel //uar/runtime/adapter:uar_adapter 2>&1 | tee "$RUNNER_TEMP/build.log"
           echo "seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
           # Whether any action ran here, rather than coming from the disk cache.
           grep -E '^INFO: [0-9]+ process' "$RUNNER_TEMP/build.log" |
@@ -211,7 +211,7 @@ jobs:
         run: |
           log=$RUNNER_TEMP/build.log
           {
-            echo "## uar_kernel"
+            echo "## uar_kernel and uar_adapter"
             echo
             if grep -q "Build completed successfully" "$log" 2>/dev/null; then
               echo "Build completed successfully in ${SECONDS_TAKEN:-?} s."
@@ -234,7 +234,7 @@ jobs:
             grep -E "^(INFO: [0-9]+ process|INFO: Elapsed|INFO: Build|ERROR)" "$log" 2>/dev/null | tail -n 20 || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          ls -l rattle/rattle/bazel-bin/uar/runtime/kernel/ || true
+          ls -l rattle/rattle/bazel-bin/uar/runtime/kernel/ rattle/rattle/bazel-bin/uar/runtime/adapter/ || true
 
   # Each mutant builds the crate again. They are split among four runners,
   # which run at the same time; each runs every fourth one.
