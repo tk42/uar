@@ -3,7 +3,7 @@
 -- 契約は、refine/ の手続き(`uar_refine.Kernel` など)に対して述べる。その手続きが Phase 1 の
 -- モデルと一致することは refine/ で証明してある(docs/phase2.md)。ここでは、契約が引く
 -- 名前を取り込む。新しく定義するのは、契約の `requires` が使う世代の上限の述語(`gens`、
--- `gens_le`)だけである。
+-- `gens_le`)と、操作の列の tick にアクターを渡す `with_actors` だけである。
 pub from native.List use drop, get_or, replicate
 pub from uar.Uar.Io use
     EmitResult, HostOut, Outcome, SendResult, StepResult, accepted, adv_ok, adv_stopped,
@@ -41,6 +41,14 @@ pub from uar_refine.Tick use
     c_message, c_next_event, c_no_step, c_nothing, c_send_result, c_settle, c_sidle,
     c_start_init, c_start_step, c_step, c_take_msg, c_take_slot, c_tick_begin, c_tick_begin_in,
     c_tick_end, c_tick_end_in
+pub from uar.Uar.Host use
+    InitAnswer, StepAnswer, answer_err, answer_fail, answer_next, answer_ok, answer_stop
+pub from uar_refine.Actors use
+    CActors, CCall, c_apply, c_begins, c_body, c_call_emit, c_call_input, c_call_send,
+    c_init_result, c_reply, c_run, c_step_result, c_tick, c_tick_inputs, c_tick_out
+pub from uar_refine.Operate use
+    COp, c_after, c_answers, c_op_advance, c_op_drain, c_op_inject, c_op_shutdown, c_op_tick,
+    c_operate, c_perform, c_play
 
 from Prim.Native.Nat use ℕ
 from native.Bool use ltb
@@ -56,3 +64,11 @@ gens (w ∷ ws) = w.gen ∷ gens ws
 unfoldable pub gens_le : ℕ → List ℕ → Bool
 gens_le m [] = true
 gens_le m (g ∷ gs) = cond (ltb m g) false (gens_le m gs)
+
+-- 操作の列の各 tick に、アクター `act` を渡す。Rattle の操作(`Op`)は、契約からは、アクターを
+-- 受け取って refine/ の操作(`COp`)になる関数に見える。
+unfoldable pub with_actors :
+    {Msg Out St Code : Type 0} → CActors Msg Out St Code → List (CActors Msg Out St Code → COp Msg Out St Code)
+    → List (COp Msg Out St Code)
+with_actors act [] = []
+with_actors act (o ∷ os) = o act ∷ with_actors act os
