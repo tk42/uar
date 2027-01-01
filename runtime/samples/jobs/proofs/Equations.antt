@@ -1,0 +1,97 @@
+-- refine/ のサンプル(`uar_refine.Jobs`)の、再帰する関数の定義の式と、ドライバが使う補題。
+--
+-- 再帰する関数(`g_emit`、`g_finish`、`g_down`)は `unfoldable` で、既定のタクティクには中身が
+-- 見えない。アダプタのクレートと同じく、Rattle の側が列を `get(0)` で見てから `remove(0)` で
+-- 先頭を取り出す形の式にし、`Lib.antt` でタクティクの規則に加える。ほかの関数は `abbrev` なので、
+-- 式は要らない。
+from RattleGenerated.Prelude use ThisTarget
+mod Equations ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from native.Bool use eqb
+from native.List use drop, get_elem?
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from uar_refine.Actors use CActors, CCall, c_call_emit
+from uar_refine.Adapter use AState
+from uar_refine.Facade use FTree
+from uar_refine.Jobs use
+    JMsg, JOut, JSt, Pend, g_down, g_down_one, g_emit, g_finish, g_keep, j_actors, jobs-sent, jobs_run,
+    jrounds, jtree, o_lost, o_result
+from Rattle.uar_kernel.specs use with_actors
+from Rattle.uar_adapter.specs use AView, a_full, inbound_total
+
+-- ── 列 ──────────────────────────────────────────────────────────────────────
+
+-- 呼び出しの列に何も足さない場合(アドレスが無いとき)の形。
+pub append-nil : {A : Type 0} (l : List A) → l ++ [] ≡ l
+append-nil [] = refl
+append-nil {A = A} (y ∷ ys) = ap (λ (r : List A). y ∷ r) (append-nil ys)
+
+-- ── 出力を出す ──────────────────────────────────────────────────────────────
+
+pub emit-empty :
+    (c : ℕ) (l : List JOut) (calls : List (CCall JMsg JOut))
+    → get_elem? l 0 ≡ none → g_emit c l calls ≡ (calls, (c, l))
+unfolding g_emit
+emit-empty c [] calls h = refl
+emit-empty c (x ∷ xs) calls h = absurd grind
+
+pub emit-head :
+    (c : ℕ) (l : List JOut) (o : JOut) (calls : List (CCall JMsg JOut))
+    → get_elem? l 0 ≡ some o
+    → g_emit c l calls ≡ cond (eqb c 0) (calls, (c, l)) (g_emit (c - 1) (drop 1 l) (calls ++ [ c_call_emit o ]))
+unfolding g_emit
+emit-head c [] o calls h = absurd grind
+emit-head c (x ∷ xs) o calls h = grind
+
+-- ── 終わったジョブを取り除く ────────────────────────────────────────────────
+
+pub finish-empty : (j : ℕ) (l : List Pend) → get_elem? l 0 ≡ none → g_finish j l ≡ (false, l)
+unfolding g_finish
+finish-empty j [] h = refl
+finish-empty j (x ∷ xs) h = absurd grind
+
+pub finish-head :
+    (j : ℕ) (l : List Pend) (p : Pend)
+    → get_elem? l 0 ≡ some p
+    → g_finish j l ≡ cond (eqb p.job j) (true, drop 1 l) (g_keep p (g_finish j (drop 1 l)))
+unfolding g_finish
+finish-head j [] p h = absurd grind
+finish-head j (x ∷ xs) p h = grind
+
+-- ── Down ────────────────────────────────────────────────────────────────────
+
+pub down-empty :
+    (t : FTree) (x : ℕ) (l : List Pend) (a : JSt × List (CCall JMsg JOut))
+    → get_elem? l 0 ≡ none → g_down t x l a ≡ a
+unfolding g_down
+down-empty t x [] a h = refl
+down-empty t x (q ∷ qs) a h = absurd grind
+
+pub down-head :
+    (t : FTree) (x : ℕ) (l : List Pend) (p : Pend) (a : JSt × List (CCall JMsg JOut))
+    → get_elem? l 0 ≡ some p → g_down t x l a ≡ g_down t x (drop 1 l) (g_down_one t x p a)
+unfolding g_down
+down-head t x [] p a h = absurd grind
+down-head t x (q ∷ qs) p a h = grind
+
+-- ── ドライバ ────────────────────────────────────────────────────────────────
+
+-- 最初のラウンドの前のログは空である(アダプタのクレートと同じ式)。
+pub with_actors-nil : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors {Msg = Msg} act [] ≡ []
+unfolding with_actors
+with_actors-nil act = refl
+
+-- ラウンドの列の外からの入力は 10 個で、捨てた数の上限(`requires room`)に収まる。
+pub jrounds-room : inbound_total jrounds ≡ 10
+unfolding inbound_total
+jrounds-room = refl
+
+-- 外界へ渡した出力は、refine/ で計算したとおりである(`jobs-sent`)。
+pub sent-of :
+    (v : AView JMsg JOut JSt ℕ) → a_full (j_actors jtree) v ≡ jobs_run
+    → v.sent ≡ [ o_result 1 1, o_result 2 2, o_result 4 2, o_result 5 1, o_result 6 2, o_lost 3 ]
+sent-of v h = ap (λ (s : AState JMsg JOut JSt ℕ). s.sent) h ∙ jobs-sent

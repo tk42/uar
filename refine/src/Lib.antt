@@ -9,9 +9,11 @@ pub mod Decision
 pub mod Declared
 pub mod Deliver
 pub mod Escalate
+pub mod Facade
 pub mod Halt
 pub mod Host
 pub mod HostTick
+pub mod Jobs
 pub mod Kernel
 pub mod Notify
 pub mod Numbers

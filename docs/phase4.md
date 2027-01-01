@@ -2,7 +2,7 @@
 
 Phase 4 は統合の段階である(設計書 §14.3)。型付きファサード、ホストアダプタの基礎(駆動の周期、流入の制御、入力ログと再生)、サンプル2つ、実測、仮定の一覧を作る。本書は、何を決めたか、何を証明したか、何がまだかを記録する。
 
-**状態(2027-01-01):** ホストアダプタを、`refine/` の Kernel の上の関数として書いた(`Adapter.antt`)。そして、設計書 §6.6 の規約のうち、入力ログと再生(T-22)、期限(T-20)、効果の結果(T-21)、流入の制御(T-23)について、それを満たすことを証明した(`Adapted.antt`)。同じ試験を具体的なラウンドの列でも計算した(`Adapting.antt`)。Rattle の側では、このアダプタのうち入出力をしない部分を、契約が `Adapter.antt` の関数に等しいと言う Rattle のコードとして書いた(`runtime/adapter`、§4)。入出力をする殻(main)は、まだ無い。
+**状態(2027-01-01):** ホストアダプタを、`refine/` の Kernel の上の関数として書いた(`Adapter.antt`)。そして、設計書 §6.6 の規約のうち、入力ログと再生(T-22)、期限(T-20)、効果の結果(T-21)、流入の制御(T-23)について、それを満たすことを証明した(`Adapted.antt`)。同じ試験を具体的なラウンドの列でも計算した(`Adapting.antt`)。Rattle の側では、このアダプタのうち入出力をしない部分を、契約が `Adapter.antt` の関数に等しいと言う Rattle のコードとして書いた(`runtime/adapter`、§4)。型付きファサード(`runtime/facade`)と、設計書 §12.2 のサンプル(`runtime/samples/jobs`)を書き、その実行の結果を refine/ で計算した(§5)。入出力をする殻(main)は、まだ無い。
 
 ## 1. 決めたこと
 
@@ -87,7 +87,7 @@ Rattle の側の殻は、この関数を契約にして書く。そうすれば�
 - **効果の識別子。** 設計書 §6.6 は、効果の識別子を Pid と世代の中の通し番号の組にする。ここでは、結果が宛先の世代(ワーカーと世代)を持つことだけを使っている。通し番号と、外界の側での冪等キーとしての使い方は、アプリケーションの出力の型に任せている。
 - **期限の宛先。** 期限は、出力を読む関数 `read` が作る。出したワーカーと世代は、アクターが自分で出力に書く(init で受け取る世代を状態に持つ)。Kernel は出力を出したワーカーを記録しない。
 - **時計と符号化。** 実時計と論理時刻の対応、ログのバイト列への符号化、ポート形態の枠は、まだ無い。
-- **型付きファサード、サンプル、実測、仮定の一覧。** まだ無い。
+- **型付きファサードとサンプル。** 型付きファサードと、設計書 §12.2 のサンプルは書いた(§5)。§12.2.1 のサンプル、実測、仮定の一覧は、まだ無い。
 
 ## 4. Rattle の側のホストアダプタ
 
@@ -249,3 +249,177 @@ GitHub Actions のワークフロー `rattle` は、2つのクレートをビル
 - **ログの符号化。** ログは契約の上にしか無い(実行時には長さだけ)。再生のためにバイト列に書くには、`Op<M>` を操作の前に符号化する必要がある(メッセージの型に符号化を求める)。Phase 5a で扱う。
 - **ステップの途中の inject。** ホスト操作の間は、実際にはステップの途中にならない(refine/ の `reached-bounds` が示す落ち着き)。Rattle の側の契約はこれを言わないので、アダプタはその場合も書いた。Kernel の操作の契約にこの性質を足せば、`between_steps` と `offer` の片方の分岐は要らなくなる。
 - **`dropped` の上限。** 呼ぶ側が `requires room` を示す。殻は `dropped()` を読んで確かめる。
+
+## 5. 型付きファサードと、設計書 §12.2 のサンプル
+
+`runtime/facade` に型付きファサードのクレート `uar_facade`(`#![total]`)を、`runtime/samples/jobs` に設計書 §12.2 のサンプル(監視付きジョブ処理)のクレート `uar_jobs`(`#![total]`)を作った。どちらの手続きにも、refine/ の関数に等しいと言う契約を付けた。refine/ には、ファサードの関数とその性質(`Facade.antt`)と、サンプルのアクターとその実行の計算(`Jobs.antt`)を足した。VM でビルドし、契約の証明まで通った。手で答えた契約のゴールは無い。公理も使っていない。Kernel に足したのは、`Config` と `Shape` を作る関数の2つだけである(下の **宣言から作る**)。
+
+### 5.1 決めたこと
+
+**ファサードは Kernel の上の別のクレートである。** Kernel はファサードに依存しない(設計書 §8.1)。ファサードは Kernel の型(`Call`、`Dest`、`Event`、`InitAnswer`、`StepAnswer`)だけを使い、Kernel のアクターの trait `Actors` には触れない。アプリケーションは、`Actors` の実装の中でファサードを呼ぶ。
+
+**宣言と役割。** ファサードが読む宣言 `Tree` は、runtime の識別子と、ワーカーの位置ごとの役割の番号の列である。契約からは refine/ の `FTree` に見える。役割の番号は、その位置が受け取るメッセージの型の番号である。範囲の外の位置の役割は 0 と読み、どの役割も持たない。宣言が位置 `w` でメッセージ `e` を受理する(`f_accepts`)のは、`w` が宣言にあり、`e` の種類がその役割に等しいときである。これは Declared.antt の `Decl` の `accepts` の形をしていて、恒真ではない(設計書 §8.1)。
+
+**役割の型。** 役割の型 `M` は、trait `Part<E>` を実装する。
+
+    pub trait Part<E> {
+        const KIND: u64;                              // 受け取る役割の番号
+        ghost into: { Self → E };
+        ghost back: { E → specs.Option Self };
+        fn inject(self) -> E          ensures { result ≡ into self };
+        fn project(e: E) -> Option<Self>   ensures { result ≡ back e };
+    }
+
+`Actors` と同じく、ghost のメンバーが契約から見た注入と射影で、メソッドはそれと等しい答えを返すことを契約に持つ。実装の側が自分のクレートでそれを示す。注入と射影の法則(射影は注入を戻す、役割の種類のメッセージはどれも注入である)は、trait のメンバーにしなかった。メンバーにすると、実装ごとに手で証明を書くことになる(`docs/phase0.md` の項目5)。代わりに、refine/ の定理が法則を仮定として受け取り、サンプルの型について refine/ で示した(§5.2)。
+
+**アドレスと Pid。** `Addr<M>` と `Pid<M>` は、runtime の識別子と位置(Pid はさらに世代)と `PhantomData<M>` を持つ。フィールドは非公開である。契約からは Kernel の宛先(`c_addr`、`c_pid`)に見える。
+
+- `Addr<M>` を作るのは `Tree::addr::<E, M>(w)` だけである。位置 `w` の役割が `M::KIND` のときだけ `Some` を返す(refine/ の `f_addr`)。
+- `Pid<M>` を作るのは、ファサードの init(`init_as`)だけである。宣言から自分の `Addr<M>` を作り、init の世代の Pid にして handler に渡す(refine/ の `f_init`)。
+- `Pid<M>` は `Clone` にしなかった。メッセージに載せて渡すときは `copy` で複製する。契約は、複製が同じ値であることである。`Addr` と `Pid` には `#[derive_where(Drop)]` を付けた。`M` に `Drop` を求めないためである(`docs/phase0.md` の項目5 と同じ)。
+
+**送信と handler。**
+
+    pub fn send<E: Drop, O: Drop, M: Part<E>>(calls: &mut Vec<Call<E, O>>, to: &Addr<M>, m: M)
+        ensures { calls.new ≡ calls.old ++ [ specs.c_call_send to.now (M-Part.into m) ] }
+    pub fn reply<E: Drop, O: Drop, M: Part<E>>(calls: &mut Vec<Call<E, O>>, to: &Pid<M>, m: M)
+        ensures { calls.new ≡ calls.old ++ [ specs.c_call_send to.now (M-Part.into m) ] }
+    pub fn send_checked<E: Kinds + Drop, O: Drop>(calls: &mut Vec<Call<E, O>>, t: &Tree, d: Dest, e: E) -> Option<E>
+        ensures { (calls.new, result) ≡ specs.f_checked t.now (E-Kinds.kind) calls.old d e }
+
+    pub trait Role<E, O, S, M> {
+        ghost init_of: { Self → specs.FTree → specs.FInit S };
+        ghost step_of: { Self → specs.FTree → specs.FHandler E O S M };
+        fn init(&self, t: &Tree, me: Pid<M>) -> InitAnswer<S>  ensures { result ≡ init_of self.now t.now me };
+        fn step(&self, t: &Tree, w: usize, st: S, e: Event<M>) -> (Vec<Call<E, O>>, StepAnswer<S>)
+            ensures { result ≡ step_of self.now t.now w st e };
+    }
+    pub fn init_as<…, M: Part<E>, H: Role<E, O, S, M>>(h: &H, t: &Tree, w: usize, g: u64) -> InitAnswer<S>
+        ensures { result ≡ specs.f_init t.now M-Part.KIND (H-Role.init_of h.now t.now) w g }
+    pub fn step_as<…, M: Part<E> + Drop, H: Role<E, O, S, M>>(h: &H, t: &Tree, w: usize, st: S, e: Event<E>) -> …
+        ensures { result ≡ specs.f_step (M-Part.back) (H-Role.step_of h.now t.now) w st e }
+
+- 型付きの送信は、注入したメッセージの Kernel の送信(`Call::Send`)である。
+- `step_as` は、メッセージを `M` に射影して handler に渡す。射影できなければ、handler を呼ばずに、コード 65535(refine/ の `f_rejected`)で失敗する。Down はそのまま渡す。
+- 型の無い宛先(`Dest`)には、検査付きの送信 `send_checked` を使う。宣言が宛先の位置でメッセージを受理するなら送り、そうでなければ送らずにメッセージを返す(設計書 §8.1 の Rejected)。メッセージの種類は trait `Kinds` が与える。サンプルは使っていない。
+
+**宣言から作る。** Kernel の `Config` と `Shape` はフィールドが非公開で、Kernel の外からは作れなかった(Kernel の試験は、呼ぶ側が値を渡していた)。サンプルがそれを自分で作るので、Kernel に `Config::new` と `Shape::new` を足した。契約は、作った値が refine/ の記録であることである。
+
+**サンプルの置き場所。** `runtime/samples/jobs` にした。`runtime/` の下なので、`spike/rattle/vm.sh sync` と `infra/ci/rattle-layout.sh` は変えずに写し、ビルドは `//uar/runtime/...` に入る。論理(`//uar/runtime/logic`)は Kernel とアダプタと同じものを使う。Kernel とアダプタのクレートにアプリケーションを入れないため、別のクレートにした。
+
+**サンプルの木。** 根の Supervisor 0 の下に、振り分け役(位置 0、役割 1)、Supervisor 1、集計役(位置 3、役割 3)がある。Supervisor 1 の下に、2つのワーカー(位置 1 と 2、役割 2)がある。Mailbox の容量は、振り分け役が 3、ワーカーが 2、集計役が 8 である。集計役は2つのワーカーを watch する。Supervisor 1 の予算は、窓 10 の間に 1 回、根は 5 回である。どの子も permanent である。Outbox の容量は 2 である。
+
+**サンプルのアクター。** 役割ごとに型と handler を書いた。
+
+- 振り分け役(`DispMsg`: `Submit(job, tries)`、`Here(Pid<AggMsg>)`)。ジョブを、奇数ならワーカー 1、偶数ならワーカー 2 の `Addr<WorkMsg>` へ、集計役の Pid を付けて送る。集計役には、そのジョブがどのワーカーにあるかを `Track` で知らせる。集計役の Pid は、集計役が最初の Ack で `Here` で知らせる。
+- ワーカー(`WorkMsg`: `Work(job, Pid<AggMsg>)`)。ジョブ 3 ではコード 7 で失敗する。ほかのジョブは行い、Pid へ `Done(job, 位置)` を返す。
+- 集計役(`AggMsg`: `Track`、`Done`、`Ack`)。終わっていないジョブの列を持つ。`Done` を受けると、そのジョブを列から除き、結果を出力に待たせる。Down を受けると、そのワーカーにあったジョブのうち、入れ直したことのないものを振り分け役へ入れ直し(`Submit(job, 1)`)、入れ直したものは失われたと出力に待たせる。
+- 出力は、Ack の後に Outbox の容量(2)までしか出さない。残りは状態(`backlog`)で待つ。ホストは、ラウンドごとに出力を取り出した後で Ack を入れる。アクターは、送信と出力の結果(Full など)を見ない(呼び出しの列をまとめて返す。`docs/phase1.md` の表の 12)。Kernel は容量を越える出力を受理しないので、アプリケーションの側で容量を越えないようにした。
+- 状態は、どの役割も1つの型 `St` である(Kernel の状態の型は1つ)。振り分け役は集計役の Pid を、集計役は自分の Pid を、`agg` に持つ。
+
+アプリケーション `Jobs` は宣言を持ち、`Actors` の実装で、位置の役割に応じて `init_as` か `step_as` を呼ぶ。契約から見たアクターは refine/ の `j_actors` である。出力はどれも外界へ渡す(`Reads` の `read` は `ask_out`)。
+
+**ラウンド。** 4つのラウンドを、アダプタで最初の状態から行う。1ラウンドの tick は 40 回まで、待たせる入力は 8 つまでである。入力はどれも保持の方針(`keep`)で、時間は進めない。
+
+1. 集計役への Ack。
+2. ジョブ 1、2、4、3、5、6 と Ack。振り分け役の Mailbox には 3つまでしか入らない。
+3. Ack。
+4. Ack。
+
+`run_jobs` がこれを行う total な関数である。宣言、`Config`、`Shape`、ラウンドを作り、`Adapter::start(Kernel::start(…))` から `rounds` を呼ぶ。
+
+    pub fn run_jobs() -> Adapter<Msg, Out, St>
+        ensures { specs.a_full (specs.j_actors specs.jtree) result ≡ specs.jobs_run }
+        ensures sent {
+            result.sent
+            ≡ [ specs.o_result 1 1, specs.o_result 2 2, specs.o_result 4 2, specs.o_result 5 1,
+                specs.o_result 6 2, specs.o_lost 3 ]
+        }
+
+1つ目の契約は、結果の状態が refine/ の `jobs_run`(同じ宣言とラウンドで refine/ のアダプタを行ったもの)に等しいことである。2つ目は、外界へ渡した出力が、refine/ で計算した値であることである。
+
+**期待する値の求め方。** refine/ の Kernel とアダプタの定義を写した模擬(Python、リポジトリの外)で、まず値を求めた。その値を、設計書の筋書き(どのジョブがどこで失敗し、誰がいつ再起動するか)と照らしてから、`Jobs.antt` に書いた。最初に書いた値で、どの試験も `refl` で通った。模擬は証明の一部ではない。値を決めるのは `refl` の計算である。
+
+### 5.2 証明したこと(refine/)
+
+**ファサードの約束(`Facade.antt`)。** どれも、法則を仮定として受け取る一般の定理である。
+
+- `addr-made`、`addr-not-made`: 型 `k` のアドレスは、位置の役割が `k` なら、その位置に作られる。そうでなければ作られない。
+- `sent-accepted`、`pid-accepted`: 種類 `k` のメッセージを、役割が `k` の位置のアドレスか、その任意の世代の Pid へ送ると、宣言はその位置でそれを受理する。モデルが各送信に求める `accepts`(docs/semantics.md)である。
+- `step-typed`、`step-down`: 型付きのメッセージは、送ったとおりに型付きの handler に届く。Down はそのまま届く。
+- `accepted-handled`: 宣言が、役割 `k` の位置で受理するメッセージは、そこで拒否されない。役割の型のメッセージとして handler に届く。法則は、種類 `k` のメッセージはどれも注入であること(`cover`)と、射影が注入を戻すこと(`round`)である。
+- `checked-sends`、`checked-refuses`: 検査付きの送信は、宣言が受理するなら送り、そうでなければ送らずに返す。
+
+**サンプルの法則(`Jobs.antt`)。** サンプルの3つの型について、射影が注入を戻すこと(`back_d-round` など3つ。`refl`)と、種類のメッセージがどれも注入であること(`cover_d` など3つ。場合分け)を示し、`accepted-handled` に当てはめた(`dispatcher-handles`、`worker-handles`、`aggregator-handles`)。宣言した木は、Declared.antt の検査を通る(`jobs-valid`。受理の関数は `f_accepts`)。
+
+**サンプルの実行(`Jobs.antt`)。** 次の値を計算した。どれも `refl` で通る。
+
+| 試験 | 値 |
+| --- | --- |
+| `jobs-sent` | 外界へ渡した出力は、結果 (1, 1)、(2, 2)、(4, 2)、(5, 1)、(6, 2) と、ジョブ 3 の喪失 |
+| `jobs-nothing-left` | 最後に、捨てた入力は 0、待っている入力は 0、Outbox は空 |
+| `jobs-held` | 2つ目のラウンドの後、ジョブ 3、5、6 がアダプタで待っている(振り分け役の Mailbox が満杯だった) |
+| `jobs-out-1`、`jobs-wait-1` | 2つ目のラウンドの後、出力は2つ(1 と 2)。集計役は、ジョブ 4 の結果を待たせ、もう出せない(残りの数 0) |
+| `jobs-out-2`、`jobs-wait-2` | 3つ目のラウンドの後、出力は4つ。ジョブ 6 の結果とジョブ 3 の喪失が待っている |
+| `jobs-wait-end` | 最後に、集計役には待っているものも、終わっていないジョブも無い |
+| `jobs-ends` | 監視の観測イベント: ワーカー 1 の世代 0 がコード 7 で終わり、Supervisor 1 が再起動する(世代 1)。世代 1 も入れ直したジョブ 3 でコード 7 で終わり、Supervisor 1 は予算を使い切ってエスカレーションする。ワーカー 2 は shutdown で終わり、Supervisor 1 が終わり、根が Supervisor 1 を再起動して、ワーカー 1(世代 2)とワーカー 2(世代 1)が起動する |
+| `jobs-downs` | 集計役は、3つの終わりをそれぞれ Down として受け取る(ワーカー 1 の世代 0 と 1 の失敗、ワーカー 2 の世代 0 の shutdown) |
+| `jobs-gens` | 最後の世代は、振り分け役 0、ワーカー 1 が 2、ワーカー 2 が 1、集計役 0 |
+
+**設計書 §12.2 の要件との対応。**
+
+| 要件 | サンプルの中の場所 | 確かめた値 |
+| --- | --- | --- |
+| ホストが `inject` でジョブを投入し、`drain` で結果を受け取る | アダプタのラウンドの入力(`Inbound`)と `sent` | `jobs-sent`、`run_jobs` の `ensures sent` |
+| 振り分け役が Addr 宛てにジョブを送り、ワーカーが Pid 宛てに応答を返す | 振り分け役の `send`(`Addr<WorkMsg>`)、ワーカーの `reply`(`Pid<AggMsg>`) | `jobs-sent`(結果はどれも応答から作る) |
+| 特定のジョブでワーカーが Fail し、OneForOne で再起動される | ジョブ 3 でワーカー 1 が失敗し、ワーカー 1 だけが再起動される | `jobs-ends` の最初の3つ |
+| 集計役がワーカーを watch し、Down を受けて未完了のジョブを扱う | 集計役の `downed`: 入れ直し、2度目は喪失 | `jobs-downs`、`jobs-sent` の `o_lost 3` |
+| ワーカー群の Supervisor が予算を使い切り、上位へエスカレーションして部分木ごと再起動される | 入れ直したジョブ 3 で2度目の失敗。予算 1 を使い切る | `jobs-ends` の後の8つ、`jobs-gens` |
+| Mailbox の満杯を扱う | 振り分け役の容量 3 と、アダプタの保持の方針 | `jobs-held`、`jobs-nothing-left` |
+| Outbox の満杯を扱う | 集計役が Ack ごとに容量までしか出さない | `jobs-wait-1`、`jobs-wait-2`、`jobs-out-1`、`jobs-out-2` |
+
+### 5.3 Rattle の側の証明
+
+手で答えた契約のゴールは無い。公理も使っていない。
+
+- **ファサード。** refine/ のファサードの関数はどれも `abbrev` なので、既定のタクティクに中身が見える。足した補題は、Rattle の `get` の答え(`get_elem?`)を refine/ の `get_or` で読む `get_or-at` だけである(Kernel の同じ名前の補題の写し。`proofs/Equations.antt`)。最初のビルドでは、役割を `get_elem?` の上の場合分けで書いていたため、`role` と `has_role` のゴールが残った。refine/ の `f_role` を `get_or` で、`f_has_role` を長さの比較と `get_or` で書き直すと、すべて通った。
+- **サンプル。** 再帰する3つの関数(出力を出す `g_emit`、終わったジョブを除く `g_finish`、Down のジョブを扱う `g_down`)は `unfoldable` にし、`get(0)` の形の式(`-empty`、`-head`)を補題にした。ほかは `abbrev` である。ドライバのために、最初のログが空であること(`with_actors-nil`)、ラウンドの入力の数が 10 であること(`jrounds-room`。`requires room` に使う)、`a_full` が `jobs_run` に等しい状態の `sent` は計算した値であること(`sent-of`。refine/ の `jobs-sent` を使う)を補題にした。補題は10個(`proofs/Equations.antt`、約100行)である。再帰の大きさは、どれも列の長さである(`proofs/Invariants.antt`)。列の要素はサンプルの具体的な型なので、`-settled` は要らなかった。
+- 最初のサンプルのビルドは、補題のファイルの名前の取り込み漏れで止まった。次のビルドで残ったゴールは `down_each` の1つだけだった(アドレスが無い場合の `calls ++ []`)。`append-nil` を規則に足すと、すべて通った。
+
+### 5.4 否定的な確認
+
+`runtime/negative/mutants.sh` に21通りを足した。サンプルのクレートは `runtime/samples/jobs` と入れ子なので、写しを作る `copy` を直し、写しが無ければ書き換えの失敗とするようにした。足した21通りと、既存の2通り(`deliver-ignores-runtime`、`first-seq-one`)を実行し、23通りすべてが拒否され、受理されたものは無かった。どれも、誤らせた手続きのゴールで拒否された。最初の実行では、`copy` の誤りのためにサンプルの12通りが写しを作れず、写しの無いビルドの失敗を拒否と数えていた。そこで、その実行からは Kernel とファサードの11通りの結果だけを取り、`copy` を直してから、サンプルの12通りを実行し直した(`refused 12, accepted 0`)。
+
+- **Kernel(1通り)。** `Config::new` が通し番号と論理時刻の上限を入れ替える(`kernel-config-new-swapped` → `Config::new`)。
+- **ファサード(8通り)。** 役割によらずアドレスを作る(`facade-addr-any-role` → `Tree::addr`)、別の位置のアドレスを作る(`facade-addr-wrong-place` → `Tree::addr`)、宣言の範囲の外の位置に役割があるとする(`facade-role-out-of-range` → `has_role`)、Pid を Addr として送る(`facade-pid-is-addr` → `Pid::dest`)、init に世代 0 の Pid を渡す(`facade-pid-generation-zero` → `Addr::pid`)、射影できないメッセージを別のコードで拒否する(`facade-step-wrong-code` → `step_as`)、検査付きの送信が検査しない(`facade-checked-always-sends` → `send_checked`)、宛先の位置を読み誤る(`facade-checked-wrong-place` → `dest_place`)。
+- **サンプルの役割の型(3通り)。** ワーカーの型の番号を集計役の番号にする(別の子のアドレス。`jobs-kind-wrong` → 振り分け役の `submit` と、アクターの `on_init`)、誤った注入(`jobs-inject-wrong` → 集計役の型の `inject`)、誤った射影(`jobs-project-wrong` → 集計役の型の `project`)。
+- **サンプルの木(2通り)。** ワーカーを temporary にする(再起動の方針の誤り。`jobs-worker-temporary` → `shape`)、ワーカーの Supervisor の予算を 2 にする(`jobs-budget-two` → `shape`)。どちらも、木を作る関数の契約(refine/ の `jshape`)で拒否される。`jshape` の下の実行は `Jobs.antt` で計算してあるので、木を変えれば、その計算の主張も成り立たなくなる。
+- **ジョブを失う(3通り)。** Down で入れ直さない(`jobs-no-resubmit` → `down_each`)、失われたことを出力しない(`jobs-lost-not-told` → `down_each`)、ほかのワーカーのジョブを忘れる(`jobs-pending-forgotten` → `down_each`)。
+- **Outbox と手順(3通り)。** Ack の後に容量より多く出す(`jobs-credit-three` → `ack`)、Pid を Ack のたびに知らせる(`jobs-hello-every-ack` → `hello`)、失敗するジョブを取り違える(`jobs-poison-other` → ワーカーの `step`)。
+- **期待する出力(1通り)。** 失われたジョブ 3 に結果があったとする(`jobs-sent-no-loss` → `run_jobs` の `ensures sent`)。
+
+全体では188通りになった。188通りすべての実行はしていない。
+
+### 5.5 ビルドの時間
+
+2 vCPU の VM で測った。
+
+| ビルド | 時間 |
+| --- | --- |
+| ファサードのクレート(最初に通ったビルド。refine/ を変えたので、論理と Kernel の検査を含む) | 85.7 秒 |
+| サンプルのクレート(最初に通ったビルド。ほかはキャッシュから) | 14.6 秒 |
+| `//uar/runtime/...`(refine/ を変えた後。論理、Kernel、アダプタ、ファサード、サンプル) | 139.6 秒 |
+| ミュータント 11通り(Kernel の3通りとファサードの8通り。大半は Kernel の3通り) | 4分46秒 |
+| ミュータント 12通り(サンプル) | 3分27秒 |
+
+GitHub Actions のワークフロー `rattle` は、4つのクレートをビルドするようにした(`.github/workflows/rattle.yml`)。ワークフロー `antt` では、`Facade.antt` と `Jobs.antt` の検査が通り(25宣言と79宣言)、遅いカーネルでの再検査に `accepted-handled`、`aggregator-handles`、`jobs-valid`、`jobs-sent`、`jobs-ends` を足した。5つとも通った。公理は使っていない。`jobs-sent` は 591 項目に依存し、そのうち 288 項目がネイティブコードの答えを使っている。`accepted-handled` は 49 項目に依存する。GitHub Actions のワークフロー `rattle` でも、4つのクレートのビルドが通った(66 秒。キャッシュから)。
+
+### 5.6 まだのこと
+
+- **Mailbox の不変条件。** ファサードが示すのは、送信ごとに宣言が受理すること(`sent-accepted`)と、受理されたメッセージが拒否されないこと(`accepted-handled`)である。Kernel の状態について「どの Mailbox のメッセージも、その位置で宣言が受理する」ことは示していない。モデルの I-4 と宣言した木の一致(`declared-play`)に運ぶには、アクターの呼び出しから `Twin` の列を作る必要がある(`docs/phase2.md` §3 と同じ)。
+- **送信と出力の結果。** アクターは呼び出しの結果を見ない(`docs/phase1.md` の表の 12)。容量を越える出力は Kernel が受理せず、アクターはそれを知らない。サンプルは、Ack ごとに容量までしか出さないことで、これを避けた。この手順は、ホストが出力を取り出した後に Ack を入れることに頼る(`docs/assumptions.md`)。
+- **入れ直しと重複。** 集計役は、ワーカーが終わったときに終わっていなかったジョブを入れ直す。ワーカーがジョブを行い、応答が集計役に届く前に終わった場合、同じジョブの結果が2度出うる(少なくとも1度)。この筋書きでは起きない。
+- **1つの筋書き。** サンプルの値は、上の1つのラウンドの列について計算したものである。ほかの入力の列での性質(どのジョブも結果か喪失のどちらかで1度出る、など)は示していない。
+- **`sent` を読む。** アダプタには、ホストが `sent` を読む公開の関数が無い。契約は `result.sent` について述べる。入出力をする殻で足す(§4.6)。
+- **`Kinds` と検査付きの送信。** ファサードの側で証明したが、サンプルは使っていない。
+- **2つ目のサンプル(設計書 §12.2.1)** は、まだ無い。

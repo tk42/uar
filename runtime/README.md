@@ -2,8 +2,8 @@
 
 The Rattle code of UAR. Its contracts are stated against the procedures of
 `refine/`, which are proved to agree with the model of `proofs/`. See
-`docs/phase2.md` for the kernel and `docs/phase4.md` (section 4) for the
-host adapter.
+`docs/phase2.md` for the kernel, `docs/phase4.md` (section 4) for the
+host adapter and section 5 for the typed facade and the sample.
 
 ## Layout
 
@@ -23,7 +23,9 @@ host adapter.
                          that holds a `Vec`. Read-only queries for the
                          adapter: a worker's current generation
                          (`current_gen`, refine's `a_current`), the clock,
-                         whether a step is under way, the runtime's id
+                         whether a step is under way, the runtime's id.
+                         `Config::new` and `Shape::new` make the two
+                         records that the operations read
       specs/Lib.antt     the names that the contracts cite, from the model
                          and from refine/; what the host operations are seen
                          as (`HostOp`)
@@ -56,6 +58,37 @@ host adapter.
                          inject that was not taken gives back the message
                          it was given (Equations.antt); the recursions'
                          sizes (Invariants.antt)
+    facade/              the crate `uar_facade`: the typed facade of the
+                         design's section 8.1, which depends on `uar_kernel`
+                         (the kernel does not depend on it)
+      src/lib.rt         a role's message type is a trait, `Part<E>`, with
+                         an injection into the application's message type
+                         `E` and a projection back; the declaration `Tree`
+                         gives each place a role; `Addr<M>` is made only by
+                         `Tree::addr`, at a place whose role is `M`'s, and
+                         `Pid<M>` only by init; typed sends, a checked send
+                         for an untyped `Dest`, and the step and init of a
+                         typed handler (`Role`, `step_as`, `init_as`); each
+                         contract is equal to the function of
+                         refine/src/Facade.antt
+      specs/Lib.antt     the names that the contracts cite, from refine/
+      proofs/            a lemma that reads Rattle's `get` as refine's
+                         `get_or`
+    samples/jobs/        the crate `uar_jobs`: the sample of the design's
+                         section 12.2 (supervised job processing), on the
+                         facade and run by the adapter
+      src/lib.rt         a dispatcher, two workers and an aggregator, each a
+                         `Role` over its own message type; the application
+                         `Jobs`, whose ghost member is refine's `j_actors`;
+                         the tree, the rounds, and `run_jobs`, which runs
+                         them from the first state and whose contract is
+                         refine's `jobs_run` and the outputs computed for it
+      specs/Lib.antt     the names that the contracts cite, from
+                         refine/src/Jobs.antt
+      proofs/            the equations of the sample's recursive functions
+                         and the lemmas that the driver uses, added to the
+                         default tactic's rules (Equations.antt); the
+                         recursions' sizes (Invariants.antt)
     logic/               the model and refine/ as AnTT libraries, added to
                          Rattle's logic; their src/ is copied at sync
     negative/mutants.sh  copies of a crate, each wrong in one place, that
@@ -71,5 +104,7 @@ upstream workspace, as `//uar/runtime/...`.
     spike/rattle/vm.sh sync
     spike/rattle/vm.sh build //uar/runtime/kernel:uar_kernel
     spike/rattle/vm.sh build //uar/runtime/adapter:uar_adapter
+    spike/rattle/vm.sh build //uar/runtime/facade:uar_facade
+    spike/rattle/vm.sh build //uar/runtime/samples/jobs:uar_jobs
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh'
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh NAME...'   only these

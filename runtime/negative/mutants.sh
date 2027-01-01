@@ -19,12 +19,13 @@ accepted=0
 refused=0
 
 # edit DIR FILE SED-EXPRESSION...
-# 写しの FILE を書き換える。何も変わらなければ失敗する。
+# 写しの FILE を書き換える。写しが無いか、何も変わらなければ失敗する。
 edit() {
   local dir=$1 file=$2
   shift 2
   local args=() expression
   for expression; do args+=(-e "$expression"); done
+  [ -f "uar_mut/$dir/$file" ] || return 1
   sed -i -E "${args[@]}" "uar_mut/$dir/$file"
   ! cmp -s "uar/runtime/$dir/$file" "uar_mut/$dir/$file"
 }
@@ -52,10 +53,10 @@ selected() {
   return 1
 }
 
-# copy DIR
+# copy DIR。DIR は入れ子でもよい(samples/jobs)。
 copy() {
   rm -rf uar_mut
-  mkdir -p uar_mut
+  mkdir -p "uar_mut/$(dirname "$1")"
   cp -r "uar/runtime/$1" "uar_mut/$1"
 }
 
@@ -326,6 +327,42 @@ mutant adapter-read-due-late adapter src/lib.rt 's/Ask::At\(Deadline \{ worker: 
 mutant adapter-read-loops adapter src/lib.rt 's/^        if o < 100 \{$/        while o == o {}\n        if o < 100 {/'
 mutant adapter-read-partial adapter src/lib.rt 's/^    fn read\(&self, o: u64\) -> Ask<u64, u64> \{$/    #[partial]\n    fn read(\&self, o: u64) -> Ask<u64, u64> {/'
 mutant adapter-clock-partial-loops adapter src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, e: Event<u64>\) -> \(Vec<Call<u64, u64>>, StepAnswer<u64>\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, e: Event<u64>) -> (Vec<Call<u64, u64>>, StepAnswer<u64>) {/' 's/^        \(calls, StepAnswer::Next\(st\)\)$/        while st == st {}\n        (calls, StepAnswer::Next(st))/'
+
+# Kernel を宣言から作る関数。契約は refine/ の記録。
+mutant kernel-config-new-swapped kernel src/lib.rt 's/Config \{ rid: rid, caps: caps, seq_max: seq_max, time_max: time_max \}/Config { rid: rid, caps: caps, seq_max: time_max, time_max: seq_max }/'
+
+# 型付きファサード (runtime/facade、docs/phase4.md §5)。契約は refine/ の Facade.antt。
+# アドレスを宣言の役割によらずに作る、別の位置に作る、宣言の範囲の外を読む。
+mutant facade-addr-any-role facade src/lib.rt 's/^        if self\.has_role\(w, M::KIND\) \{$/        if true {/'
+mutant facade-addr-wrong-place facade src/lib.rt 's/Some\(Addr \{ rid: self\.rid, place: w, of: PhantomData \}\)/Some(Addr { rid: self.rid, place: 0, of: PhantomData })/'
+mutant facade-role-out-of-range facade src/lib.rt 's/^        if w < self\.roles\.len\(\) \{$/        if true {/'
+# Pid を Addr にする、init に古い世代の Pid を渡す。
+mutant facade-pid-is-addr facade src/lib.rt 's/^        Dest::Pid\(self\.rid, self\.place, self\.generation\)$/        Dest::Addr(self.rid, self.place)/'
+mutant facade-pid-generation-zero facade src/lib.rt 's/generation: g, of: PhantomData/generation: 0, of: PhantomData/'
+# 射影できないメッセージを別のコードで拒否する。
+mutant facade-step-wrong-code facade src/lib.rt 's/None => \(Vec::new\(\), StepAnswer::Fail\(65535\)\),/None => (Vec::new(), StepAnswer::Fail(7)),/'
+# 検査付きの送信が検査しない、宛先の位置を読み誤る。
+mutant facade-checked-always-sends facade src/lib.rt 's/^    if t\.has_role\(dest_place\(d\), k\) \{$/    if true {/'
+mutant facade-checked-wrong-place facade src/lib.rt 's/^        Dest::Addr\(_, w\) => w,$/        Dest::Addr(_, _w) => 0,/'
+
+# 設計書 §12.2 のサンプル (runtime/samples/jobs、docs/phase4.md §5)。契約は refine/ の Jobs.antt。
+# 役割の型の誤り: ワーカーの型を集計役の番号にする(別の子のアドレス)、誤った注入、誤った射影。
+mutant jobs-kind-wrong samples/jobs src/lib.rt 's/^    const KIND: u64 = 2;$/    const KIND: u64 = 3;/'
+mutant jobs-inject-wrong samples/jobs src/lib.rt 's/^        Msg::G\(self\)$/        Msg::G(AggMsg::Ack)/'
+mutant jobs-project-wrong samples/jobs src/lib.rt 's/^            Msg::G\(m\) => Some\(m\),$/            Msg::G(_m) => Some(AggMsg::Ack),/'
+# 木の誤り: ワーカーを再起動しない(temporary)、予算を増やす。
+mutant jobs-worker-temporary samples/jobs src/lib.rt 's/worker_modes\.push\(Mode::Permanent\);/worker_modes.push(Mode::Temporary);/'
+mutant jobs-budget-two samples/jobs src/lib.rt 's/^    max_restarts\.push\(1\);$/    max_restarts.push(2);/'
+# ジョブを失う: Down で入れ直さない、失われたことを出力しない、ほかのワーカーのジョブを忘れる。
+mutant jobs-no-resubmit samples/jobs src/lib.rt 's/^                Some\(a\) => send\(calls, &a, DispMsg::Submit\(p\.job, 1\)\),$/                Some(_a) => {}/'
+mutant jobs-lost-not-told samples/jobs src/lib.rt 's/^            st\.backlog\.push\(Out::Lost\(p\.job\)\);$/            let _ = p.job;/'
+mutant jobs-pending-forgotten samples/jobs src/lib.rt 's/^        st\.pending\.push\(p\);$/        let _ = p;/'
+# Outbox: Ack の後に容量より多く出す。Pid を Ack のたびに知らせる。失敗するジョブを取り違える。
+mutant jobs-credit-three samples/jobs src/lib.rt 's/^    st\.credit = 2;$/    st.credit = 3;/'
+mutant jobs-hello-every-ack samples/jobs src/lib.rt 's/^    if st\.said \{$/    if false {/'
+mutant jobs-poison-other samples/jobs src/lib.rt 's/^                    if j == 3 \{$/                    if j == 4 {/'
+# 期待する出力の誤り: 失われたジョブを結果があったとする。
+mutant jobs-sent-no-loss samples/jobs src/lib.rt 's/specs\.o_result 6 2, specs\.o_lost 3 \]/specs.o_result 6 2, specs.o_result 3 1 ]/'
 
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"

@@ -1,0 +1,13 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# 設計書 §12.2 のサンプル(監視付きジョブ処理)。契約は refine/ の Jobs.antt に対して述べる。
+rattle_library(
+    name = "uar_jobs",
+    logic = "//uar/runtime/logic",
+    deps = [
+        "//library/std",
+        "//uar/runtime/adapter:uar_adapter",
+        "//uar/runtime/facade:uar_facade",
+        "//uar/runtime/kernel:uar_kernel",
+    ],
+)

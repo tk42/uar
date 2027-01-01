@@ -1,0 +1,198 @@
+-- The typed facade (docs/design.md, section 8.1), over the kernel of
+-- Kernel.antt.
+--
+-- The kernel takes one message type for the whole application, `E`, an
+-- enum that the application defines. The facade is a thin layer over it,
+-- and the kernel does not depend on it. A child's message type `M` injects
+-- into `E` (`into`) and is projected back from it (`back`). An address
+-- (`Addr<M>` of the Rattle code) is made only from the declaration of the
+-- tree (`FTree`), and only for a place whose declared role is the kind of
+-- `M`. A typed send is the kernel's send of the injected message. A
+-- worker's step projects the message to its role's type and calls a typed
+-- handler; a message that does not project is refused, with the failure
+-- code `f_rejected`.
+--
+-- What the facade promises is proved below:
+--
+-- - an address is made exactly where the declared role is the one asked
+--   for (`addr-made`, `addr-not-made`);
+-- - a typed send through such an address, or through a Pid made from it, is
+--   accepted by the declaration (`sent-accepted`, `pid-accepted`): this is
+--   what the model asks of each send (`accepts`, docs/semantics.md);
+-- - a typed message reaches the typed handler as it was sent
+--   (`step-typed`), and a Down reaches it as it is (`step-down`);
+-- - a message that the declaration accepts at a place is never refused
+--   there (`accepted-handled`), given the laws of the role's type;
+-- - the checked send, for a destination that is not typed, sends exactly
+--   when the declaration accepts (`checked-sends`, `checked-refuses`).
+--
+-- The contracts of the Rattle facade (runtime/facade) are stated against
+-- the functions here. All of them are `abbrev`s, so that both a proof and
+-- the default tactic of Rattle see inside them.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from uar.Uar.Host use InitAnswer, StepAnswer, answer_err, answer_fail
+from uar.Uar.Types use Reason
+from uar_refine.Actors use CCall, c_call_send
+from uar_refine.Kernel use CDest, c_addr, c_dest_worker, c_pid
+from uar_refine.Tick use CEvent, c_down, c_message
+
+-- ── The declaration ─────────────────────────────────────────────────────────
+
+-- The runtime's id, and the role of each worker, by its place. A role is the
+-- kind of the message type that the worker takes.
+pub record FTree : Type 0 where
+  pub rid : ℕ
+  pub roles : List ℕ
+
+-- the failure code of a step that was given a message of another role
+abbrev pub f_rejected : ℕ
+f_rejected = 65535
+
+-- the declared role of a place, or 0 if it has none
+abbrev pub f_role : FTree → ℕ → ℕ
+f_role t w = get_or t.roles w 0
+
+-- the place `w` is declared, and its role is `k`
+abbrev pub f_has_role : FTree → ℕ → ℕ → Bool
+f_has_role t w k = cond (ltb w (length t.roles)) (eqb (f_role t w) k) false
+
+-- what the declaration accepts at a place: a message whose kind is the role
+-- of the place (the `accepts` of Declared.antt's `Decl`)
+abbrev pub f_accepts : {E : Type 0} → FTree → (E → ℕ) → ℕ → E → Bool
+f_accepts t kind w e = f_has_role t w (kind e)
+
+-- ── Addresses ───────────────────────────────────────────────────────────────
+
+-- the address of the place `w` for the kind `k`: only if that is its role
+abbrev pub f_addr : FTree → ℕ → ℕ → Option CDest
+f_addr t k w = cond (f_has_role t w k) (some (c_addr t.rid w)) none
+
+-- the Pid of the generation `g` at an address
+abbrev pub f_pid : CDest → ℕ → CDest
+f_pid (c_addr r w) g = c_pid r w g
+f_pid (c_pid r w h) g = c_pid r w g
+
+-- ── Sends ───────────────────────────────────────────────────────────────────
+
+mod _ {E O : Type 0} where
+  -- a send to an address, if there is one
+  abbrev pub f_send_opt : Option CDest → E → List (CCall E O)
+  f_send_opt none e = []
+  f_send_opt (some d) e = [ c_call_send d e ]
+
+  -- The checked send: the calls so far, and the message given back if the
+  -- declaration does not accept it at the destination.
+  abbrev pub f_checked :
+      FTree → (E → ℕ) → List (CCall E O) → CDest → E → List (CCall E O) × Option E
+  f_checked t kind calls d e =
+      cond (f_accepts t kind (c_dest_worker d) e) (calls ++ [ c_call_send d e ], none) (calls, some e)
+
+-- ── A step and an init through the facade ───────────────────────────────────
+
+mod _ {E M O S : Type 0} where
+  abbrev pub f_step_msg :
+      Option M → (ℕ → S → CEvent M ℕ → List (CCall E O) × StepAnswer S ℕ) → ℕ → S
+      → List (CCall E O) × StepAnswer S ℕ
+  f_step_msg none h w st = ([], answer_fail f_rejected)
+  f_step_msg (some m) h w st = h w st (c_message m)
+
+  -- a step of a worker whose role's type is `M`, with the handler `h`
+  abbrev pub f_step :
+      (E → Option M) → (ℕ → S → CEvent M ℕ → List (CCall E O) × StepAnswer S ℕ) → ℕ → S → CEvent E ℕ
+      → List (CCall E O) × StepAnswer S ℕ
+  f_step back h w st (c_message e) = f_step_msg (back e) h w st
+  f_step back h w st (c_down x g r) = h w st (c_down x g r)
+
+mod _ {S : Type 0} where
+  abbrev pub f_init_at : Option CDest → (CDest → InitAnswer S ℕ) → ℕ → InitAnswer S ℕ
+  f_init_at none h g = answer_err f_rejected
+  f_init_at (some a) h g = h (f_pid a g)
+
+  -- init of the generation `g` of the place `w` for the kind `k`: the handler
+  -- gets its own Pid, made from the declaration
+  abbrev pub f_init : FTree → ℕ → (CDest → InitAnswer S ℕ) → ℕ → ℕ → InitAnswer S ℕ
+  f_init t k h w g = f_init_at (f_addr t k w) h g
+
+-- ── What the facade promises ────────────────────────────────────────────────
+
+-- An address for the kind `k` is made at the place `w` if its declared role
+-- is `k`, and it names that place.
+pub addr-made : (t : FTree) (k w : ℕ) → f_has_role t w k ≡ true → f_addr t k w ≡ some (c_addr t.rid w)
+addr-made t k w h = ap (λ (b : Bool). cond b (some (c_addr t.rid w)) none) h
+
+-- If the role is another, no address is made.
+pub addr-not-made : (t : FTree) (k w : ℕ) → f_has_role t w k ≡ false → f_addr t k w ≡ none
+addr-not-made t k w h = ap (λ (b : Bool). cond b (some (c_addr t.rid w)) none) h
+
+-- A message of the kind `k`, sent to the address of a place whose role is
+-- `k`, is accepted there by the declaration.
+pub sent-accepted : {E M : Type 0} (t : FTree) (kind : E → ℕ) (into : M → E) (k w : ℕ)
+    → ((m : M) → kind (into m) ≡ k)
+    → f_has_role t w k ≡ true
+    → (m : M) → f_accepts t kind (c_dest_worker (c_addr t.rid w)) (into m) ≡ true
+sent-accepted t kind into k w law h m = ap (λ (j : ℕ). f_has_role t w j) (law m) ∙ h
+
+-- The same for the Pid of any generation at that address.
+pub pid-accepted : {E M : Type 0} (t : FTree) (kind : E → ℕ) (into : M → E) (k w g : ℕ)
+    → ((m : M) → kind (into m) ≡ k)
+    → f_has_role t w k ≡ true
+    → (m : M) → f_accepts t kind (c_dest_worker (f_pid (c_addr t.rid w) g)) (into m) ≡ true
+pid-accepted t kind into k w g law h m = ap (λ (j : ℕ). f_has_role t w j) (law m) ∙ h
+
+-- A typed message reaches the typed handler as it was sent.
+pub step-typed : {E M O S : Type 0} (back : E → Option M) (into : M → E)
+    (h : ℕ → S → CEvent M ℕ → List (CCall E O) × StepAnswer S ℕ) (w : ℕ) (st : S) (m : M)
+    → back (into m) ≡ some m
+    → f_step back h w st (c_message (into m)) ≡ h w st (c_message m)
+step-typed {M = M} back into h w st m law = ap (λ (o : Option M). f_step_msg o h w st) law
+
+-- A Down reaches the handler as it is.
+pub step-down : {E M O S : Type 0} (back : E → Option M)
+    (h : ℕ → S → CEvent M ℕ → List (CCall E O) × StepAnswer S ℕ) (w : ℕ) (st : S) (x g : ℕ) (r : Reason ℕ)
+    → f_step back h w st (c_down x g r) ≡ h w st (c_down x g r)
+step-down back h w st x g r = refl
+
+-- the second of a conjunction written with `cond`
+cond-and : (b c : Bool) → cond b c false ≡ true → c ≡ true
+cond-and true c h = h
+cond-and false c h = absurd (false≢true h)
+
+-- A message that the declaration accepts at a place whose role is `k` is not
+-- refused by the step of the role `k` there: it reaches the handler as a
+-- message of the role's type. The laws are those of the role's type: each
+-- message of the kind `k` is an injection (`cover`), and projecting an
+-- injection gives it back (`round`).
+pub accepted-handled : {E M O S : Type 0} (t : FTree) (kind : E → ℕ) (back : E → Option M) (into : M → E)
+    (h : ℕ → S → CEvent M ℕ → List (CCall E O) × StepAnswer S ℕ) (k w : ℕ) (st : S) (e : E)
+    → ((x : E) → eqb k (kind x) ≡ true → (m : M) × (x ≡ into m))
+    → ((m : M) → back (into m) ≡ some m)
+    → f_role t w ≡ k
+    → f_accepts t kind w e ≡ true
+    → (m : M) × (f_step back h w st (c_message e) ≡ h w st (c_message m))
+accepted-handled {E = E} {M = M} t kind back into h k w st e cover round hr ha =
+    let hk : eqb k (kind e) ≡ true =
+        subst (λ (j : ℕ). eqb j (kind e) ≡ true) hr
+          (cond-and (ltb w (length t.roles)) (eqb (f_role t w) (kind e)) ha) in
+    let c : (m : M) × (e ≡ into m) = cover e hk in
+    (c.0,
+     ap (λ (x : E). f_step back h w st (c_message x)) c.1 ∙ step-typed back into h w st c.0 (round c.0))
+
+-- The checked send sends the message if the declaration accepts it at the
+-- destination, and gives it back otherwise.
+pub checked-sends : {E O : Type 0} (t : FTree) (kind : E → ℕ) (calls : List (CCall E O)) (d : CDest) (e : E)
+    → f_accepts t kind (c_dest_worker d) e ≡ true
+    → f_checked t kind calls d e ≡ (calls ++ [ c_call_send d e ], none)
+checked-sends t kind calls d e h =
+    ap (λ (b : Bool). cond b (calls ++ [ c_call_send d e ], none) (calls, some e)) h
+
+pub checked-refuses : {E O : Type 0} (t : FTree) (kind : E → ℕ) (calls : List (CCall E O)) (d : CDest) (e : E)
+    → f_accepts t kind (c_dest_worker d) e ≡ false
+    → f_checked t kind calls d e ≡ (calls, some e)
+checked-refuses t kind calls d e h =
+    ap (λ (b : Bool). cond b (calls ++ [ c_call_send d e ], none) (calls, some e)) h

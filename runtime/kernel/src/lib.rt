@@ -2386,6 +2386,44 @@ pub fn play_relay(cfg: &Config, sh: &Shape, n: usize, m: usize, ops: Vec<Op<Note
     play_from_start(cfg, sh, &act, n, m, ops)
 }
 
+// ── 宣言から作る ────────────────────────────────────────────────────────────
+//
+// `Config` と `Shape` の欄は非公開である。Kernel の外(サンプルなど)は、ここで作る。契約は、
+// 作った値が refine/ の記録であることを言う。
+
+impl Config {
+    /// runtime の識別子、ワーカーごとの Mailbox の容量、通し番号と論理時刻の上限から作る。
+    pub fn new(rid: u64, caps: Vec<usize>, seq_max: u64, time_max: u64) -> Config
+        ensures { result ≡ record { rid = rid; caps = caps; seq_max = seq_max; time_max = time_max } }
+    {
+        Config { rid: rid, caps: caps, seq_max: seq_max, time_max: time_max }
+    }
+}
+
+impl Shape {
+    /// 木の形と上限から作る。欄の意味は `Shape` の説明のとおりである。
+    pub fn new(
+        watches: Vec<Vec<usize>>, gen_max: u64, parents: Vec<usize>, ancestors: Vec<Vec<usize>>,
+        worker_modes: Vec<Mode>, sup_modes: Vec<Mode>, max_restarts: Vec<usize>, windows: Vec<u64>,
+        k_out: usize,
+    ) -> Shape
+        ensures {
+            result
+            ≡ record {
+                watches = watches; gen_max = gen_max; parents = parents; ancestors = ancestors;
+                worker_modes = worker_modes; sup_modes = sup_modes; max_restarts = max_restarts;
+                windows = windows; k_out = k_out
+            }
+        }
+    {
+        Shape {
+            watches: watches, gen_max: gen_max, parents: parents, ancestors: ancestors,
+            worker_modes: worker_modes, sup_modes: sup_modes, max_restarts: max_restarts,
+            windows: windows, k_out: k_out,
+        }
+    }
+}
+
 // ── アダプタのための問い合わせ ────────────────────────────────────────────────
 //
 // ホストアダプタ(クレート `uar_adapter`、docs/phase4.md §4)が使う。どれも読むだけで、状態を

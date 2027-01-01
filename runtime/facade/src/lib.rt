@@ -1,0 +1,265 @@
+//! 型付きファサード(設計書 §8.1、docs/phase4.md §5)。
+//!
+//! Kernel(クレート `uar_kernel`)は、アプリケーション全体で1つのメッセージ型 `E` について
+//! ジェネリックである。その上に薄い層を置く。Kernel はこのクレートに依存しない。
+//!
+//! - 役割の型 `M` は、trait `Part<E>` で `E` への注入(`inject`)と `E` からの射影(`project`)を
+//!   持つ。`KIND` は、その型のメッセージを受け取る役割の番号である。
+//! - 監視ツリーの宣言(`Tree`)は、ワーカーの位置ごとに役割の番号を持つ。`Addr<M>` は
+//!   `Tree::addr` からしか作れず、その位置の役割が `M::KIND` のときだけ作られる。`Pid<M>` は、
+//!   init が自分の `Addr<M>` から作って handler に渡す。
+//! - 型付きの送信(`send`、`reply`)は、注入したメッセージの Kernel の送信である。
+//! - ワーカーのステップ(`step_as`)は、`E` を `M` に射影して、型付きの handler(trait `Role`)を
+//!   呼ぶ。射影できないメッセージは、失敗のコード 65535(refine/ の `f_rejected`)で拒否する。
+//! - 型の無い宛先には、検査付きの送信(`send_checked`)を使う。宣言が受理しないメッセージは
+//!   送らずに返す(設計書 §8.1 の Rejected)。
+//!
+//! どの手続きの契約も、refine/ の `Facade.antt` の同じ名前の関数(名前の前に `f_` が付く)に
+//! 等しいと言う。ファサードが約束すること(アドレスは宣言の役割のとおりにしか作られない、型付きの
+//! 送信は宣言が受理する、受理されたメッセージは射影で拒否されない)は、その関数について refine/ で
+//! 証明してある。
+
+#![total]
+
+use core::marker::PhantomData;
+use std::marker::Model;
+use uar_kernel::{Call, Dest, Event, InitAnswer, StepAnswer};
+
+// ── 役割の型 ────────────────────────────────────────────────────────────────
+
+/// 役割の型 `Self` から、アプリケーションのメッセージ型 `E` への注入と、その逆の射影。
+/// 契約からは、ghost のメンバー `into` と `back` に見える。
+pub trait Part<E> {
+    /// この型のメッセージを受け取る役割の番号。
+    const KIND: u64;
+
+    ghost into: { Self → E };
+    ghost back: { E → specs.Option Self };
+
+    fn inject(self) -> E
+        ensures { result ≡ into self };
+
+    fn project(e: E) -> Option<Self>
+        ensures { result ≡ back e };
+}
+
+/// メッセージの種類(受け取る役割の番号)。検査付きの送信が読む。
+pub trait Kinds {
+    ghost kind: { Self → ℕ };
+
+    fn kind(&self) -> u64
+        ensures { result ≡ kind self.now };
+}
+
+// ── 宣言 ────────────────────────────────────────────────────────────────────
+
+/// 監視ツリーの宣言のうち、ファサードが読むもの: runtime の識別子と、ワーカーの位置ごとの役割。
+/// 契約からは refine/ の `FTree` に見える。
+#[derive(Drop)]
+pub struct Tree {
+    rid: u64,
+    roles: Vec<u64>,
+}
+
+impl Model for Tree {
+    ghost Value = { specs.FTree };
+    ghost Tree = { λ rid roles. record { rid = rid; roles = roles } };
+}
+
+/// 型 `M` のメッセージを受け取るワーカーのアドレス。`M` は値には現れない。
+/// 契約からは Kernel の宛先(`c_addr`)に見える。
+#[derive_where(Drop)]
+pub struct Addr<M> {
+    rid: u64,
+    place: usize,
+    of: PhantomData<M>,
+}
+
+impl<M> Model for Addr<M> {
+    ghost Value = { specs.CDest };
+    ghost Addr = { λ rid place of. specs.c_addr rid place };
+}
+
+/// 型 `M` のメッセージを受け取るワーカーの、1つの世代の宛先。契約からは `c_pid` に見える。
+#[derive_where(Drop)]
+pub struct Pid<M> {
+    rid: u64,
+    place: usize,
+    generation: u64,
+    of: PhantomData<M>,
+}
+
+impl<M> Model for Pid<M> {
+    ghost Value = { specs.CDest };
+    ghost Pid = { λ rid place generation of. specs.c_pid rid place generation };
+}
+
+impl Tree {
+    /// runtime の識別子と、ワーカーの位置ごとの役割から作る。
+    pub fn new(rid: u64, roles: Vec<u64>) -> Tree
+        ensures { result ≡ record { rid = rid; roles = roles } }
+    {
+        Tree { rid: rid, roles: roles }
+    }
+
+    /// 位置 `w` の役割。範囲の外なら 0(refine/ の f_role)。
+    pub fn role(&self, w: usize) -> u64
+        ensures { result ≡ specs.f_role self.now w }
+    {
+        match self.roles.get(w) {
+            None => 0,
+            Some(k) => *k,
+        }
+    }
+
+    /// 位置 `w` が宣言にあり、その役割が `k` か(refine/ の f_has_role)。
+    pub fn has_role(&self, w: usize, k: u64) -> bool
+        ensures { result ≡ specs.f_has_role self.now w k }
+    {
+        if w < self.roles.len() {
+            self.role(w) == k
+        } else {
+            false
+        }
+    }
+
+    /// 位置 `w` の、型 `M` のアドレス。その位置の役割が `M::KIND` のときだけ作る(refine/ の f_addr)。
+    pub fn addr<E, M: Part<E>>(&self, w: usize) -> Option<Addr<M>>
+        ensures { result ≡ specs.f_addr self.now M-Part.KIND w }
+    {
+        if self.has_role(w, M::KIND) {
+            Some(Addr { rid: self.rid, place: w, of: PhantomData })
+        } else {
+            None
+        }
+    }
+}
+
+impl<M> Addr<M> {
+    /// Kernel の宛先。
+    pub fn dest(&self) -> Dest
+        ensures { result ≡ self.now }
+    {
+        Dest::Addr(self.rid, self.place)
+    }
+
+    /// ワーカーの位置。ホストが inject するときに使う。
+    pub fn place(&self) -> usize
+        ensures { result ≡ specs.c_dest_worker self.now }
+    {
+        self.place
+    }
+
+    /// 世代 `g` の Pid(refine/ の f_pid)。init だけが作る。
+    fn pid(&self, g: u64) -> Pid<M>
+        ensures { result ≡ specs.f_pid self.now g }
+    {
+        Pid { rid: self.rid, place: self.place, generation: g, of: PhantomData }
+    }
+}
+
+impl<M> Pid<M> {
+    /// Kernel の宛先。
+    pub fn dest(&self) -> Dest
+        ensures { result ≡ self.now }
+    {
+        Dest::Pid(self.rid, self.place, self.generation)
+    }
+
+    /// 同じ Pid をもう1つ。メッセージに載せて渡すときに使う。
+    pub fn copy(&self) -> Pid<M>
+        ensures { result ≡ self.now }
+    {
+        Pid { rid: self.rid, place: self.place, generation: self.generation, of: PhantomData }
+    }
+}
+
+// ── 送信 ────────────────────────────────────────────────────────────────────
+
+/// アドレス `to` へ、`m` を注入して送る呼び出しを足す。
+pub fn send<E: Drop, O: Drop, M: Part<E>>(calls: &mut Vec<Call<E, O>>, to: &Addr<M>, m: M)
+    ensures { calls.new ≡ calls.old ++ [ specs.c_call_send to.now (M-Part.into m) ] }
+{
+    calls.push(Call::Send(to.dest(), m.inject()));
+}
+
+/// Pid `to` へ、`m` を注入して送る呼び出しを足す。
+pub fn reply<E: Drop, O: Drop, M: Part<E>>(calls: &mut Vec<Call<E, O>>, to: &Pid<M>, m: M)
+    ensures { calls.new ≡ calls.old ++ [ specs.c_call_send to.now (M-Part.into m) ] }
+{
+    calls.push(Call::Send(to.dest(), m.inject()));
+}
+
+/// 出力 `o` の呼び出しを足す。
+pub fn emit<E: Drop, O: Drop>(calls: &mut Vec<Call<E, O>>, o: O)
+    ensures { calls.new ≡ calls.old ++ [ specs.c_call_emit o ] }
+{
+    calls.push(Call::Emit(o));
+}
+
+fn dest_place(d: Dest) -> usize
+    ensures { result ≡ specs.c_dest_worker d }
+{
+    match d {
+        Dest::Addr(_, w) => w,
+        Dest::Pid(_, w, _) => w,
+    }
+}
+
+/// 検査付きの送信。宣言が宛先の位置で `e` を受理するなら送る呼び出しを足して `None` を返し、
+/// そうでなければ何も足さずに `e` を返す(refine/ の f_checked)。
+pub fn send_checked<E: Kinds + Drop, O: Drop>(calls: &mut Vec<Call<E, O>>, t: &Tree, d: Dest, e: E) -> Option<E>
+    ensures { (calls.new, result) ≡ specs.f_checked t.now (E-Kinds.kind) calls.old d e }
+{
+    let k = e.kind();
+    if t.has_role(dest_place(d), k) {
+        calls.push(Call::Send(d, e));
+        None
+    } else {
+        Some(e)
+    }
+}
+
+// ── 型付きの handler ────────────────────────────────────────────────────────
+
+/// 役割の型 `M` の handler。init は自分の Pid を、ステップは `M` の事象を受け取る。呼び出しは
+/// アプリケーションのメッセージ型 `E` で返す。契約からは ghost のメンバー `init_of` と `step_of` に
+/// 見える。どちらも宣言 `t` を受け取る(アドレスを作るため)。
+pub trait Role<E, O, S, M> {
+    ghost init_of: { Self → specs.FTree → specs.FInit S };
+    ghost step_of: { Self → specs.FTree → specs.FHandler E O S M };
+
+    fn init(&self, t: &Tree, me: Pid<M>) -> InitAnswer<S>
+        ensures { result ≡ init_of self.now t.now me };
+
+    fn step(&self, t: &Tree, w: usize, st: S, e: Event<M>) -> (Vec<Call<E, O>>, StepAnswer<S>)
+        ensures { result ≡ step_of self.now t.now w st e };
+}
+
+/// 位置 `w` の世代 `g` の init を、役割の型 `M` の handler `h` で行う。自分のアドレスを宣言から
+/// 作り、その Pid を渡す。位置の役割が `M::KIND` でなければ、コード 65535 で失敗する
+/// (refine/ の f_init)。
+pub fn init_as<E, O, S: Drop, M: Part<E>, H: Role<E, O, S, M>>(h: &H, t: &Tree, w: usize, g: u64) -> InitAnswer<S>
+    ensures { result ≡ specs.f_init t.now M-Part.KIND (H-Role.init_of h.now t.now) w g }
+{
+    match t.addr::<E, M>(w) {
+        Some(a) => h.init(t, a.pid(g)),
+        None => InitAnswer::Err(65535),
+    }
+}
+
+/// 位置 `w` のステップを、役割の型 `M` の handler `h` で行う。メッセージは `M` に射影して渡し、
+/// 射影できなければ、コード 65535 で失敗する。Down はそのまま渡す(refine/ の f_step)。
+pub fn step_as<E: Drop, O: Drop, S: Drop, M: Part<E> + Drop, H: Role<E, O, S, M>>(
+    h: &H, t: &Tree, w: usize, st: S, e: Event<E>,
+) -> (Vec<Call<E, O>>, StepAnswer<S>)
+    ensures { result ≡ specs.f_step (M-Part.back) (H-Role.step_of h.now t.now) w st e }
+{
+    match e {
+        Event::Message(x) => match M::project(x) {
+            Some(m) => h.step(t, w, st, Event::Message(m)),
+            None => (Vec::new(), StepAnswer::Fail(65535)),
+        },
+        Event::Down(x, g, r) => h.step(t, w, st, Event::Down(x, g, r)),
+    }
+}
