@@ -69,7 +69,7 @@ gens_le m (g ∷ gs) = cond (ltb m g) false (gens_le m gs)
 
 -- ワーカーの生存の段階。生存していなければ created とする。refine/ の c_notify_life と c_deliver_live は
 -- 段階を `c_live` から取り出して渡す。Rattle の側は段階をコピーせず、その場で読むので、契約はこれで
--- 述べる。生存していないときの値は、どの手続きも読まない。
+-- 述べる。生存していないときの created は、実行キューを変えない(c_wake)。
 unfoldable pub stage_of : {Msg St Code : Type 0} → CLife Msg St Code → Stage St
 stage_of c_none = created
 stage_of (c_live stg mb sl) = stg

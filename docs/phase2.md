@@ -649,7 +649,18 @@ trait のメソッドに `spec` を書けば、すべての実装に停止を課
 
 **まだ `u64` に固定しているもの。** 失敗の理由のコード(`Reason::Failed`、`InitErr`、`Fail`。契約からは `CState M O S ℕ` の最後の `ℕ`)。世代、通し番号、時刻、runtime の識別子、位置は、もともと数である。例のアクター `Quiet`(`u64` の Kernel)と `Relay`(メッセージが `Note`、出力と状態が `u64`)は具体的な型である。
 
-**否定的な確認。** MUTANT_RESULT
+**否定的な確認。** 既存の134通りの書き換えの式を新しいコードに合わせ(名前は変えていない)、ジェネリックな Kernel に特有の誤りを7通り足した。141通りすべてを実行し、すべて拒否された(`refused 141, accepted 0`。全体の実行に2時間11分8秒)。
+
+- 式を直したもの。段階を読むところは `wake` と `enqueue` の本体を誤らせる(`deliver-wakes-created`、`deliver-queues-twice`。deliver と notify が使う)。`notify-does-not-wake` は `wake_worker` の呼び出しを消す。`begin-ties-to-message` は計画 `Begin` の比較を誤らせる。`play-skips-op` は取り出した次の操作も捨て、`play-from-second` は最初の操作を捨ててから行う。trait と `Quiet` のメソッドの型を書き換える T-12 の5通りは、型引数の付いた形に合わせた。`model-inject-swaps` は `HostOp` の `do_inject` の引数を入れ替える。
+- 型の検査で拒否されるようになったもの(3通り)。観測イベントにメッセージを番号として書く(`begin-message-kind`、`expected u64, found M`)、送信を出力にする(`call-send-as-emit`、`expected O, found M`)、ステップに状態 0 を渡す(`reply-step-state-zero`、`expected S, found i32`)。ジェネリックなコードは、型 `M`、`O`、`S` の値を作れず、受け取ったものを動かすことしかできない。そのため、これらの誤りは証明の前に型で拒否される。
+- 最初の実行では、`actor-step-loops-measured` が、誤らせたところではなく、`proofs/Invariants.antt` に足す名前(`impl-Actors-for-Quiet-on_step`)が無いことで拒否された。trait がジェネリックになり、実装の名前が `impl-Actors-u64-u64-u64-for-Quiet-on_step` になったからである。名前を直して、それだけを実行し直し、§2.6 と同じく `loop-st-smaller` だけが残って拒否されることを確かめた。ほかの138通りは、誤らせた手続きか、それを呼ぶ手続きのゴールで拒否された。
+- 足したもの(7通り)。どれも型の検査を通り、契約の証明で拒否された。
+  - 受理しなかった送信で、渡されたメッセージを Mailbox の先頭と入れ替え、先頭のほうを返す(`deliver-full-returns-other`。deliver の満杯の分岐のゴール)。
+  - 満杯のとき、メッセージを捨てて受理したと答える(`deliver-full-drops`。`M: Drop` なので、捨てること自体は型が許す)。
+  - 新しいメッセージを Mailbox の先頭に入れる(`deliver-pushes-front`)。
+  - TickBegin で、Mailbox の先頭ではなく最後のメッセージを取る(`begin-takes-last-message`)。
+  - 状態を取り出した後の段階を Running でなく Created にする(`begin-leaves-created`)。
+  - 呼び出しの列を後ろから行う(`body-takes-last`)、操作の列を後ろから行う(`play-takes-last`)。
 
 **ビルドの時間**(2 vCPU)。`refine/` は変えていないので、論理は作り直していない。ジェネリックにした後の最初の通ったビルドは 49.4 秒、`Relay` を足した後は 58.5 秒だった。それまでのビルド(名前の変わった再帰の大きさと `-settled` のゴールで失敗)は、どれも 50 秒前後だった。ジェネリックにする前の最後のビルドは 51.8 秒である(§2.6)。
 
