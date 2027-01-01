@@ -96,8 +96,9 @@ mutant deliver-keeps-running kernel src/lib.rt '/^            self\.phase = Phas
 mutant deliver-next-number kernel src/lib.rt 's/mailbox\.push\(\(seq, m\)\)/mailbox.push((seq + 1, m))/'
 mutant deliver-next-place kernel src/lib.rt 's/^        match self\.workers\.get_mut\(w\) \{$/        match self.workers.get_mut(w + 1) {/'
 mutant deliver-keeps-number kernel src/lib.rt 's/^        self\.seq = seq \+ 1;$/        self.seq = seq;/'
-mutant deliver-wakes-created kernel src/lib.rt 's/^        if let Stage::Ready\(_\) = stage \{$/        if let Stage::Created = stage {/'
-mutant deliver-queues-twice kernel src/lib.rt 's/^            if !self\.queue\.contains\(&w\) \{$/            if true {/'
+# 段階はコピーせず、その場で読む(wake と enqueue は deliver と notify が使う)。
+mutant deliver-wakes-created kernel src/lib.rt '/^fn wake</,/^\}$/ s/^    if let Stage::Ready\(_\) = stage \{$/    if let Stage::Created = stage {/'
+mutant deliver-queues-twice kernel src/lib.rt '/^fn enqueue\(/,/^\}$/ s/^    if !queue\.contains\(&w\) \{$/    if true {/'
 mutant deliver-addr-is-gone kernel src/lib.rt 's/^        Dest::Addr\(_, _\) => SendResult::NotRunning\(m\),$/        Dest::Addr(_, _) => SendResult::Gone(m),/'
 mutant deliver-no-bound kernel src/lib.rt '/^        requires \{ self\.old\.seq ≤ cfg\.now\.seq_max \}$/d'
 # 契約から見た値(model)を誤る。
@@ -136,7 +137,7 @@ mutant shutdown-twice kernel src/lib.rt 's/^        Phase::Stopped\(r\) => HostO
 
 # notify (Core Semantics §4.4)。契約は refine/ の c_notify、c_notify_one、c_notify_slot。
 mutant notify-keeps-number kernel src/lib.rt 's/^        self\.st\.seq = seq \+ 1;$/        self.st.seq = seq;/'
-mutant notify-does-not-wake kernel src/lib.rt '/^        wake\(stage, v, &mut self\.st\.queue\);$/d'
+mutant notify-does-not-wake kernel src/lib.rt '/^        self\.st\.wake_worker\(v\);$/d'
 mutant notify-keeps-old-entry kernel src/lib.rt '/^                self\.st\.put_slot\(v, x, Slot::Pending\(s, g, r\)\);$/d'
 mutant notify-reads-target kernel src/lib.rt 's/match sh\.watches\.get\(v\)/match sh.watches.get(x)/'
 mutant notify-twice kernel src/lib.rt 's/^        self\.notify_up\(cfg, sh, k - 1, x, g, r\);$/        self.notify_up(cfg, sh, k - 1, x, g, r); self.notify_one(cfg, sh, k - 1, x, g, r);/'
@@ -180,8 +181,9 @@ mutant rules-without-bounded-next kernel proofs/Lib.antt '/^pub ruleset/,$ s/ bo
 mutant begin-while-stopped kernel src/lib.rt '/pub fn tick_begin/,/^    \}$/ s/^        if let Phase::Stopped\(_\) = self\.phase \{$/        if false {/'
 mutant begin-second-in-queue kernel src/lib.rt 's/let first = match self\.queue\.get\(0\) \{/let first = match self.queue.get(1) {/'
 mutant begin-init-as-running kernel src/lib.rt 's/^                        \*stage = Stage::Initializing;$/                        *stage = Stage::Running;/'
-mutant begin-ties-to-message kernel src/lib.rt 's/if s < least \{ Next::TakeMsg\(s, m\) \}/if s <= least { Next::TakeMsg(s, m) }/'
+mutant begin-ties-to-message kernel src/lib.rt 's/if s < least \{ Begin::Msg\(s\) \}/if s <= least { Begin::Msg(s) }/'
 mutant begin-keeps-slot kernel src/lib.rt '/^                                \*slot = Slot::Empty;$/d'
+# メッセージは型 M なので、番号として書くと型の検査で拒否される。
 mutant begin-message-kind kernel src/lib.rt 's/Obs::StepBegan\(w, g, Kind::OfMsg\(s\)\)/Obs::StepBegan(w, g, Kind::OfMsg(m))/'
 
 # CtxSend と CtxEmit (Core Semantics §5.2)。契約は refine/ の c_ctx_send、c_ctx_emit。
@@ -211,8 +213,10 @@ mutant rules-without-first-is kernel proofs/Lib.antt '/^pub ruleset/,$ s/ first-
 mutant apply-drops-obs kernel src/lib.rt '/fn apply\(self/,/^    \}$/{/^        log\.append\(&mut obs\);$/d}'
 mutant body-skips-end kernel src/lib.rt 's/^            None => return self\.apply\(cfg, sh, Input::TickEnd\(r\)\),$/            None => return self,/'
 mutant body-skips-call kernel src/lib.rt 's/^        let a = self\.apply\(cfg, sh, call_input\(c\)\);$/        let a = self;/'
+# 送信のメッセージ(型 M)を出力(型 O)にすると、型の検査で拒否される。
 mutant call-send-as-emit kernel src/lib.rt 's/^        Call::Send\(d, m\) => Input::CtxSend\(d, m\),$/        Call::Send(_, m) => Input::CtxEmit(m),/'
 mutant reply-init-generation-zero kernel src/lib.rt 's/let r = init_result\(act\.on_init\(w, g\)\);/let r = init_result(act.on_init(w, 0));/'
+# 状態は型 S なので、0 を渡すと型の検査で拒否される。
 mutant reply-step-state-zero kernel src/lib.rt 's/act\.on_step\(w, st, e\);/act.on_step(w, 0, e);/'
 mutant init-err-as-fail kernel src/lib.rt 's/^        InitAnswer::Err\(c\) => StepResult::InitErr\(c\),$/        InitAnswer::Err(c) => StepResult::Fail(c),/'
 mutant step-stop-as-fail kernel src/lib.rt 's/^        StepAnswer::Stop => StepResult::StopSelf,$/        StepAnswer::Stop => StepResult::Fail(0),/'
@@ -228,13 +232,13 @@ mutant operate-drain-shuts-down kernel src/lib.rt 's/^            Op::Drain => s
 mutant operate-inject-first-place kernel src/lib.rt 's/^            Op::Inject\(r, w, m\) => self\.inject\(cfg, r, w, m\),$/            Op::Inject(r, _, m) => self.inject(cfg, r, 0, m),/'
 mutant perform-drops-obs kernel src/lib.rt '/pub fn perform</,/^    \}$/{/^        log\.append\(&mut obs\);$/d}'
 mutant play-forgets-answer kernel src/lib.rt '/^        outs\.push\(out\);$/d'
-mutant play-skips-op kernel src/lib.rt 's/^        a\.play_from\(cfg, sh, act, ops, i \+ 1, outs\)$/        a.play_from(cfg, sh, act, ops, i + 2, outs)/'
-mutant play-from-second kernel src/lib.rt 's/let a = self\.play_from\(cfg, sh, act, ops, 0, &mut outs\);/let a = self.play_from(cfg, sh, act, ops, 1, \&mut outs);/'
+mutant play-skips-op kernel src/lib.rt 's/^        let op = ops\.remove\(0\);$/        let op = ops.remove(0);\n        if 0 < ops.len() {\n            let _skipped = ops.remove(0);\n        }/'
+mutant play-from-second kernel src/lib.rt 's/^        let a = self\.play_from\(cfg, sh, act, ops, &mut outs\);$/        let mut ops = ops;\n        if 0 < ops.len() {\n            let _first = ops.remove(0);\n        }\n        let a = self.play_from(cfg, sh, act, ops, \&mut outs);/'
 
 # アクター、契約から見た値、規則。
-mutant actor-step-unspecified kernel src/lib.rt '/^        ensures \{ result ≡ \(actors self\.now\)\.on_step w st e \};$/d' 's/^    fn on_step\(&self, w: usize, st: u64, e: Event\) -> \(Vec<Call>, StepAnswer\)$/    fn on_step(\&self, w: usize, st: u64, e: Event) -> (Vec<Call>, StepAnswer);/'
+mutant actor-step-unspecified kernel src/lib.rt '/^        ensures \{ result ≡ \(actors self\.now\)\.on_step w st e \};$/d' 's/^    fn on_step\(&self, w: usize, st: S, e: Event<M>\) -> \(Vec<Call<M, O>>, StepAnswer<S>\)$/    fn on_step(\&self, w: usize, st: S, e: Event<M>) -> (Vec<Call<M, O>>, StepAnswer<S>);/'
 mutant actor-breaks-member kernel src/lib.rt 's/^        InitAnswer::Ok\(0\)$/        InitAnswer::Ok(1)/'
-mutant model-inject-swaps kernel src/lib.rt 's/ghost Inject = \{ λ r w m act\. specs\.c_op_inject r w m \};/ghost Inject = { λ r w m act. specs.c_op_inject w r m };/'
+mutant model-inject-swaps kernel src/lib.rt 's/ghost Inject = \{ λ r w m\. specs\.do_inject r w m \};/ghost Inject = { λ r w m. specs.do_inject w r m };/'
 mutant rules-without-perform-after kernel proofs/Lib.antt '/^pub ruleset/,$ s/ perform-after,//'
 mutant rules-without-gens-set kernel proofs/Lib.antt '/^pub ruleset/,$ s/ gens-set,//'
 
@@ -244,6 +248,23 @@ mutant terminate-forgets-seq kernel src/lib.rt '/pub fn terminate/,/^    \{$/{/e
 mutant start-forgets-seq kernel src/lib.rt '/pub fn start_worker/,/^    \{$/{/ensures seq/d}'
 mutant begin-forgets-gens kernel src/lib.rt '/pub fn tick_begin/,/^    \{$/{/ensures gens/d}'
 mutant step-forgets-bounded kernel src/lib.rt '/pub fn step\(/,/^    \{$/{/ensures bounded/d}'
+
+# ジェネリックな Kernel: メッセージと状態を、コピーせずに動かすところ。型の検査は通り、契約の
+# 証明で拒否される。
+# 受理しなかった送信で、別のメッセージ(Mailbox の先頭)を返し、渡されたものを代わりに置く。
+mutant deliver-full-returns-other kernel src/lib.rt 's/^            return SendResult::Full\(m\);$/            let mut m = m;\n            if let Some(worker) = self.workers.get_mut(w) {\n                if let Life::Live(_, mailbox, _) = \&mut worker.life {\n                    if let Some(e) = mailbox.get_mut(0) {\n                        m = replace(\&mut e.1, m);\n                    }\n                }\n            }\n            return SendResult::Full(m);/'
+# 満杯のとき、メッセージを捨てて受理したと答える(M: Drop なので、捨てること自体は型が許す)。
+mutant deliver-full-drops kernel src/lib.rt 's/^            return SendResult::Full\(m\);$/            return SendResult::Accepted;/'
+# Mailbox の先頭ではなく、最後のメッセージを取る。
+mutant begin-takes-last-message kernel src/lib.rt 's/^                            let \(_, m\) = mailbox\.remove\(0\);$/                            let last = mailbox.len() - 1;\n                            let (_, m) = mailbox.remove(last);/'
+# 状態を取り出した後の段階を Running でなく Created にする。
+mutant begin-leaves-created kernel src/lib.rt 's/^                            let old = replace\(stage, Stage::Running\);$/                            let old = replace(stage, Stage::Created);/'
+# 呼び出しの列を後ろから行う。
+mutant body-takes-last kernel src/lib.rt 's/^        let c = calls\.remove\(0\);$/        let last = calls.len() - 1;\n        let c = calls.remove(last);/'
+# 操作の列を後ろから行う。
+mutant play-takes-last kernel src/lib.rt 's/^        let op = ops\.remove\(0\);$/        let last = ops.len() - 1;\n        let op = ops.remove(last);/'
+# 新しいメッセージを Mailbox の先頭に入れる。
+mutant deliver-pushes-front kernel src/lib.rt 's/mailbox\.push\(\(seq, m\)\)/mailbox.insert(0, (seq, m))/'
 
 # 最初の状態。契約は refine/ の c_start と、操作の `requires` が成り立つこと。
 mutant first-seq-one kernel src/lib.rt 's/^            seq: 0,$/            seq: 1,/'
@@ -266,9 +287,9 @@ mutant actor-step-loops kernel src/lib.rt 's/^        \(Vec::new\(\), StepAnswer
 # ループの不変条件と測度を与えても、測度が減ることを示せない。
 mutant_two actor-step-loops-measured kernel src/lib.rt 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        while st == st {}\n        (Vec::new(), StepAnswer::Next(st))/' proofs/Invariants.antt '$ a abbrev pub impl-Actors-for-Quiet-on_step {𝓁} : given.impl-Actors-for-Quiet-on_step-given {𝓁, _}\nimpl-Actors-for-Quiet-on_step = record { loop-st = λ now. now.st ≡ now.st; loop-st-measure = λ now. now.st; }'
 mutant actor-step-recurses kernel src/lib.rt 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        if st != 0 {\n            return self.on_step(_w, st, _e);\n        }\n        (Vec::new(), StepAnswer::Next(st))/'
-mutant actor-step-partial kernel src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, _e: Event\) -> \(Vec<Call>, StepAnswer\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, _e: Event) -> (Vec<Call>, StepAnswer) {/'
-mutant actor-partial-step-loops kernel src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, _e: Event\) -> \(Vec<Call>, StepAnswer\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, _e: Event) -> (Vec<Call>, StepAnswer) {/' 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        while st == st {}\n        (Vec::new(), StepAnswer::Next(st))/'
-mutant actor-init-partial kernel src/lib.rt 's/^    fn on_init\(&self, _w: usize, _g: u64\) -> InitAnswer \{$/    #[partial]\n    fn on_init(\&self, _w: usize, _g: u64) -> InitAnswer {/'
+mutant actor-step-partial kernel src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, _e: Event<u64>\) -> \(Vec<Call<u64, u64>>, StepAnswer<u64>\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, _e: Event<u64>) -> (Vec<Call<u64, u64>>, StepAnswer<u64>) {/'
+mutant actor-partial-step-loops kernel src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, _e: Event<u64>\) -> \(Vec<Call<u64, u64>>, StepAnswer<u64>\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, _e: Event<u64>) -> (Vec<Call<u64, u64>>, StepAnswer<u64>) {/' 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        while st == st {}\n        (Vec::new(), StepAnswer::Next(st))/'
+mutant actor-init-partial kernel src/lib.rt 's/^    fn on_init\(&self, _w: usize, _g: u64\) -> InitAnswer<u64> \{$/    #[partial]\n    fn on_init(\&self, _w: usize, _g: u64) -> InitAnswer<u64> {/'
 
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"

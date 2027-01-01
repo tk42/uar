@@ -6,7 +6,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.uar_kernel.crate.proofs.Equations use
-    deliver-is, deliver_life-live, deliver_life-none, deliver_live-is, deliver_phase-active,
+    stage_of-none, stage_of-live, deliver-is, deliver_life-live, deliver_life-none, deliver_live-is, deliver_phase-active,
     deliver_phase-stopped, deliver_phase-stopping, enqueue-is, gen_ok-addr, gen_ok-pid, get_or-at,
     has-cons, has-false, has-nil, has-true, miss-addr, miss-pid, wake-created, wake-initializing, wake-ready, wake-running,
     remove-nil, remove-take, replicate-snoc, is_live-none, is_live-live, end_generation-is, end_if_live-is,
@@ -56,7 +56,9 @@ from Rattle.uar_kernel.crate.proofs.Operate use
     begins-emit_result, begins-done, begins-invalid, tick_out-active, tick_out-stopping,
     tick_out-stopped, apply-is, run-nil, run-cons, tick_inputs-is, tick-is, after-is,
     operate-tick, operate-advance, operate-inject, operate-drain, operate-shutdown, perform-after,
-    play-nil, play-cons, answers-nil, answers-cons, with_actors-nil, with_actors-cons
+    play-nil, play-cons, answers-nil, answers-cons, with_actors-nil, with_actors-cons,
+    body-empty, body-head, with_actors-empty, with_actors-head, op_of-tick, op_of-advance,
+    op_of-inject, op_of-drain, op_of-shutdown, relay-message, relay-down
 from Rattle.uar_kernel.crate.proofs.Start use copies-replicate, upto-zero, upto-snoc, gens-replicate, zeros-le
 from native.List use drop_of_length-le, get_or-eq_default, set_of_length-le, take_of_length-le
 pub mod Equations
@@ -115,5 +117,7 @@ pub ruleset default_tactic = (
     tick_out-stopped, apply-is, run-nil, run-cons, tick_inputs-is, tick-is, after-is,
     operate-tick, operate-advance, operate-inject, operate-drain, operate-shutdown, perform-after,
     play-nil, play-cons, answers-nil, answers-cons, with_actors-nil, with_actors-cons,
+    body-empty, body-head, with_actors-empty, with_actors-head, op_of-tick, op_of-advance,
+    op_of-inject, op_of-drain, op_of-shutdown, relay-message, relay-down, stage_of-none, stage_of-live,
     copies-replicate, upto-zero, upto-snoc, gens-replicate, zeros-le
   )
