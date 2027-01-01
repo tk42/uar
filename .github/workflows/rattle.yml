@@ -240,7 +240,7 @@ jobs:
   # which run at the same time; each runs every fourth one.
   mutants:
     needs: build
-    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' && inputs.mutants }}
+    if: ${{ !cancelled() && !failure() && ((github.event_name == 'workflow_dispatch' && inputs.mutants) || github.event_name == 'push') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     strategy:
