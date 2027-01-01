@@ -36,16 +36,28 @@
 //!   UAR_TRACE=1     観測イベントも標準出力に出す
 //!   UAR_LOG=FILE    入力ログを FILE に書く。FILE がすでにあって空でなければ、落ちた後の復旧から
 //!                   始める(uar_netshell。uar_netshell_sensors は 64 で終わる)
-//!   UAR_SYNC        入力ログを永続にする方法: data(既定。fdatasync)、full(fsync)、none
+//!   UAR_SYNC        入力ログを永続にする方法: none(既定。write(2) で OS に渡すだけ)、data
+//!                   (fdatasync)、full(fsync)。ほかの値なら 64 で終わる
+//!   UAR_SYNC_INTERVAL_MS  none のとき、別のスレッドがログを fdatasync する間隔(既定 1,000。0 なら
+//!                   行わない)
+//!   UAR_STOP_GRACE_MS  止める合図の後、主スレッドが終わるのを待つ上限(既定 5,000。0 なら上限なし)。
+//!                   過ぎるか2つ目の合図が来れば、ログを fdatasync して 65 で終わる
 //!   UAR_CHANNEL     チャネルの上限(既定 1,024)
 //!   UAR_HANDOFF=1   入力が読まれてから `wait` が返すまでの時間を測り、終わりに報告する
 //!   UAR_PANIC       試験用。`main` なら主スレッドの `wait` が、`thread` なら標準入力を読む
 //!                   スレッドが、本体 [0x7E] の枠を受けたときにパニックする
-//!   UAR_CRASH       試験用。`EVENT:K` の K 回目の EVENT で、自分に SIGKILL を送る。EVENT は
+//!   UAR_CRASH       試験用。`EVENT:K` の K 回目の EVENT で、自分に SIGKILL を送る(`EVENT:K:SIG`
+//!                   なら、シグナル SIG を送って続ける)。EVENT は
 //!                   `before-request-sync`、`after-request-sync`(K 番目の HTTP の要求を渡す
 //!                   ラウンドの、永続にする前と後)、`after-request`(K 番目の要求を書き終えた後)、
 //!                   `at-response`(K 番目の答えを `wait` が受け取った時、ログに書く前)、
 //!                   `after-response-sync`(K 番目の答えのラウンドを永続にした後)
+//!
+//! 止める合図(SIGTERM、SIGINT、SIGHUP、SIGQUIT、SIGPWR、SIGXCPU)は、どのスレッドでも受けないように
+//! 塞ぎ、1つのスレッドが `sigwait` で受ける(docs/phase5a.md §17)。受けたら、新しい入力を取らず、
+//! いまのラウンドを終えて、ログを fdatasync し、WebSocket に閉じる枠(1001)を送り、接続、子プロセス、
+//! HTTP の要求を閉じて、128 + シグナルの番号で終わる。パニックのフックも、abort の前にログを
+//! fdatasync する。
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -53,10 +65,11 @@ use std::io::{BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 入力の出どころ。`wait` は、本体の前にこの1バイトを置く。
@@ -109,18 +122,62 @@ const POLLOUT: i16 = 0x4;
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
     fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+    fn sigemptyset(set: *mut SigSet) -> i32;
+    fn sigaddset(set: *mut SigSet, signal: i32) -> i32;
+    fn pthread_sigmask(how: i32, set: *const SigSet, old: *mut SigSet) -> i32;
+    fn sigwait(set: *const SigSet, signal: *mut i32) -> i32;
+    fn sigtimedwait(set: *const SigSet, info: *mut u8, timeout: *const TimeSpec) -> i32;
+    fn _exit(status: i32) -> !;
 }
+
+/// glibc の `sigset_t`(x86-64 の Linux で 1,024 ビット)。中身は `sigemptyset` と `sigaddset` だけが触る。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SigSet {
+    bits: [u64; 16],
+}
+
+#[repr(C)]
+struct TimeSpec {
+    seconds: i64,
+    nanoseconds: i64,
+}
+
+const SIG_BLOCK: i32 = 0;
+const SIG_UNBLOCK: i32 = 1;
+
+/// 止める合図の集まり。
+fn stop_set() -> SigSet {
+    let mut set = SigSet { bits: [0; 16] };
+    unsafe {
+        sigemptyset(&mut set);
+        for signal in STOP_SIGNALS {
+            sigaddset(&mut set, signal);
+        }
+    }
+    set
+}
+
+/// 止める合図: SIGHUP、SIGINT、SIGQUIT、SIGTERM、SIGXCPU、SIGPWR(x86-64 の Linux の番号)。
+const STOP_SIGNALS: [i32; 6] = [1, 2, 3, 15, 24, 30];
+
+/// 猶予のうちに主スレッドが終わらないか、2つ目の合図が来たときの終了コード。
+const FORCED: i32 = 65;
+
+/// 終わるときに、WebSocket の閉じる枠が書かれるのを待つ上限。
+const CLOSE_WAIT: Duration = Duration::from_millis(250);
 
 enum Item {
     Frame(Vec<u8>, Instant),
     Closed,
 }
 
-/// 接続へ渡すもの。
+/// 接続へ渡すもの。`Close` は、殻が終わるときの閉じる枠(1001、going away)。
 enum LinkCmd {
     Text(Vec<u8>),
     Binary(Vec<u8>),
     Ping(u64),
+    Close,
 }
 
 /// いま開いている接続。`stream` は停止のための写しで、スレッドが接続の後に入れる。WebSocket なら、
@@ -129,6 +186,7 @@ struct Link {
     generation: u64,
     stream: Arc<Mutex<Option<TcpStream>>>,
     alive: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
     cmds: Option<SyncSender<LinkCmd>>,
     wake: Option<UnixStream>,
 }
@@ -155,6 +213,125 @@ enum Durability {
     Full,
 }
 
+fn durability() -> Option<Durability> {
+    match std::env::var("UAR_SYNC").as_deref() {
+        Err(_) | Ok("none") => Some(Durability::None),
+        Ok("data") => Some(Durability::Data),
+        Ok("full") => Some(Durability::Full),
+        Ok(_) => None,
+    }
+}
+
+// ── 止める合図とログの書き出し(主スレッドの外から触るもの) ──────────────────────
+
+/// 止める合図のシグナルの番号。0 なら来ていない。
+static STOP: AtomicI32 = AtomicI32::new(0);
+/// 主スレッドの `wait` を起こすための、チャネルの送り手。
+static WAKE: Mutex<Option<SyncSender<Item>>> = Mutex::new(None);
+/// 入力ログの写し(同じファイルの別の記述子)。背後の同期、合図のスレッド、パニックのフックが使う。
+static LOG_COPY: OnceLock<File> = OnceLock::new();
+/// 入力ログを OS に渡した回数と、背後の同期が済ませた回数。
+static FLUSHES: AtomicU64 = AtomicU64::new(0);
+static BACKGROUND_SYNCS: AtomicU64 = AtomicU64::new(0);
+/// `full` なら 2(fsync)。ほかは fdatasync。
+static FULL_SYNC: AtomicU8 = AtomicU8::new(0);
+
+/// 入力ログの写しを永続にする(主スレッドの外から)。ログが無ければ真。
+fn sync_copy() -> bool {
+    match LOG_COPY.get() {
+        Some(file) => {
+            if FULL_SYNC.load(Ordering::SeqCst) == 2 { file.sync_all().is_ok() } else { file.sync_data().is_ok() }
+        }
+        None => true,
+    }
+}
+
+/// 止める合図を、どのスレッドでも受けないように塞ぎ、1つのスレッドが `sigwait` で受ける。ハンドラは
+/// 置かないので、シグナルの文脈で動くコードは無い。主スレッドの `open` で、ほかのスレッドを起こす前に
+/// 呼ぶ(後で起こすスレッドは、塞いだ集まりを受け継ぐ)。塞ぎは exec をまたいで子プロセスにも
+/// 受け継がれる(Rust の `Command` は解かない。VM で確かめた)ので、`run_child` が exec の前に解く。
+///
+/// 1つ目の合図で `STOP` を立て、主スレッドの `wait` を起こす(チャネルが満杯なら起こさない。その
+/// とき主スレッドは待っていないので、次の `wait` で `STOP` を見る)。猶予 `grace` が過ぎるか、
+/// 2つ目の合図が来れば、ログを永続にして `FORCED` で終わる。
+fn watch_signals(grace: Option<Duration>) {
+    let set = stop_set();
+    unsafe {
+        pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+    std::thread::Builder::new()
+        .name("uar-signals".into())
+        .spawn(move || {
+            let mut signal: i32 = 0;
+            if unsafe { sigwait(&set, &mut signal) } != 0 {
+                return;
+            }
+            STOP.store(signal, Ordering::SeqCst);
+            if let Ok(wake) = WAKE.lock() {
+                if let Some(to_main) = wake.as_ref() {
+                    let _ = to_main.try_send(Item::Closed);
+                }
+            }
+            let second = match grace {
+                Some(grace) => {
+                    let timeout = TimeSpec { seconds: grace.as_secs() as i64, nanoseconds: grace.subsec_nanos() as i64 };
+                    unsafe { sigtimedwait(&set, std::ptr::null_mut(), &timeout) }
+                }
+                None => {
+                    let mut again: i32 = 0;
+                    unsafe { sigwait(&set, &mut again) };
+                    again
+                }
+            };
+            let synced = sync_copy();
+            let why = if second > 0 { format!("a second signal {second}") } else { "the grace period ended".to_string() };
+            eprintln!("uar_netshell: stop forced by {why} after signal {signal}; input log synced: {synced}; exit {FORCED}");
+            unsafe { _exit(FORCED) }
+        })
+        .expect("a thread for the signals");
+}
+
+/// `UAR_SYNC=none` のとき、`interval` ごとに入力ログを fdatasync するスレッド。前の回から OS に
+/// 渡したものが無ければ、何もしない。主スレッドを待たせない(別の記述子で、ロックを共有しない)。
+fn start_background_sync(interval: Duration) {
+    if interval.is_zero() || LOG_COPY.get().is_none() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("uar-log-sync".into())
+        .spawn(move || {
+            let mut done = 0;
+            loop {
+                std::thread::sleep(interval);
+                let now = FLUSHES.load(Ordering::SeqCst);
+                if now != done && sync_copy() {
+                    done = now;
+                    BACKGROUND_SYNCS.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        })
+        .expect("a thread for the log sync");
+}
+
+/// 入力ログの、まだ OS に渡していないものを `write(2)` で渡す。
+fn flush_log(log: &mut BufWriter<File>) -> bool {
+    if log.buffer().is_empty() {
+        return true;
+    }
+    let ok = log.flush().is_ok();
+    FLUSHES.fetch_add(1, Ordering::SeqCst);
+    ok
+}
+
+/// 外界へ何かを渡す前に呼ぶ。入力ログのうち殻のバッファにあるものを、先に OS に渡す。これで、
+/// 外界へ渡したものより前のログは、どの時点でもプロセスの外(OS のキャッシュ)にある。
+fn log_before_handing_out(host: &mut Host) -> bool {
+    match host.log.as_mut() {
+        Some(log) => flush_log(log),
+        None => true,
+    }
+}
+
 /// 試験のために、自分に SIGKILL を送る時。
 #[derive(Clone, Copy, PartialEq)]
 enum Crash {
@@ -177,12 +354,13 @@ pub struct Host {
     log: Option<BufWriter<File>>,
     log_path: Option<String>,
     sync: Durability,
+    interval: Duration,
     syncs: Vec<u64>,
     replay: Option<BufReader<File>>,
     samples: Vec<u64>,
     handoff: Option<Vec<u64>>,
     panic_main: bool,
-    crash: Option<(Crash, u64)>,
+    crash: Option<(Crash, u64, i32)>,
     requests_synced: u64,
     responses_synced: u64,
     responses_seen: u64,
@@ -250,11 +428,15 @@ fn env_number(name: &str, default: u64) -> u64 {
     std::env::var(name).ok().and_then(|it| it.parse().ok()).unwrap_or(default)
 }
 
-/// 試験の時 `what` を数え、`at` 回目なら自分に SIGKILL を送る。
-fn die() -> ! {
+/// 試験の時 `what` を数え、`at` 回目なら自分に SIGKILL を送る。ほかのシグナルの指定なら、それを
+/// 送って続ける。
+fn die(signal: i32) {
     let _ = std::io::stdout().flush();
     unsafe {
-        kill(std::process::id() as i32, 9);
+        kill(std::process::id() as i32, signal);
+    }
+    if signal != 9 {
+        return;
     }
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -262,9 +444,9 @@ fn die() -> ! {
 }
 
 fn crash_at(host: &Host, what: Crash, first: u64, last: u64) {
-    if let Some((when, at)) = host.crash {
+    if let Some((when, at, signal)) = host.crash {
         if when == what && first < at && at <= last {
-            die();
+            die(signal);
         }
     }
 }
@@ -289,6 +471,9 @@ fn start_threads(host: &mut Host) {
             let _ = from_input.send(Item::Closed);
         })
         .expect("a thread for the input");
+    if let Ok(mut wake) = WAKE.lock() {
+        *wake = Some(to_main.clone());
+    }
     host.inputs = Some(inputs);
     host.to_main = Some(to_main);
 }
@@ -297,12 +482,15 @@ fn start_threads(host: &mut Host) {
 /// 1 再生、2 ポート形態、3 接続の確認、4 筋書き、5 復旧してから実行、15 誤り)、0x10 が観測
 /// イベントを出すこと、0x20 が入力ログを書くことである。復旧では、スレッドは `resume` で起こす。
 pub fn open() -> Host {
-    // どのスレッドのパニックも、プロセスごと止める(docs/phase5a.md §11.7)。
+    // どのスレッドのパニックも、プロセスごと止める(docs/phase5a.md §11.7)。abort の前に、入力ログを
+    // 永続にする(§17)。
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         report(info);
+        let _ = sync_copy();
         std::process::abort();
     }));
+    let sync = durability();
     let words: Vec<String> = std::env::args().collect();
     let mut host = Host {
         origin: Instant::now(),
@@ -315,19 +503,16 @@ pub fn open() -> Host {
         requests: HashMap::new(),
         log: None,
         log_path: None,
-        sync: match std::env::var("UAR_SYNC").as_deref() {
-            Ok("none") => Durability::None,
-            Ok("full") => Durability::Full,
-            _ => Durability::Data,
-        },
+        sync: sync.unwrap_or(Durability::None),
+        interval: Duration::from_millis(env_number("UAR_SYNC_INTERVAL_MS", 1000)),
         syncs: Vec::new(),
         replay: None,
         samples: Vec::new(),
         handoff: if env_is("UAR_HANDOFF", "1") { Some(Vec::new()) } else { None },
         panic_main: env_is("UAR_PANIC", "main"),
         crash: std::env::var("UAR_CRASH").ok().and_then(|it| {
-            let (what, at) = it.split_once(':')?;
-            let what = match what {
+            let mut parts = it.split(':');
+            let what = match parts.next()? {
                 "before-request-sync" => Crash::BeforeRequestSync,
                 "after-request-sync" => Crash::AfterRequestSync,
                 "after-request" => Crash::AfterRequest,
@@ -335,7 +520,12 @@ pub fn open() -> Host {
                 "after-response-sync" => Crash::AfterResponseSync,
                 _ => return None,
             };
-            Some((what, at.parse().ok()?))
+            let at = parts.next()?.parse().ok()?;
+            let signal = match parts.next() {
+                Some(signal) => signal.parse().ok()?,
+                None => 9,
+            };
+            Some((what, at, signal))
         }),
         requests_synced: 0,
         responses_synced: 0,
@@ -370,6 +560,16 @@ pub fn open() -> Host {
         }
         None => {}
     }
+    if host.mode == 0 {
+        if sync.is_none() {
+            eprintln!("uar_netshell: UAR_SYNC must be none, data or full");
+            host.mode = 15;
+            return host;
+        }
+        FULL_SYNC.store(if host.sync == Durability::Full { 2 } else { 1 }, Ordering::SeqCst);
+        let grace = env_number("UAR_STOP_GRACE_MS", 5000);
+        watch_signals(if grace == 0 { None } else { Some(Duration::from_millis(grace)) });
+    }
     if host.mode == 0 && env_is("UAR_TRACE", "1") {
         host.mode |= 0x10;
     }
@@ -390,9 +590,15 @@ pub fn open() -> Host {
             }
             match File::create(&path) {
                 Ok(file) => {
+                    if let Ok(copy) = file.try_clone() {
+                        let _ = LOG_COPY.set(copy);
+                    }
                     host.log = Some(BufWriter::new(file));
                     host.log_path = Some(path);
                     host.mode |= 0x20;
+                    if host.sync == Durability::None {
+                        start_background_sync(host.interval);
+                    }
                 }
                 Err(_) => {
                     host.mode = 15;
@@ -405,8 +611,9 @@ pub fn open() -> Host {
     host
 }
 
-/// 復旧の終わり。入力ログを、最初の `bodies` 個の本体までに切り詰め、(`UAR_SYNC` が `none` で
-/// なければ)永続にし、追記で開く。再生の読み手を閉じ、標準入力のスレッドを起こす。
+/// 復旧の終わり。入力ログを、最初の `bodies` 個の本体までに切り詰め、永続にし(`UAR_SYNC` に
+/// よらない。起動のときの1度だけである)、追記で開く。再生の読み手を閉じ、標準入力のスレッドを
+/// 起こす。
 pub fn resume(host: &mut Host, bodies: u64) -> bool {
     host.replay = None;
     let Some(path) = host.log_path.clone() else { return false };
@@ -429,10 +636,16 @@ pub fn resume(host: &mut Host, bodies: u64) -> bool {
     if file.set_len(offset).is_err() || file.seek(SeekFrom::Start(offset)).is_err() {
         return false;
     }
-    if host.sync != Durability::None && file.sync_all().is_err() {
+    if file.sync_all().is_err() {
         return false;
     }
+    if let Ok(copy) = file.try_clone() {
+        let _ = LOG_COPY.set(copy);
+    }
     host.log = Some(BufWriter::new(file));
+    if host.sync == Durability::None {
+        start_background_sync(host.interval);
+    }
     start_threads(host);
     true
 }
@@ -472,6 +685,10 @@ pub fn wait(host: &mut Host, until: u64, buffer: &mut [u8]) -> u64 {
             None => Item::Closed,
         }
     } else {
+        // 止める合図の後は、新しい入力を取らない。
+        if STOP.load(Ordering::SeqCst) != 0 {
+            return CLOSED;
+        }
         let Some(inputs) = host.inputs.as_ref() else { return CLOSED };
         let now = clock(host);
         let timeout = Duration::from_nanos(until.saturating_sub(now));
@@ -513,7 +730,10 @@ pub fn wait(host: &mut Host, until: u64, buffer: &mut [u8]) -> u64 {
 }
 
 /// 本体を1つ、長さを前に置いた枠で標準出力に書く。
-pub fn emit(_host: &mut Host, body: &[u8]) -> bool {
+pub fn emit(host: &mut Host, body: &[u8]) -> bool {
+    if !log_before_handing_out(host) {
+        return false;
+    }
     let mut output = std::io::stdout().lock();
     write_frame(&mut output, body) && output.flush().is_ok()
 }
@@ -746,6 +966,10 @@ fn ws_loop<S: Read + Write>(
                 },
                 LinkCmd::Binary(bytes) => Message::binary(bytes),
                 LinkCmd::Ping(n) => Message::Ping(n.to_be_bytes().to_vec().into()),
+                LinkCmd::Close => {
+                    close_ws(&mut ws, fd);
+                    return;
+                }
             };
             if let Err(error) = ws.write(message) {
                 if !is_would_block(&error) {
@@ -822,6 +1046,43 @@ fn ws_loop<S: Read + Write>(
     }
 }
 
+/// 殻が終わるときの閉じる枠(1001、going away)を書く。相手の答えの閉じる枠は待たない。書き切るまで
+/// 待つのは `CLOSE_WAIT` まで。
+fn close_ws<S: Read + Write>(ws: &mut tungstenite::WebSocket<S>, fd: i32) {
+    use tungstenite::protocol::frame::{CloseFrame, coding::CloseCode};
+    let frame = CloseFrame { code: CloseCode::Away, reason: "".into() };
+    let end = Instant::now() + CLOSE_WAIT;
+    let mut result = ws.close(Some(frame));
+    loop {
+        match result {
+            Err(ref error) if is_would_block(error) && Instant::now() < end => {
+                let mut fds = [PollFd { fd, events: POLLOUT, revents: 0 }];
+                unsafe {
+                    poll(fds.as_mut_ptr(), 1, 10);
+                }
+                result = ws.flush();
+            }
+            _ => return,
+        }
+    }
+}
+
+/// 殻が終わるとき、WebSocket の接続があれば、閉じる枠を送らせ、接続のスレッドが終わるのを
+/// `CLOSE_WAIT` まで待つ。接続が無ければ無し。終わったかを返す。
+fn close_link(host: &mut Host) -> Option<bool> {
+    let link = host.link.as_mut()?;
+    let (Some(cmds), Some(wake)) = (link.cmds.as_ref(), link.wake.as_mut()) else { return None };
+    if link.ended.load(Ordering::SeqCst) || cmds.try_send(LinkCmd::Close).is_err() {
+        return None;
+    }
+    let _ = wake.write(&[1]);
+    let end = Instant::now() + CLOSE_WAIT;
+    while !link.ended.load(Ordering::SeqCst) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Some(link.ended.load(Ordering::SeqCst))
+}
+
 fn stop_link(host: &mut Host) {
     if let Some(link) = host.link.take() {
         link.alive.store(false, Ordering::SeqCst);
@@ -854,7 +1115,18 @@ fn run_child(host: &mut Host, w: u64, g: u64) -> bool {
     let Some(program) = words.next() else {
         return later(to_main, status_body(w, g, CANNOT_OPEN));
     };
-    let spawned = Command::new(program).args(words).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
+    let mut command = Command::new(program);
+    command.args(words).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    // 殻が塞いだ止める合図を、子プロセスでは解く(fork の後、exec の前。`sigprocmask` は
+    // async-signal-safe で、ここではそれだけを呼ぶ)。
+    let set = stop_set();
+    unsafe {
+        command.pre_exec(move || {
+            pthread_sigmask(SIG_UNBLOCK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let spawned = command.spawn();
     let mut child = match spawned {
         Ok(child) => child,
         Err(_) => return later(to_main, status_body(w, g, CANNOT_OPEN)),
@@ -915,6 +1187,9 @@ fn later(to_main: SyncSender<Item>, body: Vec<u8>) -> bool {
 /// 効果「開く」: 種類 0 なら接続を、1 なら子プロセスを、世代 `g` のために開く。前のものがあれば、
 /// 先に閉じる。結果は、状態としてその世代へ届く。接続の形は `UAR_LINK` の前置きで決まる。
 pub fn start(host: &mut Host, kind: u64, w: u64, g: u64) -> bool {
+    if !log_before_handing_out(host) {
+        return false;
+    }
     if kind == 0 {
         stop_link(host);
         let Some(to_main) = host.to_main.clone() else { return false };
@@ -922,6 +1197,7 @@ pub fn start(host: &mut Host, kind: u64, w: u64, g: u64) -> bool {
         let authority = std::env::var("UAR_LINK_CA").unwrap_or_default();
         let slot = Arc::new(Mutex::new(None));
         let alive = Arc::new(AtomicBool::new(true));
+        let ended = Arc::new(AtomicBool::new(false));
         host.opened += 1;
         let (for_thread, live) = (Arc::clone(&slot), Arc::clone(&alive));
         if target.starts_with("ws://") || target.starts_with("wss://") {
@@ -930,16 +1206,18 @@ pub fn start(host: &mut Host, kind: u64, w: u64, g: u64) -> bool {
             let _ = wake_tx.set_nonblocking(true);
             let _ = wake_rx.set_nonblocking(true);
             let limit = (env_number("UAR_WS_MAX", WS_MAX as u64) as usize).clamp(1, WS_MAX);
-            let spawned = std::thread::Builder::new()
-                .name("uar-ws".into())
-                .spawn(move || run_ws(target, authority, w, g, to_main, for_thread, live, cmd_rx, wake_rx, limit));
-            host.link = Some(Link { generation: g, stream: slot, alive, cmds: Some(cmds), wake: Some(wake_tx) });
+            let over = Arc::clone(&ended);
+            let spawned = std::thread::Builder::new().name("uar-ws".into()).spawn(move || {
+                run_ws(target, authority, w, g, to_main, for_thread, live, cmd_rx, wake_rx, limit);
+                over.store(true, Ordering::SeqCst);
+            });
+            host.link = Some(Link { generation: g, stream: slot, alive, ended, cmds: Some(cmds), wake: Some(wake_tx) });
             spawned.is_ok()
         } else {
             let spawned = std::thread::Builder::new()
                 .name("uar-link".into())
                 .spawn(move || run_framed(target, authority, w, g, to_main, for_thread, live));
-            host.link = Some(Link { generation: g, stream: slot, alive, cmds: None, wake: None });
+            host.link = Some(Link { generation: g, stream: slot, alive, ended, cmds: None, wake: None });
             spawned.is_ok()
         }
     } else if kind == 1 {
@@ -951,6 +1229,9 @@ pub fn start(host: &mut Host, kind: u64, w: u64, g: u64) -> bool {
 }
 
 fn to_link(host: &mut Host, g: u64, cmd: LinkCmd) -> bool {
+    if !log_before_handing_out(host) {
+        return false;
+    }
     let Some(link) = host.link.as_mut() else { return false };
     if link.generation != g {
         return false;
@@ -983,6 +1264,9 @@ pub fn ping(host: &mut Host, g: u64, n: u64) -> bool {
 
 /// 子プロセスに本体を1つ渡す(指示と取り消し)。子プロセスが無いか、渡す待ち行列(256)が満杯なら偽。
 pub fn put(host: &mut Host, kind: u64, body: &[u8]) -> bool {
+    if !log_before_handing_out(host) {
+        return false;
+    }
     let sent = match (kind, host.proc_.as_ref()) {
         (1, Some(proc_)) => match proc_.input.try_send(body.to_vec()) {
             Ok(()) => true,
@@ -998,6 +1282,7 @@ pub fn put(host: &mut Host, kind: u64, body: &[u8]) -> bool {
 
 /// 世代 `g` のための接続(種類 0)か子プロセス(種類 1)が残っていれば、閉じる。
 pub fn stop(host: &mut Host, kind: u64, g: u64) {
+    let _ = log_before_handing_out(host);
     if kind == 0 && host.link.as_ref().is_some_and(|it| it.generation == g) {
         stop_link(host);
     } else if kind == 1 && host.proc_.as_ref().is_some_and(|it| it.generation == g) {
@@ -1142,6 +1427,9 @@ fn response_body(w: u64, g: u64, s: u64, got: Result<(u64, Vec<u8>, Vec<u8>), u6
 /// その世代への結果として届く。接続は要求ごとに1つで、答えの後に閉じる(Connection: close。持続的な
 /// 接続と接続の使い回しはしない)。
 pub fn request(host: &mut Host, w: u64, g: u64, s: u64, spec: &[u8]) -> bool {
+    if !log_before_handing_out(host) {
+        return false;
+    }
     let Some(to_main) = host.to_main.clone() else { return false };
     host.requests.retain(|_, it| !it.done.load(Ordering::SeqCst));
     host.asked += 1;
@@ -1173,9 +1461,9 @@ pub fn request(host: &mut Host, w: u64, g: u64, s: u64, spec: &[u8]) -> bool {
     let spawned = std::thread::Builder::new().name("uar-http".into()).spawn(move || {
         let after_write = || {
             let count = written.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Some((Crash::AfterRequest, at)) = crash {
+            if let Some((Crash::AfterRequest, at, signal)) = crash {
                 if count == at {
-                    die();
+                    die(signal);
                 }
             }
         };
@@ -1212,6 +1500,7 @@ pub fn request(host: &mut Host, w: u64, g: u64, s: u64, spec: &[u8]) -> bool {
 /// 効果「取り消し」: 識別子 (w, g, s) の要求がまだ動いていれば、打ち切る。打ち切った要求の答えは
 /// 届かない。
 pub fn abort(host: &mut Host, w: u64, g: u64, s: u64) {
+    let _ = log_before_handing_out(host);
     if let Some(req) = host.requests.remove(&(w, g, s)) {
         if !req.done.load(Ordering::SeqCst) {
             host.aborted += 1;
@@ -1230,7 +1519,7 @@ pub fn abort(host: &mut Host, w: u64, g: u64, s: u64) {
 /// 入力ログに本体を1つ足す。`end` なら、ファイルへ書き出す(ラウンドの終わり)。
 pub fn record(host: &mut Host, body: &[u8], end: bool) -> bool {
     match host.log.as_mut() {
-        Some(log) => write_frame(log, body) && (!end || log.flush().is_ok()),
+        Some(log) => write_frame(log, body) && (!end || flush_log(log)),
         None => true,
     }
 }
@@ -1245,7 +1534,7 @@ pub fn sync(host: &mut Host, requests: u64, responses: u64) -> bool {
     let start = Instant::now();
     let ok = match host.log.as_mut() {
         Some(log) => {
-            log.flush().is_ok()
+            flush_log(log)
                 && match host.sync {
                     Durability::None => true,
                     Durability::Data => log.get_ref().sync_data().is_ok(),
@@ -1286,19 +1575,38 @@ fn report(name: &str, samples: &mut [u64]) {
     );
 }
 
-/// 終わりの処理。子プロセスと接続を止め、ログを書き出し、報告を標準エラーに書く。`status` を
-/// 終了コードにする。`rounds` と `dropped` は、行ったラウンドの数と、アダプタが捨てた入力の数である。
+/// 終わりの処理。ログを書き出して永続にし(`UAR_SYNC` によらず fdatasync、`full` なら fsync)、
+/// WebSocket の接続に閉じる枠を送り、子プロセスと接続を止め、動いている HTTP の要求を打ち切り、
+/// 報告を標準エラーに書く。`status` を終了コードにする。止める合図で終わるなら(`status` が 0 なら)、
+/// 128 + シグナルの番号にする。`rounds` と `dropped` は、行ったラウンドの数と、アダプタが捨てた入力の
+/// 数である。
 pub fn finish(host: &mut Host, status: u64, rounds: u64, dropped: u64) -> u8 {
+    let signal = STOP.load(Ordering::SeqCst);
+    let mut log_line = None;
+    if let Some(log) = host.log.as_mut() {
+        let written = flush_log(log);
+        let synced = if host.sync == Durability::Full { log.get_ref().sync_all() } else { log.get_ref().sync_data() };
+        log_line = Some(format!(
+            "input log at exit: written {written}, synced ({}) {}; background syncs {}",
+            if host.sync == Durability::Full { "fsync" } else { "fdatasync" },
+            synced.is_ok(),
+            BACKGROUND_SYNCS.load(Ordering::SeqCst),
+        ));
+    }
+    let closed_ws = close_link(host);
     stop_child(host);
     stop_link(host);
     let keys: Vec<(u64, u64, u64)> = host.requests.keys().cloned().collect();
     for (w, g, s) in keys {
         abort(host, w, g, s);
     }
-    if let Some(log) = host.log.as_mut() {
-        let _ = log.flush();
-    }
     let _ = std::io::stdout().flush();
+    if let Some(line) = log_line {
+        eprintln!("{line}");
+    }
+    if let Some(ended) = closed_ws {
+        eprintln!("websocket at exit: close frame 1001 sent, connection thread ended {ended}");
+    }
     if !host.syncs.is_empty() {
         let mut syncs = std::mem::take(&mut host.syncs);
         report("input log sync (flush and make durable, per round that had inputs or outputs)", &mut syncs);
@@ -1315,6 +1623,11 @@ pub fn finish(host: &mut Host, status: u64, rounds: u64, dropped: u64) -> u8 {
     }
     if let Some(mut handoff) = host.handoff.take() {
         report("hand-off (an input read by a thread, to wait returning it)", &mut handoff);
+    }
+    if signal != 0 {
+        let code = if status == 0 { 128 + signal as u64 } else { status.min(255) };
+        eprintln!("uar_netshell: stopped by signal {signal} (status {status}); exit {code}");
+        return code as u8;
     }
     status.min(255) as u8
 }

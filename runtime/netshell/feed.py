@@ -7,6 +7,10 @@
   feed.py BINARY recover DIR           落ちた後の復旧: 決めた時点で SIGKILL し、起こし直す
   feed.py BINARY latency DIR           WebSocket のメッセージから指示の出力までの時間と、何もしない時の
                                        ログの伸び
+  feed.py BINARY signals DIR           止める合図(docs/phase5a.md §17): 接続が開いている時、HTTP の要求が
+                                       済んでいない時、ラウンドの途中に各シグナルを送り、終了コード、閉じる
+                                       枠、終わる前の fdatasync(strace があれば)、起こし直した後の復旧を
+                                       確かめる。パニックの前の fdatasync も
 
 サーバはどれも 127.0.0.1 で待つ(このスクリプトの中のスレッド)。各実行の後に、入力ログを再生し
 (mismatched=0)、ポート形態の別のプロセスに同じラウンドを行わせて、出力がログとバイト単位で
@@ -17,6 +21,8 @@ import hashlib
 import http.server
 import json
 import os
+import shutil
+import signal as signals
 import socket
 import ssl
 import struct
@@ -473,6 +479,7 @@ class WsServer:
                     if not b.get("mute"):
                         s.sendall(ws_frame(10, payload))
                 elif op == 8:
+                    c["client_close"] = struct.unpack(">H", payload[:2])[0] if len(payload) >= 2 else None
                     if closing is None:
                         s.sendall(ws_frame(8, payload[:2]))
                     return
@@ -499,9 +506,9 @@ class WsServer:
 # ── HTTP のサーバ ───────────────────────────────────────────────────────────
 
 class HttpServer:
-    """指示を受ける HTTP のサーバ。本体の値 v で答えを変える: 7xx は 0.6 秒待ってから答える、5xx は
-    500、ほかは 200 で `{"value": v + 1000}`。Idempotency-Key が同じ要求は、2度目から実行せず、
-    覚えた答えを返す。"""
+    """指示を受ける HTTP のサーバ。本体の値 v で答えを変える: 7xx は 0.6 秒待ってから答える、8xx は
+    初めての識別子なら 0.6 秒待ってから答える(実行に時間がかかる)、5xx は 500、ほかは 200 で
+    `{"value": v + 1000}`。Idempotency-Key が同じ要求は、2度目から実行せず、覚えた答えを返す。"""
 
     def __init__(self, certs=None):
         server = self
@@ -526,7 +533,7 @@ class HttpServer:
                     known = key is not None and key in server.results
                     if not known:
                         server.executed[m.get("id")] = server.executed.get(m.get("id"), 0) + 1
-                if 700 <= v < 800:
+                if 700 <= v < 800 or (800 <= v < 900 and not known):
                     time.sleep(0.6)
                 if 500 <= v < 600:
                     code, answer = 500, b'{"error":"no"}'
@@ -1032,8 +1039,211 @@ def latency_one(binary, folder, name, extra, count=500):
 
 def latency_suite(binary, folder):
     latency_one(binary, folder, "no log", None)
-    latency_one(binary, folder, "log, UAR_SYNC=none", {"UAR_SYNC": "none"})
+    latency_one(binary, folder, "log, default (UAR_SYNC=none, background sync every 1 s)", {})
     latency_one(binary, folder, "log, UAR_SYNC=data", {"UAR_SYNC": "data"})
+
+
+# ── 止める合図(docs/phase5a.md §17) ──────────────────────────────────────────
+
+SIGNALS = [("TERM", signals.SIGTERM), ("INT", signals.SIGINT), ("HUP", signals.SIGHUP), ("QUIT", signals.SIGQUIT),
+           ("PWR", signals.SIGPWR), ("XCPU", signals.SIGXCPU)]
+STRACE = shutil.which("strace")
+
+
+def traced(binary, env, trace):
+    """strace の下で殻を起こす(strace が無ければ、そのまま)。殻のプロセスの番号も返す。"""
+    if not STRACE:
+        shell = Shell(binary, env=env)
+        return shell, shell.child.pid
+    if os.path.exists(trace):
+        os.remove(trace)
+    shell = Shell(STRACE, args=("-f", "-q", "--seccomp-bpf", "-o", trace, "-e",
+                                "trace=fdatasync,fsync,rt_sigtimedwait,exit_group", "--", binary), env=env)
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        try:
+            kids = open(f"/proc/{shell.child.pid}/task/{shell.child.pid}/children").read().split()
+        except OSError:
+            kids = []
+        if kids:
+            return shell, int(kids[0])
+        time.sleep(0.01)
+    return shell, None
+
+
+def trace_lines(trace):
+    return open(trace).read().splitlines() if trace and STRACE and os.path.exists(trace) else None
+
+
+def trace_stop(trace, pid, number, code):
+    """合図を受けた後に、主スレッドのログの fdatasync が成功し、その後に exit_group(code) が来たか。"""
+    lines = trace_lines(trace)
+    if lines is None:
+        return None, "no strace"
+    got = next((i for i, x in enumerate(lines) if "rt_sigtimedwait" in x and f"= {int(number)} (" in x), None)
+    if got is None:
+        return False, "the signal was not taken by sigwait"
+    synced = next((i for i in range(got, len(lines)) if ("fdatasync" in lines[i] or "fsync" in lines[i])
+                   and lines[i].rstrip().endswith("= 0") and lines[i].split()[0] == str(pid)), None)
+    ended = next((i for i, x in enumerate(lines) if f"exit_group({code})" in x or f"exit_group({code} <unfinished" in x), None)
+    if synced is None:
+        return False, "no successful sync on the main thread after the signal"
+    if ended is None or ended < synced:
+        return False, f"exit_group({code}) missing or before the sync"
+    return True, f"{lines[got].strip()[:70]} | {lines[synced].strip()[:50]} | {lines[ended].strip()[:40]}"
+
+
+def stopped(shell, timeout=10):
+    try:
+        status = shell.child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        status = shell.kill()
+    with shell.cv:
+        while not shell.done:
+            shell.cv.wait(1)
+    return status, shell.err()
+
+
+def restart_checks(binary, path, label, env, pre, want_open, want_retried, want_told, done_seq, done_value,
+                   hs, handed=None, next_seq=None):
+    """合図で終わった後に起こし直す。接続の世代 0 に Lost(8) が入り、世代 1 が開いて購読し直し、済んで
+    いない効果が扱いどおりになり、次の指示が続き、ログの入力が失われないことを確かめる。"""
+    shell = Shell(binary, env=env)
+    rec = shell.until(lambda i: i["kind"] == RECOVERED, 5.0)
+    check(f"{label} restarted: recovered", rec is not None)
+    if rec is None:
+        shell.kill()
+        return
+    check(f"{label} restarted: outstanding {want_open}, retried {want_retried}, told {want_told} (with the link), "
+          f"last round marked", rec["outstanding"] == want_open and rec["retried"] == want_retried
+          and rec["told"] == want_told and rec["unmarked"] == 0,
+          f"rounds={rec['rounds']} outstanding={rec['outstanding']} retried={rec['retried']} told={rec['told']} "
+          f"unmarked={rec['unmarked']} cut={rec['cut']}")
+    check(f"{label} restarted: link generation 0 told Lost(8), linked again as generation 1 and resubscribed",
+          rec["cut"] == 0 and shell.until(is_event(EXITED, LINK, 0, 1, 8), 2.0) is not None
+          and shell.until(is_out(LINKED, LINK, 1), 3.0) is not None, f"cut={rec['cut']}")
+    time.sleep(0.5)
+    if done_value is not None:
+        done = shell.all(is_out(DONE, CONTROLLER, 0, done_seq))
+        unknown = shell.all(is_out(UNKNOWN, CONTROLLER, 0, done_seq))
+        if done_value == "unknown":
+            check(f"{label} restarted: the controller was told unknown once, no result", len(unknown) == 1 and not done,
+                  str([i["out"] for i in done + unknown]))
+        else:
+            check(f"{label} restarted: the result came once", len(done) == 1 and done[0]["out"][4] == done_value
+                  and not unknown, str([i["out"] for i in done + unknown]))
+    if handed is not None:
+        check(f"{label} the server saw 4-0-0 {handed[0]} times and executed it {handed[1]}",
+              hs.handed.get("4-0-0", 0) == handed[0] and hs.executed.get("4-0-0", 0) == handed[1],
+              f"handed {hs.handed.get('4-0-0', 0)}, executed {hs.executed.get('4-0-0', 0)}")
+    nxt = next_seq if next_seq is not None else (done_seq + 1 if done_value is not None else 0)
+    once(shell, 1, 60)
+    n = shell.until(is_out(DONE, CONTROLLER, 0, nxt), 2.0)
+    check(f"{label} restarted: the controller goes on with the next number", n is not None and n["out"][4] == 1060,
+          str(n and n["out"]))
+    status, err = shell.close()
+    check(f"{label} restarted: ended with 0", status == 0, err.strip()[-200:])
+    post = [r[0] for r in log_rounds(path)]
+    check(f"{label} no logged input was lost", post[:len(pre)] == pre, f"{len(pre)} rounds before, {len(post)} after")
+    replay_and_port(binary, path, label)
+
+
+def signal_case(binary, folder, name, number, how):
+    """link: 接続が開いていて、何も済んでいないものが無い時。retry、once: HTTP の要求(渡し直す扱い、
+    高々1回の扱い)の答えを待つ間。inside: 要求を渡すラウンドの、永続にした後、渡す前(殻が自分に送る)。"""
+    label = f"[signal {name} {how}]"
+    path = fresh(folder, f"signal-{name}-{how}")
+    trace = os.path.join(folder, f"uar-feed-signal-{name}-{how}.trace")
+    ws = WsServer()
+    hs = HttpServer()
+    env = base_env(ws, hs, path)
+    first = dict(env)
+    if how == "inside":
+        first["UAR_CRASH"] = f"after-request-sync:1:{int(number)}"
+    shell, pid = traced(binary, first, trace)
+    check(f"{label} linked and subscribed", shell.until(is_out(LINKED, LINK, 0), 5.0) is not None
+          and wait_for(lambda: ws.conns and sorted(ws.conns[0]["subs"]) == [0, 1], 2.0))
+    if how == "retry":
+        ws.set_value(0, 850)
+        check(f"{label} the command went out and waits for its answer",
+              shell.until(is_out(COMMAND, CONTROLLER, 0, 0), 2.0) is not None and wait_for(lambda: hs.handed.get("4-0-0"), 1.0))
+    elif how == "once":
+        once(shell, 0, 830)
+        check(f"{label} the at-most-once request went out and waits for its answer",
+              shell.until(is_out(ONCE, CONTROLLER, 0, 0), 2.0) is not None and wait_for(lambda: hs.handed.get("4-0-0"), 1.0))
+    elif how == "inside":
+        ws.set_value(0, 150)
+    if how != "inside":
+        time.sleep(0.1)
+        os.kill(pid, number)
+    status, err = stopped(shell)
+    code = 128 + int(number)
+    check(f"{label} exit code {code}", status == code, f"{status} {err.strip()[-300:]}")
+    check(f"{label} the log was synced at exit", "synced (fdatasync) true" in err, err.strip()[-200:])
+    said, detail = trace_stop(trace, pid, number, code)
+    if said is not None:
+        check(f"{label} strace: the signal, then fdatasync on the main thread, then exit_group", said, detail)
+    check(f"{label} the WebSocket server got a close frame 1001 (going away)",
+          ws.conns and ws.conns[0].get("client_close") == 1001, str([c.get("client_close") for c in ws.conns]))
+    if how == "inside":
+        check(f"{label} the round went on after the signal: the request was handed out", hs.handed.get("4-0-0") == 1,
+              f"handed {hs.handed.get('4-0-0')}")
+    pre = [r[0] for r in log_rounds(path)]
+    # 前の実行の要求が、サーバで済むまで待つ(サーバは、済んだ答えだけを識別子で覚える)。
+    wait_for(lambda: hs.executed.get("4-0-0", 0) <= hs.answered + hs.unanswered, 1.5)
+    env_plain = dict(env)
+    if how == "link":
+        restart_checks(binary, path, label, env_plain, pre, 0, 0, 1, 0, None, hs)
+    elif how == "retry":
+        restart_checks(binary, path, label, env_plain, pre, 1, 1, 1, 0, 1850, hs, handed=(2, 1))
+    elif how == "once":
+        restart_checks(binary, path, label, env_plain, pre, 1, 0, 2, 0, "unknown", hs, handed=(1, 1))
+    else:
+        restart_checks(binary, path, label, env_plain, pre, 1, 1, 1, 0, 1150, hs, handed=(2, 1))
+    ws.stop()
+    hs.stop()
+
+
+def panic_case(binary, folder, where):
+    """パニックのフックが、abort の前にログを fdatasync する。起こし直すと、落ちた後と同じに復旧する。"""
+    label = f"[panic {where}]"
+    path = fresh(folder, f"panic-{where}")
+    trace = os.path.join(folder, f"uar-feed-panic-{where}.trace")
+    ws = WsServer()
+    hs = HttpServer()
+    env = base_env(ws, hs, path, extra={"UAR_SYNC_INTERVAL_MS": "0"})
+    shell, pid = traced(binary, {**env, "UAR_PANIC": where}, trace)
+    check(f"{label} linked and subscribed", shell.until(is_out(LINKED, LINK, 0), 5.0) is not None
+          and wait_for(lambda: ws.conns and sorted(ws.conns[0]["subs"]) == [0, 1], 2.0))
+    ws.set_value(0, 150)
+    check(f"{label} a command was done before the panic", shell.until(is_out(DONE, CONTROLLER, 0, 0), 2.0) is not None)
+    time.sleep(0.05)
+    shell.send(bytes([0x7E]))
+    status, err = stopped(shell, timeout=5)
+    check(f"{label} the process ended by SIGABRT", status == -6, f"{status} {err.strip()[-200:]}")
+    lines = trace_lines(trace)
+    if lines is not None:
+        synced = [i for i, x in enumerate(lines) if "fdatasync" in x and x.rstrip().endswith("= 0")]
+        aborted = [i for i, x in enumerate(lines) if "--- SIGABRT" in x]
+        who = lines[synced[-1]].split()[0] if synced else "?"
+        check(f"{label} strace: fdatasync (by thread {who}{', the main thread' if who == str(pid) else ''}) before SIGABRT",
+              bool(synced) and bool(aborted) and synced[-1] < aborted[0],
+              f"{lines[synced[-1]].strip()[:50] if synced else 'no fdatasync'} | {lines[aborted[0]].strip()[:60] if aborted else 'no SIGABRT'}")
+    pre = [r[0] for r in log_rounds(path)]
+    restart_checks(binary, path, label, env, pre, 0, 0, 1, 0, None, hs, next_seq=1)
+    ws.stop()
+    hs.stop()
+
+
+def signals_suite(binary, folder):
+    print(f"note strace: {STRACE or 'not found; checked by the report on stderr only'}", flush=True)
+    for name, number in SIGNALS:
+        signal_case(binary, folder, name, number, "link")
+    for name, number in SIGNALS[:2]:
+        for how in ("retry", "once", "inside"):
+            signal_case(binary, folder, name, number, how)
+    panic_case(binary, folder, "main")
+    panic_case(binary, folder, "thread")
 
 
 def main():
@@ -1046,6 +1256,8 @@ def main():
         recover_suite(binary, sys.argv[3])
     elif what == "latency":
         latency_suite(binary, sys.argv[3])
+    elif what == "signals":
+        signals_suite(binary, sys.argv[3])
     else:
         print(__doc__)
         sys.exit(2)
