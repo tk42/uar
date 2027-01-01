@@ -514,5 +514,6 @@ refine/ の `srounds` は20のラウンドで、外からの入力と効果の�
 | `uar_netshell`(`host.rs` だけを変えた後) | 22.7 秒 |
 | `uar_shell` と `uar_netshell`(両方の `host.rs` を変えた後、いっしょに) | 66.9 秒 |
 | ミュータント 15通り | 6分5秒 |
+| 論理、`uar_sensors`、`uar_netshell`(refine/ の `use` の行から使わない名前を除いた後) | 181.6 秒 |
 
-GitHub Actions のワークフロー `rattle` は、10のターゲットをビルドするようにした。キャッシュの鍵に、`uar/runtime/*/*.MODULE.bazel` と `uar/runtime/*/Cargo.lock` を足した。
+GitHub Actions のワークフロー `rattle` は、10のターゲットをビルドするようにした。キャッシュの鍵に、`uar/runtime/*/*.MODULE.bazel` と `uar/runtime/*/Cargo.lock` を足した。最初の実行では、crate_universe の取り込みを含めて、10のターゲットのビルドが 187 秒で通った。
