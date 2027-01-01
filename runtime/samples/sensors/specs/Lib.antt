@@ -1,0 +1,35 @@
+-- 設計書 §12.2.1 のサンプルの仕様。
+--
+-- 契約は、refine/ のサンプル(`uar_refine.Sensors`)に対して述べる。アクターは refine/ の
+-- `s_actors`、出力を読む関数は `s_read` で、筋書きのラウンドを最後まで行ったアダプタの状態は
+-- refine/ の `sensors_run` である。その値は refine/ で `refl` により計算してある。ここでは、契約が
+-- 引く名前を取り込み、時計の規則(`uar_timer` の仕様と同じ定義)を足す。
+pub from uar_refine.Sensors use
+    SMsg, SOut, SPend, SSt, m_alert, m_crash, m_lost, m_reading, m_result, m_retry, m_start,
+    m_timeout, m_up, o_cancel, o_command, o_done, o_linked, o_open, o_timer, o_wait, s_actors,
+    s_backoff, s_begin, s_bump, s_command, s_conn, s_control, s_expired, s_init, s_is_effect,
+    s_keep, s_kept, s_later, s_max, s_on, s_read, s_reading, s_reply, s_result, s_round,
+    s_round_of, s_seen, s_step, s_take, s_watch, s_watcher, scfg, sensors_after, sensors_run,
+    sshape, sr0, sr1, sr2, sr3, sr4, sr5, sr6, sr7, sr8, sr9, sr10, sr11, sr12, sr13, sr14, sr15,
+    sr16, sr17, sr18, sr19, srounds
+pub from uar_refine.Adapter use AState, a_start
+pub from uar_refine.Declared use c_start
+pub from Rattle.uar_adapter.specs use AView, a_begin, a_full, inbound_total
+pub from Rattle.uar_kernel.specs use gens, gens_le
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌/◌
+from native.Bool use ltb
+from std.Bool use cond
+
+-- 論理時刻の1単位のナノ秒(1 ミリ秒)。
+abbrev pub t_unit : ℕ
+t_unit = 1000000
+
+-- 時計の規則(`uar_timer` の仕様と同じ)。これまでに読んだ最大の値 `last` と新しい読み `r` から、
+-- 新しい最大の値。
+abbrev pub t_last : ℕ → ℕ → ℕ
+t_last last r = cond (ltb last r) r last
+
+-- 論理時刻 `now` から、最大の読み `last` の論理時刻(切り捨て)まで進める幅。追い越していれば 0。
+abbrev pub t_dt : ℕ → ℕ → ℕ
+t_dt now last = cond (ltb now (last / t_unit)) (last / t_unit - now) 0

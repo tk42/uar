@@ -1,0 +1,18 @@
+# 殻(runtime/netshell)が使う外部のクレートの一覧(docs/phase5a.md §11)。
+#
+# Bazel の crate_universe がこのファイルと Cargo.lock を読み、依存をすべて取り込む
+# (`crates.MODULE.bazel`)。Cargo でビルドするためのファイルではない。版は Cargo.lock が固定する。
+# Cargo.lock は spike/rattle/portnet の Cargo.lock から始め、使わなくなったものを除き、
+# webpki-roots を足したものである。
+[package]
+name = "uar_netshell_crates"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "host.rs"
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"

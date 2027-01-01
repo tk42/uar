@@ -1,0 +1,59 @@
+-- refine/ のサンプル(`uar_refine.Sensors`)の、再帰する関数の定義の式と、ドライバが使う補題。
+--
+-- 再帰する関数は `s_take` だけで、`unfoldable` なので既定のタクティクには中身が見えない。
+-- `uar_jobs` と同じく、Rattle の側が列を `get(0)` で見てから `remove(0)` で先頭を取り出す形の
+-- 式にし、`Lib.antt` でタクティクの規則に加える。
+from RattleGenerated.Prelude use ThisTarget
+mod Equations ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from native.List use drop, get_elem?
+from std.Bool use cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from uar_refine.Actors use CActors
+from uar_refine.Adapter use AState
+from uar_refine.Sensors use
+    SMsg, SOut, SPend, SSt, m_result, o_cancel, o_command, o_done, o_linked, o_open, s_actors, s_keep,
+    s_reply, s_take, sensors-discarded, sensors-sent, sensors_run, srounds
+from Rattle.uar_kernel.specs use with_actors
+from Rattle.uar_adapter.specs use AView, a_full, inbound_total
+
+pub take-empty : (s : ℕ) (l : List SPend) → get_elem? l 0 ≡ none → s_take s l ≡ (false, l)
+unfolding s_take
+take-empty s [] h = refl
+take-empty s (x ∷ xs) h = absurd grind
+
+pub take-head :
+    (s : ℕ) (l : List SPend) (p : SPend)
+    → get_elem? l 0 ≡ some p
+    → s_take s l ≡ cond (eqb p.seq s) (true, drop 1 l) (s_keep p (s_take s (drop 1 l)))
+unfolding s_take
+take-head s [] p h = absurd grind
+take-head s (x ∷ xs) p h = grind
+
+-- 最初のラウンドの前のログは空である(アダプタのクレートと同じ式)。
+pub with_actors-nil : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors {Msg = Msg} act [] ≡ []
+unfolding with_actors
+with_actors-nil act = refl
+
+-- 筋書きのラウンドの外からの入力は 13 個で、捨てた数の上限(`requires room`)に収まる。
+pub srounds-room : inbound_total srounds ≡ 13
+unfolding inbound_total
+srounds-room = refl
+
+-- 外界へ渡した出力と破棄した結果は、refine/ で計算したとおりである(`sensors-sent`、
+-- `sensors-discarded`)。
+pub sent-of :
+    (v : AView SMsg SOut SSt ℕ) → a_full s_actors v ≡ sensors_run
+    → v.sent
+      ≡ [ o_open 0 0, o_open 1 0, o_linked 0 0, o_linked 1 0, o_command 4 0 0 0 130, o_done 4 0 0 7,
+          o_command 4 0 1 1 150, o_cancel 4 0 1, o_command 4 0 2 0 170, o_command 4 1 0 1 190,
+          o_done 4 1 0 11, o_open 0 1 ]
+sent-of v h = ap (λ (s : AState SMsg SOut SSt ℕ). s.sent) h ∙ sensors-sent
+
+pub discarded-of :
+    (v : AView SMsg SOut SSt ℕ) → a_full s_actors v ≡ sensors_run → v.discarded ≡ [ s_reply 4 0 (m_result 2 9) ]
+discarded-of v h = ap (λ (s : AState SMsg SOut SSt ℕ). s.discarded) h ∙ sensors-discarded

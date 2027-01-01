@@ -23,6 +23,7 @@ pub mod Play
 pub mod Policy
 pub mod Reached
 pub mod Restart
+pub mod Sensors
 pub mod Sample
 pub mod Scenarios
 pub mod Supervised

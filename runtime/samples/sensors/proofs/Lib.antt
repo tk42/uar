@@ -1,0 +1,16 @@
+-- 設計書 §12.2.1 のサンプルの証明。
+--
+-- 既定のタクティクに、refine/ のサンプルの再帰する関数の式と、ドライバが使う補題
+-- (`Equations.antt`)を加える。Kernel とアダプタの操作の式は加えない。
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.uar_sensors.crate.proofs.Equations use
+    take-empty, take-head, with_actors-nil, srounds-room, sent-of, discarded-of
+from native.List use drop_of_length-le, get_or-eq_default, take_of_length-le
+pub mod Equations
+
+pub ruleset default_tactic = (
+    auto, drop_of_length-le, get_or-eq_default, take_of_length-le,
+    take-empty, take-head, with_actors-nil, srounds-room, sent-of, discarded-of
+  )

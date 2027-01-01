@@ -1,0 +1,10 @@
+-- 再帰の大きさ。
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from native.List use length
+use Rattle.uar_sensors.crate.given as given
+
+-- 先頭を取り出して自分を呼ぶ再帰(take)の大きさは、列の長さである。
+abbrev pub take-size {𝓁} : given.take-size-type {𝓁}
+take-size s pending = length pending

@@ -392,6 +392,27 @@ mutant port-passer-to-itself port src/main.rt 's/^                let to = if w 
 mutant port-link-other-actor port src/main.rt 's/play_from_start\(&cfg, &sh, &Passer \{\}, 2, 1, t11_ops\(\)\)/play_from_start(\&cfg, \&sh, \&Echo {}, 2, 1, t11_ops())/'
 mutant port-t11-other-message port src/main.rt 's/^    ops\.push\(Op::Inject\(0, 0, 3\)\);$/    ops.push(Op::Inject(0, 0, 4));/'
 
+# 設計書 §12.2.1 のサンプル (runtime/samples/sensors、docs/phase5a.md §12)。再接続の待ちを変える、
+# 見張り役がしきい値を越えるたびに知らせる(越えた縁だけでなく)、しきい値と期限を変える、待って
+# いない指示にも Done と Cancel を出す、指示の識別子の世代を誤る、期限を効果の実行へ渡す、読みを
+# 最新だけにせず全部を残す、古い世代の開始の要求でも開き直す、根の予算を変える、筋書きの出力と
+# 捨てた結果の値を誤る。
+mutant sensors-backoff-wrong samples/sensors src/lib.rt 's/^        40$/        30/'
+mutant sensors-alert-every-reading samples/sensors src/lib.rt 's/^    if st\.high \{$/    if false {/'
+mutant sensors-threshold-wrong samples/sensors src/lib.rt 's/^pub const THRESHOLD: u64 = 100;$/pub const THRESHOLD: u64 = 101;/'
+mutant sensors-timeout-wrong samples/sensors src/lib.rt 's/^pub const TIMEOUT: u64 = 200;$/pub const TIMEOUT: u64 = 199;/'
+mutant sensors-answer-unpending samples/sensors src/lib.rt 's/^    if found \{$/    if true {/'
+mutant sensors-effect-generation-zero samples/sensors src/lib.rt 's/calls\.push\(Call::Emit\(SOut::Command\(w, st\.generation, st\.seq, k, v\)\)\);/calls.push(Call::Emit(SOut::Command(w, 0, st.seq, k, v)));/'
+mutant sensors-timer-is-effect samples/sensors src/lib.rt 's/^        SOut::Timer\(_, _, _, _\) => false,$/        SOut::Timer(_, _, _, _) => true,/'
+mutant sensors-reading-keep samples/sensors src/lib.rt 's/Inbound \{ policy: Policy::Latest, key: k,/Inbound { policy: Policy::Keep, key: k,/'
+mutant sensors-stale-start samples/sensors src/lib.rt 's/^            if g == st\.generation \{$/            if true {/'
+mutant sensors-root-budget-one samples/sensors src/lib.rt 's/^    max_restarts\.push\(2\);$/    max_restarts.push(1);/'
+mutant sensors-sent-no-cancel samples/sensors src/lib.rt 's/specs\.o_cancel 4 0 1,/specs.o_done 4 0 1 151,/'
+mutant sensors-discarded-other-generation samples/sensors src/lib.rt 's/\[ specs\.s_reply 4 0 \(specs\.m_result 2 9\) \]/[ specs.s_reply 4 1 (specs.m_result 2 9) ]/'
+
+# 接続と子プロセスを持つ殻 (runtime/netshell)。外部の関数の公理を受け入れる宣言を外す。
+mutant netshell-no-axioms netshell BUILD.bazel '/^    axioms = \["uar_netshell"\],$/d'
+
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"
 [ "$accepted" = 0 ]
