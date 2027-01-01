@@ -125,5 +125,5 @@ empty-ancestors-match|src/Declared.antt|s/^list_eqb \[\] (y ∷ k) = false$/list
 places-in-wrong-order|src/Declared.antt|s/^fins (suc k) = weakens (fins k) ++ \[ mk k (lt-self k) \]$/fins (suc k) = mk k (lt-self k) ∷ weakens (fins k)/|fins-places
 count-every-place|src/Declared.antt|s/^ncount i (x ∷ l) = cond (eqb i x) (M\.suc (ncount i l)) (ncount i l)$/ncount i (x ∷ l) = M.suc (ncount i l)/|count-vals
 first-sup-down|src/Declared.antt|s/^c_new_sup = record { up = true; history = \[\] }$/c_new_sup = record { up = false; history = [] }/|new-ssim
-first-worker-extra|src/Declared.antt|s/^    workers = c_copies d\.count c_new_worker;$/    workers = c_copies (suc d.count) c_new_worker;/|init-sim
-first-queue-reversed|src/Declared.antt|s/^    queue = upto d\.count;$/    queue = countdown d.count;/|init-sim
+first-worker-extra|src/Declared.antt|s/^  workers = c_copies n (c_new_worker n);$/  workers = c_copies (suc n) (c_new_worker n);/|init-sim
+first-queue-reversed|src/Declared.antt|s/^  queue = upto n;$/  queue = countdown n;/|init-sim
