@@ -4,9 +4,10 @@ The Rattle code of UAR. Its contracts are stated against the procedures of
 `refine/`, which are proved to agree with the model of `proofs/`. See
 `docs/phase2.md` for the kernel, `docs/phase4.md` (section 4) for the
 host adapter and section 5 for the typed facade and the sample, and
-`docs/phase5a.md` for the shell, the port form and what they measure, and
+`docs/phase5a.md` for the shell, the port form and what they measure,
 (sections 11 and 12) for the shell with connections and a child process and
-the sample of the design's section 12.2.1.
+the sample of the design's section 12.2.1, and (section 15) for the input
+log written ahead of the outputs and the recovery from it after a crash.
 
 ## Layout
 
@@ -104,7 +105,15 @@ the sample of the design's section 12.2.1.
                          a clock reading into a logical step (1 ms a unit,
                          never back); taking the outputs, the discarded
                          replies and the events after a round; the bodies
-                         of its messages, outputs, inputs and replies
+                         of its messages, outputs, inputs and replies;
+                         for recovery, an effect that may be retried
+                         (`Effect`) and one to be done at most once
+                         (`Once`), the effects still open after the log
+                         (`answers`, `settle`, `issue`), what to do with
+                         each (`lost`: retry it with the same id, or tell
+                         its generation `Unknown`), and the clock's anchor
+                         after recovery (`Driver::anchor`), each with a
+                         contract
     samples/sensors/     the crate `uar_sensors`: the sample of the design's
                          section 12.2.1 (a system that reacts to events from
                          outside); a connection actor (also the child
@@ -123,12 +132,22 @@ the sample of the design's section 12.2.1.
       src/main.rt        and its rounds in Rattle: wait for inputs up to the
                          next deadline, read the clock, round, hand effects
                          to the executor and the rest to stdout; also the
-                         input log (`UAR_LOG`), its replay (`replay FILE`)
-                         and the in-process measurement (`bench N`)
-      host.rs            the outside Rust: nine functions and one type,
-                         each an axiom (docs/phase5a.md section 2); a
-                         stdin reader thread and a fake effect executor
-      drive.py           T-20, T-21, T-22 and the stdin round trip
+                         input log (`UAR_LOG`), made durable before a
+                         round's outputs go out (`UAR_SYNC`), its replay
+                         (`replay FILE`), the recovery from an existing
+                         log (replay, then the open effects by the
+                         application's `lost`, then on) and the in-process
+                         measurement (`bench N`)
+      host.rs            the outside Rust: eleven functions and one type,
+                         each an axiom (docs/phase5a.md sections 2 and
+                         15.8); a stdin reader thread and a fake effect
+                         executor, or effects to stdout for an executor
+                         outside (`UAR_EFFECTS=stdout`); a SIGKILL of its
+                         own at a chosen point, for tests (`UAR_CRASH`)
+      drive.py           T-20, T-21, T-22, the stdin round trip (with the
+                         log and each `UAR_SYNC`), and the crash tests of
+                         recovery, with an executor outside that dedups
+                         by effect id
     port/                the executable `uar_portform`: the port form, one
                          host operation per frame and its answer and events
                          back; `frames.rs` reads and writes frames (two
@@ -190,9 +209,11 @@ The shell and the port form are run on the VM too, from the workspace
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell t20'
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell t21'
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell log /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell recover /tmp'
     spike/rattle/vm.sh sh 'python3 uar/runtime/port/drive.py bazel-bin/uar/runtime/port/uar_portform t24'
     spike/rattle/vm.sh sh 'bazel-bin/uar/runtime/shell/uar_shell bench 100000'
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell pipe 100000'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell pipe 10000 /tmp data'
     spike/rattle/vm.sh sh 'python3 uar/runtime/port/drive.py bazel-bin/uar/runtime/port/uar_portform bench 100000'
 
 The shell with connections (`uar_netshell`) makes its own certificates and

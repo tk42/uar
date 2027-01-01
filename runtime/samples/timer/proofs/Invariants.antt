@@ -1,0 +1,10 @@
+-- 再帰の大きさ。
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from native.List use length
+use Rattle.uar_timer.crate.given as given
+
+-- 先頭を取り出して自分を呼ぶ再帰(settle)の大きさは、列の長さである。
+abbrev pub settle-size {𝓁} : given.settle-size-type {𝓁}
+settle-size r l = length l

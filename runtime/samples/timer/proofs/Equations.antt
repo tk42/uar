@@ -1,13 +1,37 @@
 -- 殻で駆動する例の補題。
+--
+-- 再帰する関数は `t_settle` だけで、`unfoldable` なので既定のタクティクには中身が見えない。
+-- `uar_sensors` の `take` と同じく、Rattle の側が列を `get(0)` で見てから `remove(0)` で先頭を
+-- 取り出す形の式にし、`Lib.antt` でタクティクの規則に加える。
 from RattleGenerated.Prelude use ThisTarget
 mod Equations ⦃this_target : ThisTarget⦄ where
 
-from std.List use List, []
+from native.List use drop, get_elem?
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 from uar_refine.Actors use CActors
+from uar_refine.Adapter use Reply
 from Rattle.uar_kernel.specs use with_actors
+from Rattle.uar_timer.specs use TMsg, TOut, t_answers, t_settle
 
 -- 最初のログは空なので、アクターを渡しても空である(`Driver::new`)。
 pub with_actors-nil : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors {Msg = Msg} act [] ≡ []
 unfolding with_actors
 with_actors-nil act = refl
+
+-- 済んでいない効果の列が空なら、何も除かない(`settle`)。
+pub settle-empty : (r : Reply TMsg) (l : List TOut) → get_elem? l 0 ≡ none → t_settle r l ≡ l
+unfolding t_settle
+settle-empty r [] h = refl
+settle-empty r (x ∷ xs) h = absurd grind
+
+-- 先頭が o なら、o が答えられたかで、残りを除いた列か、o をその前に置いた列(`settle`)。
+pub settle-head :
+    (r : Reply TMsg) (l : List TOut) (o : TOut)
+    → get_elem? l 0 ≡ some o
+    → t_settle r l ≡ cond (t_answers o r) (t_settle r (drop 1 l)) (o ∷ t_settle r (drop 1 l))
+unfolding t_settle
+settle-head r [] o h = absurd grind
+settle-head r (x ∷ xs) o h = grind

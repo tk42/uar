@@ -3,7 +3,9 @@
 --
 -- - T-22, the log: after any rounds, the state of the runtime is the one
 --   that the log of host operations plays back to (`replay`). The adapter
---   did nothing to the runtime but those operations, in that order.
+--   did nothing to the runtime but those operations, in that order. Rounds
+--   run in two parts, as when a shell falls and replays its log, end where
+--   the same rounds in one go end (`rounds-append`, `recover`).
 -- - T-20, deadlines: a deadline that is not due is not injected, and one
 --   of a generation that has ended is forgotten without being injected.
 -- - T-21, replies: a reply for a generation that has ended is not injected,
@@ -250,6 +252,27 @@ mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → 
         ≡ c_play cfg sh cp (a_rounds cfg sh cp act read k hm rs (a_start c0)).log (record { st = c0; log = [] })
   unfolding c_play
   replay c0 rs = rounds-logged (record { st = c0; log = [] }) rs (a_start c0) refl
+
+  -- Recovery (docs/phase5a.md, section 15): the rounds `rs` are in the log
+  -- when the process falls; the shell replays them from the first state and
+  -- goes on with the rounds `qs`. It ends where the rounds `rs ++ qs`, run in
+  -- one go without the fall, end (`rounds-append`), and the runtime is still
+  -- where the whole log plays back to (`recover`).
+  pub rounds-append : (rs qs : List (Round Msg)) (s : AState Msg Out St Code)
+      → a_rounds cfg sh cp act read k hm (rs ++ qs) s
+        ≡ a_rounds cfg sh cp act read k hm qs (a_rounds cfg sh cp act read k hm rs s)
+  unfolding a_rounds
+  rounds-append [] qs s = refl
+  rounds-append (r ∷ rs) qs s = rounds-append rs qs (a_round cfg sh cp act read k hm r s)
+
+  pub recover : (c0 : CState Msg Out St Code) (rs qs : List (Round Msg))
+      → (a_rounds cfg sh cp act read k hm qs (a_rounds cfg sh cp act read k hm rs (a_start c0))).acc
+        ≡ c_play cfg sh cp (a_rounds cfg sh cp act read k hm qs (a_rounds cfg sh cp act read k hm rs (a_start c0))).log
+            (record { st = c0; log = [] })
+  unfolding c_play
+  recover c0 rs qs =
+      rounds-logged (record { st = c0; log = [] }) qs (a_rounds cfg sh cp act read k hm rs (a_start c0))
+        (rounds-logged (record { st = c0; log = [] }) rs (a_start c0) refl)
 
   -- ── T-20: deadlines ─────────────────────────────────────────────────────
 

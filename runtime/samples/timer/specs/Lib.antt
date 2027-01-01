@@ -15,13 +15,14 @@ pub from uar.Uar.Types use permanent
 pub from Rattle.uar_adapter.specs use AView, a_begin, a_full
 pub from Rattle.uar_kernel.specs use gens, gens_le
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌
-from native.Bool use ltb
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 
 -- メッセージ。期限を論理時刻 d に求める、期限 d が来た、効果を求める(引数 n)、効果の結果
--- (通し番号 s、値 v)、そのまま出力する、失敗する。
+-- (通し番号 s、値 v)、そのまま出力する、失敗する、高々1回の効果を求める(引数 n)、効果 s の
+-- 結果が分からない(殻が落ちた後の復旧で入れる。docs/phase5a.md §15)。
 pub data TMsg : Type 0 where
   m_arm : ℕ → TMsg
   m_fired : ℕ → TMsg
@@ -29,15 +30,20 @@ pub data TMsg : Type 0 where
   m_answer : ℕ → ℕ → TMsg
   m_echo : ℕ → TMsg
   m_crash : TMsg
+  m_ask_once : ℕ → TMsg
+  m_unknown : ℕ → TMsg
 
 -- 出力。どれもワーカーの位置 w を持ち、echo 以外は世代 g を持つ。期限の要求、期限が来た、
--- 効果の要求(通し番号 s、引数 n)、効果の結果を受け取った、そのまま出力した。
+-- 効果の要求(通し番号 s、引数 n)、効果の結果を受け取った、そのまま出力した、高々1回の効果の
+-- 要求(通し番号 s、引数 n)、効果 s の結果が分からないと知らされた。
 pub data TOut : Type 0 where
   o_timer : ℕ → ℕ → ℕ → TOut
   o_rang : ℕ → ℕ → ℕ → TOut
   o_effect : ℕ → ℕ → ℕ → ℕ → TOut
   o_got : ℕ → ℕ → ℕ → ℕ → TOut
   o_echoed : ℕ → ℕ → TOut
+  o_once : ℕ → ℕ → ℕ → ℕ → TOut
+  o_unknown : ℕ → ℕ → ℕ → TOut
 
 -- 状態: init で受け取った世代と、次の効果の通し番号。
 pub record TSt : Type 0 where
@@ -57,6 +63,8 @@ t_on w st (m_ask n) = ([ c_call_emit (o_effect w st.gen st.seq n) ], answer_next
 t_on w st (m_answer s v) = ([ c_call_emit (o_got w st.gen s v) ], answer_next st)
 t_on w st (m_echo v) = ([ c_call_emit (o_echoed w v) ], answer_next st)
 t_on w st m_crash = ([], answer_fail 1)
+t_on w st (m_ask_once n) = ([ c_call_emit (o_once w st.gen st.seq n) ], answer_next (record { gen = st.gen; seq = t_bump st.seq }))
+t_on w st (m_unknown s) = ([ c_call_emit (o_unknown w st.gen s) ], answer_next st)
 
 abbrev pub t_step : ℕ → TSt → CEvent TMsg ℕ → List (CCall TMsg TOut) × StepAnswer TSt ℕ
 t_step w st (c_message m) = t_on w st m
@@ -72,6 +80,8 @@ t_read (o_rang w g d) = ask_out (o_rang w g d)
 t_read (o_effect w g s n) = ask_out (o_effect w g s n)
 t_read (o_got w g s v) = ask_out (o_got w g s v)
 t_read (o_echoed w v) = ask_out (o_echoed w v)
+t_read (o_once w g s n) = ask_out (o_once w g s n)
+t_read (o_unknown w g s) = ask_out (o_unknown w g s)
 
 -- 効果の要求か。殻は、これを効果の実行に渡し、ほかを外界(標準出力)へ渡す。
 abbrev pub t_is_effect : TOut → Bool
@@ -80,6 +90,8 @@ t_is_effect (o_rang w g d) = false
 t_is_effect (o_effect w g s n) = true
 t_is_effect (o_got w g s v) = false
 t_is_effect (o_echoed w v) = false
+t_is_effect (o_once w g s n) = true
+t_is_effect (o_unknown w g s) = false
 
 -- 木: 根の Supervisor 0 の下に、2つのワーカー。どちらも permanent。予算は、窓 1000(論理時刻の
 -- 単位は 1 ミリ秒なので 1 秒)の間に 5 回。Mailbox は 16、Outbox は 64。通し番号、論理時刻、
@@ -125,3 +137,64 @@ t_last last r = cond (ltb last r) r last
 -- 論理時刻 `now` から、最大の読み `last` の論理時刻(切り捨て)まで進める幅。追い越していれば 0。
 abbrev pub t_dt : ℕ → ℕ → ℕ
 t_dt now last = cond (ltb now (last / t_unit)) (last / t_unit - now) 0
+
+-- ── 落ちた後の復旧(docs/phase5a.md §15) ──────────────────────────────────
+--
+-- 効果の要求 `o_effect` と `o_once` の識別子は (w, g, s) である。結果 `m_answer s v` と、復旧で
+-- 入れる `m_unknown s` は、世代 g のワーカー w への結果として、その効果に答える。
+
+-- メッセージが、通し番号 s の効果への答えか。
+abbrev pub t_seq_is : ℕ → TMsg → Bool
+t_seq_is s (m_arm d) = false
+t_seq_is s (m_fired d) = false
+t_seq_is s (m_ask n) = false
+t_seq_is s (m_answer x v) = eqb x s
+t_seq_is s (m_echo v) = false
+t_seq_is s m_crash = false
+t_seq_is s (m_ask_once n) = false
+t_seq_is s (m_unknown x) = eqb x s
+
+-- 結果 r が、識別子 (w, g, s) の効果への答えか。
+abbrev pub t_for : ℕ → ℕ → ℕ → Reply TMsg → Bool
+t_for w g s r = cond (eqb r.worker w) (cond (eqb r.gen g) (t_seq_is s r.msg) false) false
+
+-- 結果 r が、出力 o(効果の要求)に答えたものか。効果の要求でない出力には、どの結果も答えない。
+abbrev pub t_answers : TOut → Reply TMsg → Bool
+t_answers (o_timer w g d) r = false
+t_answers (o_rang w g d) r = false
+t_answers (o_effect w g s n) r = t_for w g s r
+t_answers (o_got w g s v) r = false
+t_answers (o_echoed w v) r = false
+t_answers (o_once w g s n) r = t_for w g s r
+t_answers (o_unknown w g s) r = false
+
+-- 済んでいない効果の列から、結果 r が答えたものを除く。
+unfoldable pub t_settle : Reply TMsg → List TOut → List TOut
+t_settle r [] = []
+t_settle r (o ∷ l) = cond (t_answers o r) (t_settle r l) (o ∷ t_settle r l)
+
+-- ラウンドが外界へ渡した出力 o が効果の要求なら、済んでいない効果の列の末尾に足す。
+abbrev pub t_issue : TOut → List TOut → List TOut
+t_issue o l = cond (t_is_effect o) (l ++ [ o ]) l
+
+-- 済んでいない効果を、復旧でどう扱うか。同じ識別子で渡し直す(少なくとも1回)か、結果が
+-- 分からないことを、その効果を求めた世代への結果として入れる(高々1回)。
+pub data Lost : Type 0 where
+  lost_retry : Lost
+  lost_tell : Reply TMsg → Lost
+
+-- アプリケーションの決め: `o_effect` は渡し直し、`o_once` は分からないと知らせる。効果の要求で
+-- ない出力は、済んでいない効果の列に入らないので、何でもよい(渡し直しにしてある)。
+abbrev pub t_lost : TOut → Lost
+t_lost (o_timer w g d) = lost_retry
+t_lost (o_rang w g d) = lost_retry
+t_lost (o_effect w g s n) = lost_retry
+t_lost (o_got w g s v) = lost_retry
+t_lost (o_echoed w v) = lost_retry
+t_lost (o_once w g s n) = lost_tell (record { worker = w; gen = g; msg = m_unknown s })
+t_lost (o_unknown w g s) = lost_retry
+
+-- 復旧の後の時計の起点(ナノ秒): ログの最後の論理時刻を、時計の読みの 0 に当てる。論理時刻が
+-- 大きすぎれば、u64 に収まる上限で止める。
+abbrev pub t_anchor : ℕ → ℕ
+t_anchor now = cond (ltb now 18446744073709) (now * t_unit) (18446744073709 * t_unit)
