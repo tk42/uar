@@ -14,9 +14,9 @@
 --   waiting input of its key with that policy.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
-from native.List use length
+from native.List use length, length-append
 from std.Bool use Bool, cond, false, true, true≢false
-from std.List use List, [], length-append, ◌++◌, ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from uar_refine.Actors use CActors
@@ -318,17 +318,17 @@ mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → 
 -- ── T-23: only the latest of a key waits ────────────────────────────────────
 
 -- how many waiting inputs of the key `k` have the policy `latest`
-unfoldable pub n_latest : {Msg : Type 0} → ℕ → List (Inbound Msg) → ℕ
-n_latest k [] = zero
-n_latest k (i ∷ l) = n_latest_one k i (n_latest k l)
-
-unfoldable pub n_latest_one : {Msg : Type 0} → ℕ → Inbound Msg → ℕ → ℕ
-n_latest_one k i n = cond (eqb k i.key) (n_of i.policy n) n
-
 unfoldable pub n_of : Policy → ℕ → ℕ
 n_of keep n = n
 n_of latest n = suc n
 n_of drop n = n
+
+unfoldable pub n_latest_one : {Msg : Type 0} → ℕ → Inbound Msg → ℕ → ℕ
+n_latest_one k i n = cond (eqb k i.key) (n_of i.policy n) n
+
+unfoldable pub n_latest : {Msg : Type 0} → ℕ → List (Inbound Msg) → ℕ
+n_latest k [] = zero
+n_latest k (i ∷ l) = n_latest_one k i (n_latest k l)
 
 mod _ {Msg : Type 0} where
   keeps-none : (k : ℕ) (p : Policy) (i : Inbound Msg) (rest : List (Inbound Msg))
