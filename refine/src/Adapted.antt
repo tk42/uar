@@ -1,0 +1,372 @@
+-- What the host adapter of Adapter.antt promises (docs/design.md, section 6.6,
+-- and the tests T-20 to T-23 of section 12.1).
+--
+-- - T-22, the log: after any rounds, the state of the runtime is the one
+--   that the log of host operations plays back to (`replay`). The adapter
+--   did nothing to the runtime but those operations, in that order.
+-- - T-20, deadlines: a deadline that is not due is not injected, and one
+--   of a generation that has ended is forgotten without being injected.
+-- - T-21, replies: a reply for a generation that has ended is not injected,
+--   and is recorded as discarded; a reply for the live generation is
+--   injected into its worker while that generation is the live one.
+-- - T-23, the flow of inputs: an input with the policy `keep` either waits
+--   or is counted as dropped; one with the policy `latest` leaves no other
+--   waiting input of its key with that policy.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, true≢false
+from std.List use List, [], length-append, ◌++◌, ◌∷◌
+from std.Option use Option
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from uar_refine.Actors use CActors
+from uar_refine.Adapter use
+    AState, Ask, Deadline, Inbound, Policy, Reply, Round, a_drain, a_fire, a_fire_due,
+    a_fire_each, a_fire_one, a_flush, a_flush_each, a_flush_one, a_hold, a_inject, a_keeps,
+    a_live, a_op, a_busy, a_others, a_others_one, a_outs, a_read_each, a_read_one, a_replies, a_reply_each,
+    a_reply_one, a_round, a_rounds, a_start, a_take_by, a_take_each, a_ticks, a_told, a_took, ask_deadline,
+    ask_out, drop, keep, latest
+from uar_refine.Kernel use CAcc, CState, Config
+from uar_refine.Operate use COp, c_op_advance, c_op_drain, c_op_inject, c_op_tick, c_perform, c_play
+from uar_refine.Watch use Shape
+
+-- ── Playing a log one more operation ────────────────────────────────────────
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ) where
+  pub play-snoc : (ops : List (COp Msg Out St Code)) (op : COp Msg Out St Code) (a : CAcc Msg Out St Code)
+      → c_play cfg sh cp (ops ++ [ op ]) a ≡ c_perform cfg sh cp op (c_play cfg sh cp ops a)
+  unfolding c_play
+  play-snoc [] op a = refl
+  play-snoc (x ∷ ops) op a = play-snoc ops op (c_perform cfg sh cp x a)
+
+-- ── Small facts about `cond` ────────────────────────────────────────────────
+
+pub cond-t : {A : Type 0} {x y : A} (b : Bool) → b ≡ true → cond b x y ≡ x
+cond-t true e = refl
+cond-t false e = absurd (true≢false (sym e))
+
+pub cond-f : {A : Type 0} {x y : A} (b : Bool) → b ≡ false → cond b x y ≡ y
+cond-f true e = absurd (true≢false e)
+cond-f false e = refl
+
+pub count-step : (a b x : ℕ) → a ≡ b + 1 → a + x ≡ suc (b + x)
+count-step a b x e = omega
+
+pub count-suc : (b x : ℕ) → b + suc x ≡ suc (b + x)
+count-suc b x = omega
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (act : CActors Msg Out St Code) (read : Out → Ask Msg Out) (k : ℕ) (hm : ℕ) where
+
+  -- ── T-22: the log plays back to the run ─────────────────────────────────
+
+  -- the state of the runtime is the one that the log plays back to, from `a0`
+  abbrev pub Logged : CAcc Msg Out St Code → AState Msg Out St Code → Type 0
+  Logged a0 s = s.acc ≡ c_play cfg sh cp s.log a0
+
+  cond-logged : (a0 : CAcc Msg Out St Code) (b : Bool) (x y : AState Msg Out St Code)
+      → Logged a0 x → Logged a0 y → Logged a0 (cond b x y)
+  cond-logged a0 true x y hx hy = hx
+  cond-logged a0 false x y hx hy = hy
+
+  pub op-logged : (a0 : CAcc Msg Out St Code) (op : COp Msg Out St Code) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_op cfg sh cp act read k hm op s)
+  unfolding a_op
+  op-logged a0 op s h =
+      ap (λ (a : CAcc Msg Out St Code). c_perform cfg sh cp op a) h
+      ∙ sym (play-snoc cfg sh cp s.log op a0)
+
+  fire-due-logged : (a0 : CAcc Msg Out St Code) (d : Deadline Msg) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_fire_due cfg sh cp act read k hm d s)
+  unfolding a_fire_due
+  fire-due-logged a0 d s h =
+      cond-logged a0 (a_took cfg sh cp act read k hm d.worker d.msg s)
+        (a_inject cfg sh cp act read k hm d.worker d.msg s)
+        (record (a_inject cfg sh cp act read k hm d.worker d.msg s) { deadlines = s.deadlines ++ [ d ] })
+        (op-logged a0 (c_op_inject cfg.rid d.worker d.msg) s h)
+        (op-logged a0 (c_op_inject cfg.rid d.worker d.msg) s h)
+
+  fire-one-logged : (a0 : CAcc Msg Out St Code) (d : Deadline Msg) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_fire_one cfg sh cp act read k hm d s)
+  unfolding a_fire_one
+  fire-one-logged a0 d s h =
+      cond-logged a0 (a_live s d.worker d.gen)
+        (cond (ltb s.acc.st.now d.due)
+          (record s { deadlines = s.deadlines ++ [ d ] })
+          (a_fire_due cfg sh cp act read k hm d s))
+        s
+        (cond-logged a0 (ltb s.acc.st.now d.due)
+          (record s { deadlines = s.deadlines ++ [ d ] })
+          (a_fire_due cfg sh cp act read k hm d s)
+          h (fire-due-logged a0 d s h))
+        h
+
+  fire-each-logged : (a0 : CAcc Msg Out St Code) (ds : List (Deadline Msg)) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_fire_each cfg sh cp act read k hm ds s)
+  unfolding a_fire_each
+  fire-each-logged a0 [] s h = h
+  fire-each-logged a0 (d ∷ ds) s h =
+      fire-each-logged a0 ds (a_fire_one cfg sh cp act read k hm d s) (fire-one-logged a0 d s h)
+
+  reply-one-logged : (a0 : CAcc Msg Out St Code) (r : Reply Msg) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_reply_one cfg sh cp act read k hm r s)
+  unfolding a_reply_one
+  reply-one-logged a0 r s h =
+      cond-logged a0 (a_live s r.worker r.gen)
+        (cond (a_took cfg sh cp act read k hm r.worker r.msg s)
+          (a_inject cfg sh cp act read k hm r.worker r.msg s)
+          (record (a_inject cfg sh cp act read k hm r.worker r.msg s) { waiting = s.waiting ++ [ r ] }))
+        (record s { discarded = s.discarded ++ [ r ] })
+        (cond-logged a0 (a_took cfg sh cp act read k hm r.worker r.msg s)
+          (a_inject cfg sh cp act read k hm r.worker r.msg s)
+          (record (a_inject cfg sh cp act read k hm r.worker r.msg s) { waiting = s.waiting ++ [ r ] })
+          (op-logged a0 (c_op_inject cfg.rid r.worker r.msg) s h)
+          (op-logged a0 (c_op_inject cfg.rid r.worker r.msg) s h))
+        h
+
+  reply-each-logged : (a0 : CAcc Msg Out St Code) (rs : List (Reply Msg)) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_reply_each cfg sh cp act read k hm rs s)
+  unfolding a_reply_each
+  reply-each-logged a0 [] s h = h
+  reply-each-logged a0 (r ∷ rs) s h =
+      reply-each-logged a0 rs (a_reply_one cfg sh cp act read k hm r s) (reply-one-logged a0 r s h)
+
+  hold-logged : (a0 : CAcc Msg Out St Code) (i : Inbound Msg) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_hold cfg sh cp act read k hm i s)
+  unfolding a_hold
+  hold-logged a0 i s h =
+      cond-logged a0 (ltb (length s.held) hm)
+        (record s { held = s.held ++ [ i ] }) (record s { dropped = suc s.dropped }) h h
+
+  take-by-logged : (a0 : CAcc Msg Out St Code) (p : Policy) (i : Inbound Msg) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_take_by cfg sh cp act read k hm p i s)
+  unfolding a_take_by
+  take-by-logged a0 keep i s h = hold-logged a0 i s h
+  take-by-logged a0 latest i s h = hold-logged a0 i (record s { held = a_others i.key s.held }) h
+  take-by-logged a0 drop i s h =
+      cond-logged a0 (a_took cfg sh cp act read k hm i.worker i.msg s)
+        (a_inject cfg sh cp act read k hm i.worker i.msg s)
+        (record (a_inject cfg sh cp act read k hm i.worker i.msg s) { dropped = suc s.dropped })
+        (op-logged a0 (c_op_inject cfg.rid i.worker i.msg) s h)
+        (op-logged a0 (c_op_inject cfg.rid i.worker i.msg) s h)
+
+  take-each-logged : (a0 : CAcc Msg Out St Code) (is : List (Inbound Msg)) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_take_each cfg sh cp act read k hm is s)
+  unfolding a_take_each
+  take-each-logged a0 [] s h = h
+  take-each-logged a0 (i ∷ is) s h =
+      take-each-logged a0 is (a_take_by cfg sh cp act read k hm i.policy i s) (take-by-logged a0 i.policy i s h)
+
+  flush-one-logged : (a0 : CAcc Msg Out St Code) (i : Inbound Msg) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_flush_one cfg sh cp act read k hm i s)
+  unfolding a_flush_one
+  flush-one-logged a0 i s h =
+      cond-logged a0 (a_took cfg sh cp act read k hm i.worker i.msg s)
+        (a_inject cfg sh cp act read k hm i.worker i.msg s)
+        (record (a_inject cfg sh cp act read k hm i.worker i.msg s) { held = s.held ++ [ i ] })
+        (op-logged a0 (c_op_inject cfg.rid i.worker i.msg) s h)
+        (op-logged a0 (c_op_inject cfg.rid i.worker i.msg) s h)
+
+  flush-each-logged : (a0 : CAcc Msg Out St Code) (is : List (Inbound Msg)) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_flush_each cfg sh cp act read k hm is s)
+  unfolding a_flush_each
+  flush-each-logged a0 [] s h = h
+  flush-each-logged a0 (i ∷ is) s h =
+      flush-each-logged a0 is (a_flush_one cfg sh cp act read k hm i s) (flush-one-logged a0 i s h)
+
+  ticks-logged : (a0 : CAcc Msg Out St Code) (n : ℕ) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_ticks cfg sh cp act read k hm n s)
+  unfolding a_ticks
+  ticks-logged a0 zero s h = h
+  ticks-logged a0 (suc n) s h =
+      cond-logged a0 (a_busy (a_told cfg sh cp act read k hm (c_op_tick act) s))
+        (a_ticks cfg sh cp act read k hm n (a_op cfg sh cp act read k hm (c_op_tick act) s))
+        (a_op cfg sh cp act read k hm (c_op_tick act) s)
+        (ticks-logged a0 n (a_op cfg sh cp act read k hm (c_op_tick act) s) (op-logged a0 (c_op_tick act) s h))
+        (op-logged a0 (c_op_tick act) s h)
+
+  read-one-logged : (a0 : CAcc Msg Out St Code) (q : Ask Msg Out) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_read_one cfg sh cp act read k hm q s)
+  unfolding a_read_one
+  read-one-logged a0 (ask_deadline d) s h = h
+  read-one-logged a0 (ask_out o) s h = h
+
+  read-each-logged : (a0 : CAcc Msg Out St Code) (os : List Out) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_read_each cfg sh cp act read k hm os s)
+  unfolding a_read_each
+  read-each-logged a0 [] s h = h
+  read-each-logged a0 (o ∷ os) s h =
+      read-each-logged a0 os (a_read_one cfg sh cp act read k hm (read o) s) (read-one-logged a0 (read o) s h)
+
+  pub round-logged : (a0 : CAcc Msg Out St Code) (r : Round Msg) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_round cfg sh cp act read k hm r s)
+  round-logged a0 r s h =
+      read-each-logged a0
+        (a_outs (a_told cfg sh cp act read k hm c_op_drain
+          (a_ticks cfg sh cp act read k hm k (a_flush cfg sh cp act read k hm (a_take_each cfg sh cp act read k hm r.inbound
+            (a_replies cfg sh cp act read k hm r.replies (a_fire cfg sh cp act read k hm
+              (a_op cfg sh cp act read k hm (c_op_advance r.dt) s))))))))
+        (a_op cfg sh cp act read k hm c_op_drain
+          (a_ticks cfg sh cp act read k hm k (a_flush cfg sh cp act read k hm (a_take_each cfg sh cp act read k hm r.inbound
+            (a_replies cfg sh cp act read k hm r.replies (a_fire cfg sh cp act read k hm
+              (a_op cfg sh cp act read k hm (c_op_advance r.dt) s)))))))
+        (op-logged a0 c_op_drain
+          (a_ticks cfg sh cp act read k hm k (a_flush cfg sh cp act read k hm (a_take_each cfg sh cp act read k hm r.inbound
+            (a_replies cfg sh cp act read k hm r.replies (a_fire cfg sh cp act read k hm
+              (a_op cfg sh cp act read k hm (c_op_advance r.dt) s))))))
+          (ticks-logged a0 k
+            (a_flush cfg sh cp act read k hm (a_take_each cfg sh cp act read k hm r.inbound
+              (a_replies cfg sh cp act read k hm r.replies (a_fire cfg sh cp act read k hm
+                (a_op cfg sh cp act read k hm (c_op_advance r.dt) s)))))
+            (flush-each-logged a0
+              (a_take_each cfg sh cp act read k hm r.inbound
+                (a_replies cfg sh cp act read k hm r.replies (a_fire cfg sh cp act read k hm
+                  (a_op cfg sh cp act read k hm (c_op_advance r.dt) s)))).held
+              (record (a_take_each cfg sh cp act read k hm r.inbound
+                (a_replies cfg sh cp act read k hm r.replies (a_fire cfg sh cp act read k hm
+                  (a_op cfg sh cp act read k hm (c_op_advance r.dt) s)))) { held = [] })
+              (take-each-logged a0 r.inbound
+                (a_replies cfg sh cp act read k hm r.replies (a_fire cfg sh cp act read k hm
+                  (a_op cfg sh cp act read k hm (c_op_advance r.dt) s)))
+                (reply-each-logged a0
+                  ((a_fire cfg sh cp act read k hm (a_op cfg sh cp act read k hm (c_op_advance r.dt) s)).waiting ++ r.replies)
+                  (record (a_fire cfg sh cp act read k hm (a_op cfg sh cp act read k hm (c_op_advance r.dt) s)) { waiting = [] })
+                  (fire-each-logged a0
+                    (a_op cfg sh cp act read k hm (c_op_advance r.dt) s).deadlines
+                    (record (a_op cfg sh cp act read k hm (c_op_advance r.dt) s) { deadlines = [] })
+                    (op-logged a0 (c_op_advance r.dt) s h)))))))
+
+  pub rounds-logged : (a0 : CAcc Msg Out St Code) (rs : List (Round Msg)) (s : AState Msg Out St Code)
+      → Logged a0 s → Logged a0 (a_rounds cfg sh cp act read k hm rs s)
+  unfolding a_rounds
+  rounds-logged a0 [] s h = h
+  rounds-logged a0 (r ∷ rs) s h = rounds-logged a0 rs (a_round cfg sh cp act read k hm r s) (round-logged a0 r s h)
+
+  -- T-22: after any rounds from a first state, the runtime is where the log
+  -- plays back to. A replay of the log goes through the same operations, so
+  -- it gives the same states, answers and observations (T-11); it hands
+  -- nothing to the outside, since only the adapter does that.
+  pub replay : (c0 : CState Msg Out St Code) (rs : List (Round Msg))
+      → (a_rounds cfg sh cp act read k hm rs (a_start c0)).acc
+        ≡ c_play cfg sh cp (a_rounds cfg sh cp act read k hm rs (a_start c0)).log (record { st = c0; log = [] })
+  unfolding c_play
+  replay c0 rs = rounds-logged (record { st = c0; log = [] }) rs (a_start c0) refl
+
+  -- ── T-20: deadlines ─────────────────────────────────────────────────────
+
+  -- a deadline that is not due stays in the table; nothing is injected
+  pub not-due : (d : Deadline Msg) (s : AState Msg Out St Code)
+      → a_live s d.worker d.gen ≡ true
+      → ltb s.acc.st.now d.due ≡ true
+      → a_fire_one cfg sh cp act read k hm d s ≡ record s { deadlines = s.deadlines ++ [ d ] }
+  unfolding a_fire_one
+  not-due d s h1 h2 =
+      cond-t (a_live s d.worker d.gen) h1
+      ∙ cond-t (ltb s.acc.st.now d.due) h2
+
+  -- a deadline of a generation that is not live is forgotten; nothing is
+  -- injected
+  pub ended-forgotten : (d : Deadline Msg) (s : AState Msg Out St Code)
+      → a_live s d.worker d.gen ≡ false
+      → a_fire_one cfg sh cp act read k hm d s ≡ s
+  unfolding a_fire_one
+  ended-forgotten d s h = cond-f (a_live s d.worker d.gen) h
+
+  -- ── T-21: the results of effects ────────────────────────────────────────
+
+  -- a reply for a generation that is not live is discarded and recorded
+  pub reply-ended : (r : Reply Msg) (s : AState Msg Out St Code)
+      → a_live s r.worker r.gen ≡ false
+      → a_reply_one cfg sh cp act read k hm r s ≡ record s { discarded = s.discarded ++ [ r ] }
+  unfolding a_reply_one
+  reply-ended r s h = cond-f (a_live s r.worker r.gen) h
+
+  cond-log : (b : Bool) (x y : AState Msg Out St Code) (l : List (COp Msg Out St Code))
+      → x.log ≡ l → y.log ≡ l → (cond b x y).log ≡ l
+  cond-log true x y l hx hy = hx
+  cond-log false x y l hx hy = hy
+
+  -- a reply for the live generation is injected into its worker, while that
+  -- generation is the live one
+  pub reply-live : (r : Reply Msg) (s : AState Msg Out St Code)
+      → a_live s r.worker r.gen ≡ true
+      → (a_reply_one cfg sh cp act read k hm r s).log ≡ s.log ++ [ c_op_inject cfg.rid r.worker r.msg ]
+  unfolding a_reply_one a_op
+  reply-live r s h =
+      ap (λ (t : AState Msg Out St Code). t.log) (cond-t (a_live s r.worker r.gen) h)
+      ∙ cond-log (a_took cfg sh cp act read k hm r.worker r.msg s)
+          (a_inject cfg sh cp act read k hm r.worker r.msg s)
+          (record (a_inject cfg sh cp act read k hm r.worker r.msg s) { waiting = s.waiting ++ [ r ] })
+          (s.log ++ [ c_op_inject cfg.rid r.worker r.msg ]) refl refl
+
+  -- ── T-23: the flow of inputs ────────────────────────────────────────────
+
+  hold-by : (i : Inbound Msg) (s : AState Msg Out St Code) (b : Bool) (e : ltb (length s.held) hm ≡ b)
+      → length (cond b (record s { held = s.held ++ [ i ] }) (record s { dropped = suc s.dropped })).held
+        + (cond b (record s { held = s.held ++ [ i ] }) (record s { dropped = suc s.dropped })).dropped
+        ≡ suc (length s.held + s.dropped)
+  hold-by i s true e = count-step (length (s.held ++ [ i ])) (length s.held) s.dropped (length-append s.held [ i ])
+  hold-by i s false e = count-suc (length s.held) s.dropped
+
+  -- an input that is to wait either waits or is counted: none is lost
+  pub hold-kept : (i : Inbound Msg) (s : AState Msg Out St Code)
+      → length (a_hold cfg sh cp act read k hm i s).held + (a_hold cfg sh cp act read k hm i s).dropped
+        ≡ suc (length s.held + s.dropped)
+  unfolding a_hold
+  hold-kept i s = hold-by i s (ltb (length s.held) hm) refl
+
+-- ── T-23: only the latest of a key waits ────────────────────────────────────
+
+-- how many waiting inputs of the key `k` have the policy `latest`
+unfoldable pub n_latest : {Msg : Type 0} → ℕ → List (Inbound Msg) → ℕ
+n_latest k [] = zero
+n_latest k (i ∷ l) = n_latest_one k i (n_latest k l)
+
+unfoldable pub n_latest_one : {Msg : Type 0} → ℕ → Inbound Msg → ℕ → ℕ
+n_latest_one k i n = cond (eqb k i.key) (n_of i.policy n) n
+
+unfoldable pub n_of : Policy → ℕ → ℕ
+n_of keep n = n
+n_of latest n = suc n
+n_of drop n = n
+
+mod _ {Msg : Type 0} where
+  keeps-none : (k : ℕ) (p : Policy) (i : Inbound Msg) (rest : List (Inbound Msg))
+      → eqb k i.key ≡ true → i.policy ≡ p → n_latest k rest ≡ zero
+      → n_latest k (a_keeps p i rest) ≡ zero
+  unfolding a_keeps n_latest n_latest_one n_of
+  keeps-none k keep i rest e ep h =
+      cond-t (eqb k i.key) e ∙ ap (λ (q : Policy). n_of q (n_latest k rest)) ep ∙ h
+  keeps-none k latest i rest e ep h = h
+  keeps-none k drop i rest e ep h =
+      cond-t (eqb k i.key) e ∙ ap (λ (q : Policy). n_of q (n_latest k rest)) ep ∙ h
+
+  others-step : (k : ℕ) (i : Inbound Msg) (rest : List (Inbound Msg)) → n_latest k rest ≡ zero
+      → (b : Bool) → eqb k i.key ≡ b
+      → n_latest k (cond b (a_keeps i.policy i rest) (i ∷ rest)) ≡ zero
+  unfolding n_latest n_latest_one
+  others-step k i rest h true e = keeps-none k i.policy i rest e refl h
+  others-step k i rest h false e = cond-f (eqb k i.key) e ∙ h
+
+  -- after an input of the key `k` with the policy `latest`, no other
+  -- waiting input of that key has that policy
+  pub others-none : (k : ℕ) (l : List (Inbound Msg)) → n_latest k (a_others k l) ≡ zero
+  unfolding a_others a_others_one n_latest
+  others-none k [] = refl
+  others-none k (i ∷ l) = others-step k i (a_others k l) (others-none k l) (eqb k i.key) refl
+
+mod _ {Msg Out St Code : Type 0} (cfg : Config) (sh : Shape) (cp : List ℕ → Option ℕ)
+    (act : CActors Msg Out St Code) (read : Out → Ask Msg Out) (k : ℕ) (hm : ℕ) where
+  cond-held : (b : Bool) (s : AState Msg Out St Code) (i : Inbound Msg)
+      → (cond b (record s { held = s.held ++ [ i ] }) (record s { dropped = suc s.dropped })).held
+        ≡ cond b (s.held ++ [ i ]) s.held
+  cond-held true s i = refl
+  cond-held false s i = refl
+
+  -- an input with the policy `latest` waits alone among those of its key
+  -- with that policy, or is counted if there is no room
+  pub latest-takes : (i : Inbound Msg) (s : AState Msg Out St Code)
+      → (a_take_by cfg sh cp act read k hm latest i s).held
+        ≡ cond (ltb (length (a_others i.key s.held)) hm) (a_others i.key s.held ++ [ i ]) (a_others i.key s.held)
+  unfolding a_take_by a_hold
+  latest-takes i s = cond-held (ltb (length (a_others i.key s.held)) hm) (record s { held = a_others i.key s.held }) i
