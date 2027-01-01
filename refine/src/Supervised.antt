@@ -450,16 +450,19 @@ t08 =
     ∷ (c_op_inject 0 1 2 ∷ (c_op_tick watcher ∷ (c_op_tick watcher
     ∷ (c_op_inject 0 1 3 ∷ [ c_op_tick watcher ])))))))
 
--- two restarts; at the third request the supervisor 1 ends, everything
--- below it is killed, and the root restarts it with its subtree
-pub t08-ends :
-    ends (run (cfgw [ 4, 4 ]) shn 2 2 t08).log
-    ≡ [ c_exited 1 0 (failed 7), c_decided 1 (c_a_worker 1) restart, c_restarted 1 1,
-        c_exited 1 1 (failed 7), c_decided 1 (c_a_worker 1) restart, c_restarted 1 2,
-        c_exited 1 2 (failed 7), c_decided 1 (c_a_worker 1) escalate,
-        c_exited 1 3 shutdown, c_exited 0 0 shutdown, c_sup_exited 1,
-        c_decided 0 (c_a_sup 1) restart,
-        c_restarted 0 1, c_restarted 1 3, c_sup_restarted 1 ]
+-- two restarts; at the third request the supervisor 1 ends, the rest of its
+-- subtree (the worker 0) is killed, and the root restarts it with its
+-- subtree
+abbrev pub t08_ends : List (CObs ℕ)
+t08_ends = [
+    c_exited 1 0 (failed 7), c_decided 1 (c_a_worker 1) restart, c_restarted 1 1,
+    c_exited 1 1 (failed 7), c_decided 1 (c_a_worker 1) restart, c_restarted 1 2,
+    c_exited 1 2 (failed 7), c_decided 1 (c_a_worker 1) escalate,
+    c_exited 0 0 shutdown, c_sup_exited 1,
+    c_decided 0 (c_a_sup 1) restart,
+    c_restarted 0 1, c_restarted 1 3, c_sup_restarted 1 ]
+
+pub t08-ends : ends (run (cfgw [ 4, 4 ]) shn 2 2 t08).log ≡ t08_ends
 unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
     c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
@@ -481,7 +484,7 @@ t08-ends = refl
 
 -- T-09: no generation from before is left; both workers are new
 pub t09-gens :
-    [ (wk (run (cfgw [ 4, 4 ]) shn 2 2 t08) 0).gen, (wk (run (cfgw [ 4, 4 ]) shn 2 2 t08) 1).gen ] ≡ [ 1, 4 ]
+    [ (wk (run (cfgw [ 4, 4 ]) shn 2 2 t08) 0).gen, (wk (run (cfgw [ 4, 4 ]) shn 2 2 t08) 1).gen ] ≡ [ 1, 3 ]
 unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
     c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
@@ -531,7 +534,12 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     is_step_result is_stopping
 t18-history = refl
 
-pub t18-gen : (wk (run (cfgw [ 4, 4 ]) shn 2 2 t18) 1).gen ≡ 6
+-- the worker 1 fails twice more in the same window, and both times it is
+-- restarted
+pub t18-ends :
+    ends (run (cfgw [ 4, 4 ]) shn 2 2 t18).log
+    ≡ t08_ends ++ [ c_exited 1 3 (failed 7), c_decided 1 (c_a_worker 1) restart, c_restarted 1 4,
+                    c_exited 1 4 (failed 7), c_decided 1 (c_a_worker 1) restart, c_restarted 1 5 ]
 unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
     c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
@@ -549,7 +557,7 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
     is_stopped wants is_live pos choose fits fits_step outcome is_init_result
     is_step_result is_stopping
-t18-gen = refl
+t18-ends = refl
 
 -- ── T-14: a child whose init always fails ───────────────────────────────────
 
