@@ -1,0 +1,647 @@
+-- The sample of docs/design.md, section 12.2.1: a system that reacts to
+-- events from outside, run by the host adapter (Adapter.antt).
+--
+-- This is what the Rattle sample (runtime/samples/sensors) computes: its
+-- actors are the ones here (`s_actors`), its `read` is `s_read`, and the
+-- contract of its scripted run says that the adapter's state, at the end of
+-- the rounds below, is `sensors_run`. What that state is, is computed here:
+-- each test holds by `refl`. The shell (runtime/netshell) runs the same
+-- actors on real inputs: a connection, a child process and the clock.
+--
+-- The tree. The root supervisor 0 has the supervisor 1, the supervisor 2,
+-- two watchers (the places 2 and 3) and the controller (the place 4). The
+-- supervisor 1 has the connection actor (the place 0); the supervisor 2 has
+-- the actor of the child process (the place 1).
+--
+-- - The connection actor and the child process actor are the same actor.
+--   A generation begins with `m_start` (the shell hands it in when it sees
+--   the generation's init end), and answers with the effect `o_open`: the
+--   shell opens the connection (place 0) or starts the child process (place
+--   1). The generation 0 opens at once; a later generation first asks for a
+--   deadline (`o_wait`), `s_backoff` after the time in `m_start`, and opens
+--   when it comes (`m_retry`). The shell hands in what happened to it as the
+--   result of the effect, for that generation: `m_up`, or `m_lost` with a
+--   code. At `m_lost` the actor fails, and its supervisor restarts it within
+--   its budget (3 in a window of 1000); past that, the supervisor escalates.
+--   The shell keeps no policy of its own: how often and how soon it opens
+--   again is what the tree and these actors say.
+-- - Readings come with a key (the sensor), by the policy `latest`: of the
+--   readings of a key that wait, only the last is handed in. A watcher (one a
+--   key) keeps the last value; when a value reaches `s_threshold` from below,
+--   it tells the controller (`m_alert`).
+-- - The controller hands out a command with an effect id (its place, its
+--   generation and a number in the generation) and asks for a deadline,
+--   `s_timeout` after the reading. A result first gives `o_done`; the
+--   deadline first gives `o_cancel`, and a result after that is ignored.
+-- - If the controller fails and is restarted, a result for the old
+--   generation is not handed to the new one: the adapter discards it. Its
+--   deadlines are forgotten.
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+from uar.Uar.Host use InitAnswer, StepAnswer, answer_fail, answer_next, answer_ok
+from uar.Uar.Io use fits, fits_step, is_init_result, is_step_result, outcome
+from uar.Uar.Running use is_stopping
+from uar.Uar.Types use Stage, choose, classify, created, escalate, failed, initializing, is_live,
+    is_none, is_running_stage, is_stopped, permanent, pos, ready, restart, running, wants
+from uar_refine.Actors use CActors, CCall, c_apply, c_begins, c_body, c_call_emit, c_call_input,
+    c_call_send, c_init_result, c_reply, c_run, c_step_result, c_tick, c_tick_inputs, c_tick_out
+from uar_refine.Adapter use AState, Ask, Inbound, Reply, Round, a_busy, a_fire_due, a_fire_each,
+    a_fire_one, a_flush_each, a_flush_one, a_gen_of, a_hold, a_is, a_keeps, a_op, a_others,
+    a_others_one, a_outs, a_read_each, a_read_one, a_reply_each, a_reply_one, a_round, a_rounds,
+    a_sent_ok, a_start, a_take_by, a_take_each, a_taken, a_ticks, ask_deadline, ask_out, keep, latest
+from uar_refine.Declared use c_copies, c_start
+from uar_refine.Escalate use c_climb, c_decide, c_kill_subtree, c_kill_with, c_live_below, c_lower,
+    c_lower_from, c_notify_all, c_say_decided, c_say_sup_exited, c_terminate
+from uar_refine.Kernel use CLife, CObs, Config, c_live, c_none, c_of_down, c_of_init, c_of_msg, c_runtime_stopped, c_step_began,
+    c_step_ended, c_a_sup, c_a_worker, c_addr, c_dead, c_decided, c_deliver,
+    c_deliver_life, c_deliver_live, c_deliver_phase, c_downs, c_end_down, c_end_generation,
+    c_end_if_live, c_end_list, c_enqueue, c_exited, c_gen_ok, c_halt, c_has, c_is_live, c_miss,
+    c_remove, c_restarted, c_stop, c_sup_exited, c_sup_restarted, c_wake, countdown
+from uar_refine.Operate use c_after, c_answers, c_operate, c_perform, c_play
+from uar_refine.Ops use c_adv_out, c_adv_result, c_advance, c_drain, c_fresh, c_halt_if_stopping,
+    c_idle, c_inject, c_injected, c_shut_out, c_shut_result, c_shutdown
+from uar_refine.Policy use c_decision, c_do_restart, c_node_mode, c_policy, c_recent, c_start_node
+from uar_refine.Restart use c_empties, c_raise, c_raise_from, c_say_sup_restarted, c_start_below,
+    c_start_subtree, c_start_worker, c_unless_stopped
+from uar_refine.Tick use CEvent, c_allowed, c_allowed_life, c_begin_life, c_begin_pick,
+    c_begin_ready, c_begin_slot, c_better, c_ctx_emit, c_ctx_send, c_down, c_end_active, c_end_phase,
+    c_end_stopping, c_first, c_has_pending, c_in_step_of, c_is_running, c_least_slot, c_message,
+    c_next_event, c_put_life, c_settle, c_settle_life, c_sidle, c_step, c_tick_begin, c_tick_end,
+    c_tick_end_at, c_tick_end_of
+from uar_refine.Watch use Shape, c_notify, c_notify_each, c_notify_life, c_notify_one, c_notify_slot,
+    c_put_slot, c_with_slot, upto
+from uar_refine.Supervised use ends
+
+-- ── Messages, outputs and the state ─────────────────────────────────────────
+
+-- Messages. To the connection and child process actor: a generation begins
+-- (its number and the logical time), the deadline to open again (the
+-- generation), the connection or process is up, it is lost (a code). To a
+-- watcher: a reading (key, value, the logical time it came). To the
+-- controller: an alert (key, value, time), the result of a command (its
+-- number, a value), the deadline of a command (its number). To any: fail.
+pub data SMsg : Type 0 where
+  m_start : ℕ → ℕ → SMsg
+  m_retry : ℕ → SMsg
+  m_up : SMsg
+  m_lost : ℕ → SMsg
+  m_reading : ℕ → ℕ → ℕ → SMsg
+  m_alert : ℕ → ℕ → ℕ → SMsg
+  m_result : ℕ → ℕ → SMsg
+  m_timeout : ℕ → SMsg
+  m_crash : SMsg
+
+-- Outputs. Each has the place w and the generation g of the actor that
+-- handed it out: a deadline to open again (at the time `due`); open (an
+-- effect); it is up; a command (an effect, with the effect id (w, g, s), for
+-- the key and the value); the deadline of the command s; the command s is
+-- done (with the result's value); the command s is cancelled (an effect).
+pub data SOut : Type 0 where
+  o_wait : ℕ → ℕ → ℕ → SOut
+  o_open : ℕ → ℕ → SOut
+  o_linked : ℕ → ℕ → SOut
+  o_command : ℕ → ℕ → ℕ → ℕ → ℕ → SOut
+  o_timer : ℕ → ℕ → ℕ → ℕ → SOut
+  o_done : ℕ → ℕ → ℕ → ℕ → SOut
+  o_cancel : ℕ → ℕ → ℕ → SOut
+
+-- a command that waits for its result: its number and its key
+pub record SPend : Type 0 where
+  pub seq : ℕ
+  pub key : ℕ
+
+-- The state of each actor: the generation from init; the controller's next
+-- command number and its commands that wait; a watcher's last value and
+-- whether it is at or above the threshold.
+pub record SSt : Type 0 where
+  pub gen : ℕ
+  pub seq : ℕ
+  pub high : Bool
+  pub last : ℕ
+  pub pending : List SPend
+
+-- ── Numbers of the sample ───────────────────────────────────────────────────
+
+-- the places
+abbrev pub s_link : ℕ
+s_link = 0
+
+abbrev pub s_proc : ℕ
+s_proc = 1
+
+abbrev pub s_controller : ℕ
+s_controller = 4
+
+-- a watcher's key is its place less 2
+abbrev pub s_watcher : ℕ → ℕ
+s_watcher k = k + 2
+
+abbrev pub s_threshold : ℕ
+s_threshold = 100
+
+-- how long the controller waits for a result (200 ms)
+abbrev pub s_timeout : ℕ
+s_timeout = 200
+
+-- how long a generation g waits before it opens: 0 for the first, then 20
+-- more for each, up to 100 (in units of 1 ms)
+abbrev pub s_backoff : ℕ → ℕ
+s_backoff g =
+    cond (eqb g 0) 0
+      (cond (eqb g 1) 20 (cond (eqb g 2) 40 (cond (eqb g 3) 60 (cond (eqb g 4) 80 100))))
+
+-- a time after `t`, which stays `t` near the top of the machine numbers
+abbrev pub s_later : ℕ → ℕ → ℕ
+s_later t d = cond (ltb t 18446744073709551415) (t + d) t
+
+abbrev pub s_bump : ℕ → ℕ
+s_bump s = cond (ltb s 18446744073709551615) (s + 1) s
+
+-- ── The actors ──────────────────────────────────────────────────────────────
+
+abbrev pub s_init : ℕ → ℕ → InitAnswer SSt ℕ
+s_init w g = answer_ok (record { gen = g; seq = 0; high = false; last = 0; pending = [] })
+
+-- The connection and child process actor.
+abbrev pub s_begin : ℕ → ℕ → ℕ → List (CCall SMsg SOut)
+s_begin w g t = cond (eqb g 0) [ c_call_emit (o_open w g) ] [ c_call_emit (o_wait w g (s_later t (s_backoff g))) ]
+
+abbrev pub s_conn : ℕ → SSt → SMsg → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_conn w st (m_start g t) = (cond (eqb g st.gen) (s_begin w st.gen t) [], answer_next st)
+s_conn w st (m_retry g) = ([ c_call_emit (o_open w st.gen) ], answer_next st)
+s_conn w st m_up = ([ c_call_emit (o_linked w st.gen) ], answer_next st)
+s_conn w st (m_lost c) = ([], answer_fail c)
+s_conn w st (m_reading k v t) = ([], answer_next st)
+s_conn w st (m_alert k v t) = ([], answer_next st)
+s_conn w st (m_result s v) = ([], answer_next st)
+s_conn w st (m_timeout s) = ([], answer_next st)
+s_conn w st m_crash = ([], answer_fail 1)
+
+-- A watcher. At or above the threshold after being below, it alerts the
+-- controller; below the threshold, it is below again.
+abbrev pub s_seen : ℕ → SSt → ℕ → ℕ → ℕ → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_seen w st k v t =
+    cond (ltb v s_threshold)
+      ([], answer_next (record st { high = false; last = v }))
+      (cond st.high
+        ([], answer_next (record st { last = v }))
+        ([ c_call_send (c_addr 0 s_controller) (m_alert k v t) ], answer_next (record st { high = true; last = v })))
+
+abbrev pub s_watch : ℕ → SSt → SMsg → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_watch w st (m_start g t) = ([], answer_next st)
+s_watch w st (m_retry g) = ([], answer_next st)
+s_watch w st m_up = ([], answer_next st)
+s_watch w st (m_lost c) = ([], answer_next st)
+s_watch w st (m_reading k v t) = s_seen w st k v t
+s_watch w st (m_alert k v t) = ([], answer_next st)
+s_watch w st (m_result s v) = ([], answer_next st)
+s_watch w st (m_timeout s) = ([], answer_next st)
+s_watch w st m_crash = ([], answer_fail 1)
+
+-- Take the command `s` out of those that wait, if it is there.
+abbrev pub s_keep : SPend → Bool × List SPend → Bool × List SPend
+s_keep p r = (r.0, p ∷ r.1)
+
+unfoldable pub s_take : ℕ → List SPend → Bool × List SPend
+s_take s [] = (false, [])
+s_take s (p ∷ l) = cond (eqb p.seq s) (true, l) (s_keep p (s_take s l))
+
+abbrev pub s_result : ℕ → SSt → ℕ → ℕ → Bool × List SPend → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_result w st s v f =
+    cond f.0 ([ c_call_emit (o_done w st.gen s v) ], answer_next (record st { pending = f.1 }))
+      ([], answer_next (record st { pending = f.1 }))
+
+abbrev pub s_expired : ℕ → SSt → ℕ → Bool × List SPend → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_expired w st s f =
+    cond f.0 ([ c_call_emit (o_cancel w st.gen s) ], answer_next (record st { pending = f.1 }))
+      ([], answer_next (record st { pending = f.1 }))
+
+-- The controller.
+abbrev pub s_command : ℕ → SSt → ℕ → ℕ → ℕ → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_command w st k v t =
+    ([ c_call_emit (o_command w st.gen st.seq k v), c_call_emit (o_timer w st.gen st.seq (s_later t s_timeout)) ],
+     answer_next (record st { seq = s_bump st.seq; pending = st.pending ++ [ record { seq = st.seq; key = k } ] }))
+
+abbrev pub s_control : ℕ → SSt → SMsg → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_control w st (m_start g t) = ([], answer_next st)
+s_control w st (m_retry g) = ([], answer_next st)
+s_control w st m_up = ([], answer_next st)
+s_control w st (m_lost c) = ([], answer_next st)
+s_control w st (m_reading k v t) = ([], answer_next st)
+s_control w st (m_alert k v t) = s_command w st k v t
+s_control w st (m_result s v) = s_result w st s v (s_take s st.pending)
+s_control w st (m_timeout s) = s_expired w st s (s_take s st.pending)
+s_control w st m_crash = ([], answer_fail 1)
+
+-- each place runs its role: the places 0 and 1 the connection actor, 2 and
+-- 3 a watcher, the others the controller
+abbrev pub s_on : ℕ → SSt → SMsg → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_on w st m = cond (ltb w 2) (s_conn w st m) (cond (ltb w 4) (s_watch w st m) (s_control w st m))
+
+abbrev pub s_step : ℕ → SSt → CEvent SMsg ℕ → List (CCall SMsg SOut) × StepAnswer SSt ℕ
+s_step w st (c_message m) = s_on w st m
+s_step w st (c_down x g r) = ([], answer_next st)
+
+abbrev pub s_actors : CActors SMsg SOut SSt ℕ
+s_actors = record { on_init = s_init; on_step = s_step }
+
+-- The deadlines go into the adapter's table, for the generation that asked;
+-- the rest goes outside.
+abbrev pub s_read : SOut → Ask SMsg SOut
+s_read (o_wait w g d) = ask_deadline (record { worker = w; gen = g; due = d; msg = m_retry g })
+s_read (o_open w g) = ask_out (o_open w g)
+s_read (o_linked w g) = ask_out (o_linked w g)
+s_read (o_command w g s k v) = ask_out (o_command w g s k v)
+s_read (o_timer w g s d) = ask_deadline (record { worker = w; gen = g; due = d; msg = m_timeout s })
+s_read (o_done w g s v) = ask_out (o_done w g s v)
+s_read (o_cancel w g s) = ask_out (o_cancel w g s)
+
+-- the outputs that the shell hands to the effects (and also writes out)
+abbrev pub s_is_effect : SOut → Bool
+s_is_effect (o_wait w g d) = false
+s_is_effect (o_open w g) = true
+s_is_effect (o_linked w g) = false
+s_is_effect (o_command w g s k v) = true
+s_is_effect (o_timer w g s d) = false
+s_is_effect (o_done w g s v) = false
+s_is_effect (o_cancel w g s) = true
+
+-- ── The tree ────────────────────────────────────────────────────────────────
+
+-- The numbers, the time and the generations are bounded by 2^62. The
+-- mailboxes hold 4 (the connection and child process actors), 2 (the
+-- watchers) and 8 (the controller). The supervisors 1 and 2 may restart 3
+-- times in a window of 1000 (1 s); the root 2 times in 60000 (1 minute).
+-- The outbox holds 64.
+abbrev pub s_max : ℕ
+s_max = 4611686018427387904
+
+abbrev pub scfg : Config
+scfg = record { rid = 0; caps = [ 4, 4, 2, 2, 8 ]; seq_max = s_max; time_max = s_max }
+
+abbrev pub sshape : Shape
+sshape = record {
+  watches = [ [], [], [], [], [] ];
+  gen_max = s_max;
+  parents = [ 1, 2, 0, 0, 0 ];
+  ancestors = [ [], [ 0 ], [ 0 ] ];
+  worker_modes = [ permanent, permanent, permanent, permanent, permanent ];
+  sup_modes = [ permanent, permanent, permanent ];
+  max_restarts = [ 2, 3, 3 ];
+  windows = [ 60000, 1000, 1000 ];
+  k_out = 64
+}
+
+-- at most 256 ticks a round, and 64 inputs that wait
+abbrev pub s_ticks : ℕ
+s_ticks = 256
+
+abbrev pub s_hold : ℕ
+s_hold = 64
+
+-- one round of the adapter, for this sample
+abbrev pub s_round : Round SMsg → AState SMsg SOut SSt ℕ → AState SMsg SOut SSt ℕ
+s_round r s = a_round scfg sshape c_first s_actors s_read s_ticks s_hold r s
+
+-- ── The scripted run ────────────────────────────────────────────────────────
+
+-- an input that must not be lost (the policy `keep`)
+abbrev pub s_kept : ℕ → SMsg → Inbound SMsg
+s_kept w m = record { policy = keep; key = 0; worker = w; msg = m }
+
+-- a reading of the key k at the time t (the policy `latest`, by the key)
+abbrev pub s_reading : ℕ → ℕ → ℕ → Inbound SMsg
+s_reading k v t = record { policy = latest; key = k; worker = s_watcher k; msg = m_reading k v t }
+
+abbrev pub s_reply : ℕ → ℕ → SMsg → Reply SMsg
+s_reply w g m = record { worker = w; gen = g; msg = m }
+
+abbrev pub s_round_of : ℕ → List (Reply SMsg) → List (Inbound SMsg) → Round SMsg
+s_round_of dt rs is = record { dt = dt; replies = rs; inbound = is }
+
+-- The rounds, with the logical time after each in brackets.
+--  0 [0]    the inits;
+--  1 [0]    the shell hands in `m_start` to the first generations of the
+--           places 0 and 1, which open;
+--  2 [5]    both are up; a burst of readings of the key 0 (40, 120, 130),
+--           and 20 for the key 1: only 130 reaches the watcher 0, which
+--           alerts; the controller hands out the command 0;
+--  3 [15]   the result of the command 0 comes: done; the key 1 reads 150:
+--           the command 1;
+--  4 [215]  the deadlines of the commands 0 and 1 come, and then the result
+--           of the command 1: the command 1 is cancelled, its result and
+--           the deadline of the command 0 are ignored;
+--  5 [220]  the key 0 reads 50 (below);
+--  6 [225]  the key 0 reads 170: the command 2;
+--  7 [230]  the controller fails; the root restarts it (generation 1);
+--  8 [235]  the result of the command 2 comes for the generation 0: it is
+--           discarded;
+--  9 [435]  the deadline of the command 2 passes, and is forgotten; the
+--           key 1 reads 40 (below);
+-- 10 [440]  the key 1 reads 190: the generation 1's command 0;
+-- 11 [445]  its result: done;
+-- 12 [450]  the connection is lost: the supervisor 1 restarts the place 0
+--           (generation 1);
+-- 13 [450]  `m_start` for the generation 1, which asks to wait 20;
+-- 14 [470]  the deadline: it opens;
+-- 15 [475]  lost again: generation 2;
+-- 16 [480]  lost again: generation 3;
+-- 17 [485]  lost again: the supervisor 1 has spent its budget (3 in 1000)
+--           and escalates; the root restarts the supervisor 1 and its
+--           subtree (the place 0 in generation 4);
+-- 18 [490]  lost again: in the new period of the supervisor 1, it restarts
+--           the place 0 (generation 5);
+-- 19 [495]  the child process of the place 1 exits with 3: the supervisor 2
+--           restarts the place 1 (generation 1).
+abbrev pub sr0 : Round SMsg
+sr0 = s_round_of 0 [] []
+
+abbrev pub sr1 : Round SMsg
+sr1 = s_round_of 0 [] [ s_kept 0 (m_start 0 0), s_kept 1 (m_start 0 0) ]
+
+abbrev pub sr2 : Round SMsg
+sr2 = s_round_of 5 [ s_reply 0 0 m_up, s_reply 1 0 m_up ] [ s_reading 0 40 5, s_reading 0 120 5, s_reading 0 130 5, s_reading 1 20 5 ]
+
+abbrev pub sr3 : Round SMsg
+sr3 = s_round_of 10 [ s_reply 4 0 (m_result 0 7) ] [ s_reading 1 150 15 ]
+
+abbrev pub sr4 : Round SMsg
+sr4 = s_round_of 200 [ s_reply 4 0 (m_result 1 8) ] []
+
+abbrev pub sr5 : Round SMsg
+sr5 = s_round_of 5 [] [ s_reading 0 50 220 ]
+
+abbrev pub sr6 : Round SMsg
+sr6 = s_round_of 5 [] [ s_reading 0 170 225 ]
+
+abbrev pub sr7 : Round SMsg
+sr7 = s_round_of 5 [] [ s_kept 4 m_crash ]
+
+abbrev pub sr8 : Round SMsg
+sr8 = s_round_of 5 [ s_reply 4 0 (m_result 2 9) ] []
+
+abbrev pub sr9 : Round SMsg
+sr9 = s_round_of 200 [] [ s_reading 1 40 435 ]
+
+abbrev pub sr10 : Round SMsg
+sr10 = s_round_of 5 [] [ s_reading 1 190 440 ]
+
+abbrev pub sr11 : Round SMsg
+sr11 = s_round_of 5 [ s_reply 4 1 (m_result 0 11) ] []
+
+abbrev pub sr12 : Round SMsg
+sr12 = s_round_of 5 [ s_reply 0 0 (m_lost 1) ] []
+
+abbrev pub sr13 : Round SMsg
+sr13 = s_round_of 0 [] [ s_kept 0 (m_start 1 450) ]
+
+abbrev pub sr14 : Round SMsg
+sr14 = s_round_of 20 [] []
+
+abbrev pub sr15 : Round SMsg
+sr15 = s_round_of 5 [ s_reply 0 1 (m_lost 2) ] []
+
+abbrev pub sr16 : Round SMsg
+sr16 = s_round_of 5 [ s_reply 0 2 (m_lost 2) ] []
+
+abbrev pub sr17 : Round SMsg
+sr17 = s_round_of 5 [ s_reply 0 3 (m_lost 2) ] []
+
+abbrev pub sr18 : Round SMsg
+sr18 = s_round_of 5 [ s_reply 0 4 (m_lost 2) ] []
+
+abbrev pub sr19 : Round SMsg
+sr19 = s_round_of 5 [ s_reply 1 0 (m_lost 3) ] []
+
+abbrev pub srounds : List (Round SMsg)
+srounds = [ sr0, sr1, sr2, sr3, sr4, sr5, sr6, sr7, sr8, sr9, sr10, sr11, sr12, sr13, sr14, sr15, sr16, sr17, sr18, sr19 ]
+
+-- the adapter after the rounds `rs`, from the first state of 5 workers and
+-- 3 supervisors
+abbrev pub sensors_after : List (Round SMsg) → AState SMsg SOut SSt ℕ
+sensors_after rs = a_rounds scfg sshape c_first s_actors s_read s_ticks s_hold rs (a_start (c_start 5 3))
+
+abbrev pub sensors_run : AState SMsg SOut SSt ℕ
+sensors_run = sensors_after srounds
+
+-- ── What the tests read ─────────────────────────────────────────────────────
+
+abbrev pub s_gen_of : AState SMsg SOut SSt ℕ → ℕ → ℕ
+s_gen_of s w = (get_or s.acc.st.workers w c_dead).gen
+
+-- how many messages the place w took (the steps that began with a message)
+abbrev pub s_took : ℕ → List (CObs ℕ) → ℕ
+s_took w [] = 0
+s_took w (c_step_began x g c_of_init ∷ l) = s_took w l
+s_took w (c_step_began x g (c_of_msg n) ∷ l) = cond (eqb x w) (s_took w l + 1) (s_took w l)
+s_took w (c_step_began x g (c_of_down n y h r) ∷ l) = s_took w l
+s_took w (c_step_ended x g o ∷ l) = s_took w l
+s_took w (c_exited x g r ∷ l) = s_took w l
+s_took w (c_decided x n d ∷ l) = s_took w l
+s_took w (c_sup_exited x ∷ l) = s_took w l
+s_took w (c_restarted x g ∷ l) = s_took w l
+s_took w (c_sup_restarted x ∷ l) = s_took w l
+s_took w (c_runtime_stopped r ∷ l) = s_took w l
+
+abbrev pub stage_last : Stage SSt → ℕ
+stage_last created = 0
+stage_last initializing = 0
+stage_last (ready st) = st.last
+stage_last running = 0
+
+abbrev pub life_last : CLife SMsg SSt ℕ → ℕ
+life_last c_none = 0
+life_last (c_live sg mb sl) = stage_last sg
+
+-- the last value of the watcher at the place w, between its steps
+abbrev pub s_last : AState SMsg SOut SSt ℕ → ℕ → ℕ
+s_last s w = life_last (get_or s.acc.st.workers w c_dead).life
+
+-- ── The run ─────────────────────────────────────────────────────────────────
+
+-- What goes outside, in order: the first generations open and are up; the
+-- command 0 (after the burst of the key 0, only 130 came) is done; the
+-- command 1 is cancelled (its deadline came first); the command 2 (of the
+-- controller's generation 0) has neither, since that generation ended; the
+-- generation 1's command 0 is done; the connection's generation 1 opens
+-- after its deadline. The generations 2 to 5 fail before they are started.
+pub sensors-sent :
+    sensors_run.sent
+    ≡ [ o_open 0 0, o_open 1 0, o_linked 0 0, o_linked 1 0, o_command 4 0 0 0 130, o_done 4 0 0 7,
+        o_command 4 0 1 1 150, o_cancel 4 0 1, o_command 4 0 2 0 170, o_command 4 1 0 1 190,
+        o_done 4 1 0 11, o_open 0 1 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping s_take
+sensors-sent = refl
+
+-- The result of the command 2, which came for the controller's generation 0
+-- after it had ended, was not handed to the generation 1: it was discarded.
+pub sensors-discarded : sensors_run.discarded ≡ [ s_reply 4 0 (m_result 2 9) ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping s_take
+sensors-discarded = refl
+
+-- Supervision: the controller fails and the root restarts it; the
+-- connection actor is lost four times: its supervisor restarts it three
+-- times (its budget is 3 in 1000), and then escalates; the root restarts the
+-- supervisor 1 and its subtree; in the new period, the supervisor 1 restarts
+-- it again; the child process actor is lost once and restarted.
+pub sensors-ends :
+    ends sensors_run.acc.log
+    ≡ [ c_exited 4 0 (failed 1), c_decided 0 (c_a_worker 4) restart, c_restarted 4 1,
+        c_exited 0 0 (failed 1), c_decided 1 (c_a_worker 0) restart, c_restarted 0 1,
+        c_exited 0 1 (failed 2), c_decided 1 (c_a_worker 0) restart, c_restarted 0 2,
+        c_exited 0 2 (failed 2), c_decided 1 (c_a_worker 0) restart, c_restarted 0 3,
+        c_exited 0 3 (failed 2), c_decided 1 (c_a_worker 0) escalate, c_sup_exited 1,
+        c_decided 0 (c_a_sup 1) restart, c_restarted 0 4, c_sup_restarted 1,
+        c_exited 0 4 (failed 2), c_decided 1 (c_a_worker 0) restart, c_restarted 0 5,
+        c_exited 1 0 (failed 3), c_decided 2 (c_a_worker 1) restart, c_restarted 1 1 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping s_take
+sensors-ends = refl
+
+-- nothing was dropped and nothing waits; one deadline is left (that of the
+-- controller's generation 1's command 0, due at 640, after the last round at
+-- 495); the generations at the end are 5, 1, 0, 0 and 1
+pub sensors-nothing-left :
+    [ sensors_run.dropped, length sensors_run.held, length sensors_run.waiting, length sensors_run.deadlines,
+      s_gen_of sensors_run 0, s_gen_of sensors_run 1, s_gen_of sensors_run 2, s_gen_of sensors_run 3,
+      s_gen_of sensors_run 4 ]
+    ≡ [ 0, 0, 0, 1, 5, 1, 0, 0, 1 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping s_take
+sensors-nothing-left = refl
+
+-- The burst: in the round 2, the watcher 0 (the place 2) takes one message,
+-- the last reading of its key (130), and nothing is dropped.
+pub sensors-burst :
+    [ s_took 2 (sensors_after [ sr0, sr1, sr2 ]).acc.log, (sensors_after [ sr0, sr1, sr2 ]).dropped,
+      s_last (sensors_after [ sr0, sr1, sr2 ]) 2 ]
+    ≡ [ 1, 0, 130 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping s_take
+sensors-burst = refl
+
+-- The deadline of the command 2 waits in the table after the round 7 (the
+-- controller fails in its ticks); in the round 8 its generation has ended,
+-- and it is forgotten.
+pub sensors-forgotten :
+    [ length (sensors_after [ sr0, sr1, sr2, sr3, sr4, sr5, sr6, sr7 ]).deadlines,
+      length (sensors_after [ sr0, sr1, sr2, sr3, sr4, sr5, sr6, sr7, sr8 ]).deadlines ]
+    ≡ [ 1, 0 ]
+unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
+    c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
+    c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
+    c_adv_result c_shut_result c_halt_if_stopping c_injected c_drain c_shutdown c_advance
+    c_inject upto c_with_slot c_put_slot c_notify_slot c_notify_life c_notify_one
+    c_notify_each c_notify c_empties c_start_worker c_raise_from c_raise c_start_below
+    c_unless_stopped c_say_sup_restarted c_start_subtree c_recent c_policy c_node_mode
+    c_decision c_start_node c_do_restart c_lower_from c_lower c_live_below c_notify_all
+    c_say_sup_exited c_kill_with c_kill_subtree c_say_decided c_climb c_decide c_terminate
+    c_sidle c_put_life c_better c_least_slot c_next_event c_begin_slot c_begin_ready c_first
+    c_begin_life c_begin_pick c_tick_begin c_is_running c_in_step_of c_ctx_send c_ctx_emit
+    c_has_pending c_settle_life c_settle c_end_active c_end_stopping c_end_phase c_allowed
+    c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
+    c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
+    c_after c_operate c_perform c_play c_answers a_sent_ok a_taken a_busy a_outs a_is
+    a_gen_of a_keeps a_others_one a_others a_op a_fire_due a_fire_one a_fire_each
+    a_reply_one a_reply_each a_hold a_take_by a_take_each a_flush_one a_flush_each a_ticks
+    a_read_one a_read_each a_rounds c_copies classify is_none is_running_stage is_stopped
+    wants is_live pos choose fits fits_step outcome is_init_result is_step_result
+    is_stopping s_take
+sensors-forgotten = refl
+

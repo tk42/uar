@@ -1,0 +1,14 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# 設計書 §12.2.1 のサンプル(外部イベントに反応するシステム、docs/phase5a.md §12)。契約は
+# refine/ の Sensors.antt に対して述べる。入出力はしない。それは殻(runtime/netshell)が行う。
+rattle_library(
+    name = "uar_sensors",
+    logic = "//uar/runtime/logic",
+    deps = [
+        "//library/std",
+        "//uar/runtime/adapter:uar_adapter",
+        "//uar/runtime/kernel:uar_kernel",
+        "//uar/runtime/wire:uar_wire",
+    ],
+)

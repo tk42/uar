@@ -1,0 +1,916 @@
+//! 設計書 §12.2.1 のサンプル: 外部イベントに反応するシステム(docs/phase5a.md §12)。
+//!
+//! アクターは refine/ の `Sensors.antt` の `s_actors` に、出力を読む関数は `s_read` に等しい。
+//! `Driver` はラウンドを行い、その契約は refine/ のアダプタの `a_round` である(設定はこの
+//! サンプルのもの)。`run_sensors` は、refine/ の筋書きのラウンドを最初の状態から行う total な
+//! 関数で、その結果は refine/ の `sensors_run` に等しい。`sensors_run` の値は refine/ で `refl`
+//! により計算してある。入出力はしない。それは殻(`runtime/netshell`)が行う。
+//!
+//! 木。根の Supervisor 0 の下に、Supervisor 1、Supervisor 2、見張り役2つ(位置 2 と 3)、判断役
+//! (位置 4)がある。Supervisor 1 の下に接続のアクター(位置 0)、Supervisor 2 の下に子プロセスの
+//! アクター(位置 1)がある。
+//!
+//! - 接続のアクターと子プロセスのアクターは同じアクターである。世代の始まりに `Start` を受け
+//!   (殻が、その世代の init の終わりを観測イベントで見て入れる)、効果 `Open` を出す。殻は、
+//!   位置 0 なら接続を開き、位置 1 なら子プロセスを起動する。世代 0 はすぐに開く。後の世代は、
+//!   `Start` の時刻から `backoff` だけ後の期限(`Wait`)を求め、それが来たら(`Retry`)開く。
+//!   殻は、何が起きたかを、その世代への効果の結果として入れる(`Up`、コード付きの `Lost`)。
+//!   `Lost` でアクターは失敗し、Supervisor が予算の範囲で再起動する。予算を越えればエスカレー
+//!   ションする。殻は方針を持たない。
+//! - 読みはキー付きで、置換の方針で届く。見張り役(キーごとに1つ)は、値がしきい値に下から
+//!   届いたら、判断役に知らせる(`Alert`)。
+//! - 判断役は、効果の識別子(位置、世代、世代の中の通し番号)を付けた指示(`Command`)を出し、
+//!   期限(`Timer`)を求める。結果が先なら `Done`、期限が先なら `Cancel` を出す。
+
+#![total]
+
+use std::marker::Model;
+use std::mem::replace;
+use uar_adapter::{Adapter, Ask, Deadline, Inbound, Policy, Reads, Reply, Round};
+use uar_kernel::{Actors, Call, Config, Dest, Event, InitAnswer, Kernel, Mode, Obs, Shape, StepAnswer};
+use uar_wire::{place_at, put_u64, put_u8, u64_at, u8_at};
+
+// ── メッセージ、出力、状態 ──────────────────────────────────────────────────
+
+/// メッセージ。
+#[derive(Clone, Copy)]
+pub enum SMsg {
+    Start(u64, u64),
+    Retry(u64),
+    Up,
+    Lost(u64),
+    Reading(u64, u64, u64),
+    Alert(u64, u64, u64),
+    Result(u64, u64),
+    Timeout(u64),
+    Crash,
+}
+
+impl Model for SMsg {
+    ghost Value = { specs.SMsg };
+    ghost Start = { λ g t. specs.m_start g t };
+    ghost Retry = { λ g. specs.m_retry g };
+    ghost Up = { specs.m_up };
+    ghost Lost = { λ c. specs.m_lost c };
+    ghost Reading = { λ k v t. specs.m_reading k v t };
+    ghost Alert = { λ k v t. specs.m_alert k v t };
+    ghost Result = { λ s v. specs.m_result s v };
+    ghost Timeout = { λ s. specs.m_timeout s };
+    ghost Crash = { specs.m_crash };
+}
+
+/// 出力。どれも、出したアクターの位置と世代を持つ。
+#[derive(Clone, Copy)]
+pub enum SOut {
+    Wait(usize, u64, u64),
+    Open(usize, u64),
+    Linked(usize, u64),
+    Command(usize, u64, u64, u64, u64),
+    Timer(usize, u64, u64, u64),
+    Done(usize, u64, u64, u64),
+    Cancel(usize, u64, u64),
+}
+
+impl Model for SOut {
+    ghost Value = { specs.SOut };
+    ghost Wait = { λ w g d. specs.o_wait w g d };
+    ghost Open = { λ w g. specs.o_open w g };
+    ghost Linked = { λ w g. specs.o_linked w g };
+    ghost Command = { λ w g s k v. specs.o_command w g s k v };
+    ghost Timer = { λ w g s d. specs.o_timer w g s d };
+    ghost Done = { λ w g s v. specs.o_done w g s v };
+    ghost Cancel = { λ w g s. specs.o_cancel w g s };
+}
+
+/// 結果を待っている指示: 通し番号とキー。
+#[derive(Clone, Copy)]
+pub struct SPend {
+    pub seq: u64,
+    pub key: u64,
+}
+
+impl Model for SPend {
+    ghost Value = { specs.SPend };
+    ghost SPend = { λ seq key. record { seq = seq; key = key } };
+}
+
+/// 状態: init で受け取った世代、判断役の次の通し番号と待っている指示、見張り役の最後の値と、
+/// しきい値以上か。
+#[derive(Drop)]
+pub struct SSt {
+    pub generation: u64,
+    pub seq: u64,
+    pub high: bool,
+    pub last: u64,
+    pub pending: Vec<SPend>,
+}
+
+impl Model for SSt {
+    ghost Value = { specs.SSt };
+    ghost SSt = {
+        λ generation seq high last pending.
+            record { gen = generation; seq = seq; high = high; last = last; pending = pending }
+    };
+}
+
+// ── 数 ──────────────────────────────────────────────────────────────────────
+
+/// しきい値。
+pub const THRESHOLD: u64 = 100;
+
+/// 判断役が結果を待つ論理時間(200 ミリ秒)。
+pub const TIMEOUT: u64 = 200;
+
+/// 世代 `g` が開く前に待つ論理時間(refine/ の s_backoff)。
+fn backoff(g: u64) -> u64
+    ensures { result ≡ specs.s_backoff g }
+{
+    if g == 0 {
+        0
+    } else if g == 1 {
+        20
+    } else if g == 2 {
+        40
+    } else if g == 3 {
+        60
+    } else if g == 4 {
+        80
+    } else {
+        100
+    }
+}
+
+/// `t` の `d` 後。機械の数の上端の近くでは `t` のまま(refine/ の s_later)。
+fn later(t: u64, d: u64) -> u64
+    requires { d ≤ 200 }
+    ensures { result ≡ specs.s_later t d }
+{
+    if t < 18446744073709551415 { t + d } else { t }
+}
+
+fn bump(s: u64) -> u64
+    ensures { result ≡ specs.s_bump s }
+{
+    if s < 18446744073709551615 { s + 1 } else { s }
+}
+
+// ── アクター ────────────────────────────────────────────────────────────────
+
+/// アクター。契約からは `specs.s_actors` に見える。出力を読む関数(`specs.s_read`)も与える。
+#[derive(Clone, Copy)]
+pub struct Sensors {}
+
+/// 世代の始まり(refine/ の s_begin)。世代 0 はすぐ開き、後の世代は待つ期限を求める。
+fn begin(w: usize, g: u64, t: u64) -> Vec<Call<SMsg, SOut>>
+    ensures { result ≡ specs.s_begin w g t }
+{
+    let mut calls = Vec::new();
+    if g == 0 {
+        calls.push(Call::Emit(SOut::Open(w, g)));
+    } else {
+        calls.push(Call::Emit(SOut::Wait(w, g, later(t, backoff(g)))));
+    }
+    calls
+}
+
+/// 接続と子プロセスのアクター(refine/ の s_conn)。
+fn conn(w: usize, st: SSt, m: SMsg) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>)
+    ensures { result ≡ specs.s_conn w st m }
+{
+    match m {
+        SMsg::Start(g, t) => {
+            if g == st.generation {
+                let calls = begin(w, st.generation, t);
+                (calls, StepAnswer::Next(st))
+            } else {
+                (Vec::new(), StepAnswer::Next(st))
+            }
+        }
+        SMsg::Retry(_) => {
+            let mut calls = Vec::new();
+            calls.push(Call::Emit(SOut::Open(w, st.generation)));
+            (calls, StepAnswer::Next(st))
+        }
+        SMsg::Up => {
+            let mut calls = Vec::new();
+            calls.push(Call::Emit(SOut::Linked(w, st.generation)));
+            (calls, StepAnswer::Next(st))
+        }
+        SMsg::Lost(c) => (Vec::new(), StepAnswer::Fail(c)),
+        SMsg::Reading(_, _, _) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Alert(_, _, _) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Result(_, _) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Timeout(_) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Crash => (Vec::new(), StepAnswer::Fail(1)),
+    }
+}
+
+/// 見張り役が読みを見る(refine/ の s_seen)。
+fn seen(w: usize, st: SSt, k: u64, v: u64, t: u64) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>)
+    ensures { result ≡ specs.s_seen w st k v t }
+{
+    let mut calls = Vec::new();
+    let mut st = st;
+    if v < THRESHOLD {
+        st.high = false;
+        st.last = v;
+        return (calls, StepAnswer::Next(st));
+    }
+    if st.high {
+        st.last = v;
+        return (calls, StepAnswer::Next(st));
+    }
+    calls.push(Call::Send(Dest::Addr(0, 4), SMsg::Alert(k, v, t)));
+    st.high = true;
+    st.last = v;
+    (calls, StepAnswer::Next(st))
+}
+
+/// 見張り役(refine/ の s_watch)。
+fn watch(w: usize, st: SSt, m: SMsg) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>)
+    ensures { result ≡ specs.s_watch w st m }
+{
+    match m {
+        SMsg::Reading(k, v, t) => seen(w, st, k, v, t),
+        SMsg::Crash => (Vec::new(), StepAnswer::Fail(1)),
+        SMsg::Start(_, _) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Retry(_) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Up => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Lost(_) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Alert(_, _, _) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Result(_, _) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Timeout(_) => (Vec::new(), StepAnswer::Next(st)),
+    }
+}
+
+/// 待っている指示から、通し番号 `s` のものを取り除く(refine/ の s_take)。あったかどうかも返す。
+fn take(s: u64, pending: Vec<SPend>) -> (bool, Vec<SPend>)
+    ensures { result ≡ specs.s_take s pending }
+{
+    let mut pending = pending;
+    match pending.get(0) {
+        None => return (false, pending),
+        Some(_) => {}
+    }
+    let p = pending.remove(0);
+    if p.seq == s {
+        return (true, pending);
+    }
+    let (found, rest) = take(s, pending);
+    let mut rest = rest;
+    rest.insert(0, p);
+    (found, rest)
+}
+
+/// 指示を出す(refine/ の s_command)。
+fn command(w: usize, st: SSt, k: u64, v: u64, t: u64) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>)
+    ensures { result ≡ specs.s_command w st k v t }
+{
+    let mut calls = Vec::new();
+    calls.push(Call::Emit(SOut::Command(w, st.generation, st.seq, k, v)));
+    calls.push(Call::Emit(SOut::Timer(w, st.generation, st.seq, later(t, TIMEOUT))));
+    let mut st = st;
+    let s = st.seq;
+    st.pending.push(SPend { seq: s, key: k });
+    st.seq = bump(s);
+    (calls, StepAnswer::Next(st))
+}
+
+/// 結果が来た(refine/ の s_result)。待っていた指示なら `Done` を出す。
+fn finished(w: usize, st: SSt, s: u64, v: u64) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>)
+    ensures { result ≡ specs.s_result w st s v (specs.s_take s st.pending) }
+{
+    let mut calls = Vec::new();
+    let mut st = st;
+    let pending = replace(&mut st.pending, Vec::new());
+    let (found, rest) = take(s, pending);
+    st.pending = rest;
+    if found {
+        calls.push(Call::Emit(SOut::Done(w, st.generation, s, v)));
+    }
+    (calls, StepAnswer::Next(st))
+}
+
+/// 期限が来た(refine/ の s_expired)。待っていた指示なら `Cancel` を出す。
+fn expired(w: usize, st: SSt, s: u64) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>)
+    ensures { result ≡ specs.s_expired w st s (specs.s_take s st.pending) }
+{
+    let mut calls = Vec::new();
+    let mut st = st;
+    let pending = replace(&mut st.pending, Vec::new());
+    let (found, rest) = take(s, pending);
+    st.pending = rest;
+    if found {
+        calls.push(Call::Emit(SOut::Cancel(w, st.generation, s)));
+    }
+    (calls, StepAnswer::Next(st))
+}
+
+/// 判断役(refine/ の s_control)。
+fn control(w: usize, st: SSt, m: SMsg) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>)
+    ensures { result ≡ specs.s_control w st m }
+{
+    match m {
+        SMsg::Alert(k, v, t) => command(w, st, k, v, t),
+        SMsg::Result(s, v) => finished(w, st, s, v),
+        SMsg::Timeout(s) => expired(w, st, s),
+        SMsg::Crash => (Vec::new(), StepAnswer::Fail(1)),
+        SMsg::Start(_, _) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Retry(_) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Up => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Lost(_) => (Vec::new(), StepAnswer::Next(st)),
+        SMsg::Reading(_, _, _) => (Vec::new(), StepAnswer::Next(st)),
+    }
+}
+
+/// 位置ごとの役割(refine/ の s_on)。位置 0 と 1 が接続と子プロセス、2 と 3 が見張り役、ほかが
+/// 判断役。
+fn on(w: usize, st: SSt, m: SMsg) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>)
+    ensures { result ≡ specs.s_on w st m }
+{
+    if w < 2 {
+        conn(w, st, m)
+    } else if w < 4 {
+        watch(w, st, m)
+    } else {
+        control(w, st, m)
+    }
+}
+
+impl Actors<SMsg, SOut, SSt> for Sensors {
+    ghost actors = { λ me. specs.s_actors };
+
+    fn on_init(&self, _w: usize, g: u64) -> InitAnswer<SSt> {
+        InitAnswer::Ok(SSt { generation: g, seq: 0, high: false, last: 0, pending: Vec::new() })
+    }
+
+    fn on_step(&self, w: usize, st: SSt, e: Event<SMsg>) -> (Vec<Call<SMsg, SOut>>, StepAnswer<SSt>) {
+        match e {
+            Event::Message(m) => on(w, st, m),
+            Event::Down(_, _, _) => (Vec::new(), StepAnswer::Next(st)),
+        }
+    }
+}
+
+impl Reads<SMsg, SOut> for Sensors {
+    ghost reads = { λ me. specs.s_read };
+
+    fn read(&self, o: SOut) -> Ask<SMsg, SOut> {
+        match o {
+            SOut::Wait(w, g, d) => Ask::At(Deadline { worker: w, generation: g, due: d, msg: SMsg::Retry(g) }),
+            SOut::Open(w, g) => Ask::Out(SOut::Open(w, g)),
+            SOut::Linked(w, g) => Ask::Out(SOut::Linked(w, g)),
+            SOut::Command(w, g, s, k, v) => Ask::Out(SOut::Command(w, g, s, k, v)),
+            SOut::Timer(w, g, s, d) => Ask::At(Deadline { worker: w, generation: g, due: d, msg: SMsg::Timeout(s) }),
+            SOut::Done(w, g, s, v) => Ask::Out(SOut::Done(w, g, s, v)),
+            SOut::Cancel(w, g, s) => Ask::Out(SOut::Cancel(w, g, s)),
+        }
+    }
+}
+
+/// 効果の要求か。殻は、効果の要求を効果の実行に渡す(どの出力も標準出力にも書く)。
+pub fn is_effect(o: &SOut) -> bool
+    ensures { result ≡ specs.s_is_effect o.now }
+{
+    match o {
+        SOut::Wait(_, _, _) => false,
+        SOut::Open(_, _) => true,
+        SOut::Linked(_, _) => false,
+        SOut::Command(_, _, _, _, _) => true,
+        SOut::Timer(_, _, _, _) => false,
+        SOut::Done(_, _, _, _) => false,
+        SOut::Cancel(_, _, _) => true,
+    }
+}
+
+// ── 木と設定 ────────────────────────────────────────────────────────────────
+
+fn config() -> Config
+    ensures { result ≡ specs.scfg }
+{
+    let mut caps = Vec::new();
+    caps.push(4);
+    caps.push(4);
+    caps.push(2);
+    caps.push(2);
+    caps.push(8);
+    Config::new(0, caps, 4611686018427387904, 4611686018427387904)
+}
+
+fn shape() -> Shape
+    ensures { result ≡ specs.sshape }
+{
+    let mut watches = Vec::new();
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    let mut parents = Vec::new();
+    parents.push(1);
+    parents.push(2);
+    parents.push(0);
+    parents.push(0);
+    parents.push(0);
+    let mut root1 = Vec::new();
+    root1.push(0);
+    let mut root2 = Vec::new();
+    root2.push(0);
+    let mut ancestors = Vec::new();
+    ancestors.push(Vec::new());
+    ancestors.push(root1);
+    ancestors.push(root2);
+    let mut worker_modes = Vec::new();
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    let mut sup_modes = Vec::new();
+    sup_modes.push(Mode::Permanent);
+    sup_modes.push(Mode::Permanent);
+    sup_modes.push(Mode::Permanent);
+    let mut max_restarts = Vec::new();
+    max_restarts.push(2);
+    max_restarts.push(3);
+    max_restarts.push(3);
+    let mut windows = Vec::new();
+    windows.push(60000);
+    windows.push(1000);
+    windows.push(1000);
+    Shape::new(watches, 4611686018427387904, parents, ancestors, worker_modes, sup_modes, max_restarts, windows, 64)
+}
+
+// ── ラウンドを行うもの ──────────────────────────────────────────────────────
+
+/// 論理時刻の1単位のナノ秒(1 ミリ秒)。
+pub const UNIT_NS: u64 = 1000000;
+
+/// 1つのラウンドに入れる外からの入力と効果の結果の、それぞれの上限。
+pub const ROUND_MAX: usize = 1024;
+
+/// 位置: 接続のアクター、子プロセスのアクター、判断役。
+pub const LINK: usize = 0;
+pub const PROC: usize = 1;
+pub const CONTROLLER: usize = 4;
+
+/// Kernel の設定とアダプタの状態を持ち、ラウンドを行う(`uar_timer` の `Driver` と同じ形)。
+#[derive(Drop)]
+pub struct Driver {
+    cfg: Config,
+    sh: Shape,
+    app: Sensors,
+    s: Adapter<SMsg, SOut, SSt>,
+    last: u64,
+    ghost fixed: { (cfg ≡ specs.scfg) × (sh ≡ specs.sshape) },
+    ghost seq: { s.acc.st.seq ≤ specs.s_max },
+    ghost bounded: { specs.gens_le specs.s_max (specs.gens s.acc.st.workers) ≡ true },
+}
+
+impl Driver {
+    /// 最初の状態: 5つのワーカーと3つの Supervisor。まだ何も行っていない。
+    pub fn new() -> Driver
+        ensures { specs.a_full specs.s_actors result.s ≡ specs.a_start (specs.c_start 5 3) }
+        ensures last { result.last ≡ 0 }
+    {
+        let cfg = config();
+        let sh = shape();
+        let s = Adapter::start(Kernel::start(&cfg, &sh, 5, 3));
+        Driver { cfg: cfg, sh: sh, app: Sensors {}, s: s, last: 0 }
+    }
+
+    /// 時計の読み `reading`(ナノ秒)から、このラウンドで進める論理時間の幅(`uar_timer` と同じ規則)。
+    pub fn dt_for(&mut self, reading: u64) -> u64
+        ensures last { self.new.last ≡ specs.t_last self.old.last reading }
+        ensures { result ≡ specs.t_dt self.old.s.acc.st.now self.new.last }
+        ensures same { self.new.s ≡ self.old.s }
+    {
+        if self.last < reading {
+            self.last = reading;
+        }
+        let target = self.last / UNIT_NS;
+        let now = self.s.time();
+        if now < target { target - now } else { 0 }
+    }
+
+    /// 1つのラウンド(refine/ の s_round、つまり a_round にこのサンプルの設定、アクター、`read`、
+    /// tick の上限 256、待たせる入力の上限 64 を与えたもの)。外からの入力が `ROUND_MAX` を越えるか、
+    /// 捨てた入力の数が `u64` に収まらなくなりうるときは、行わずに偽を返す。
+    pub fn round(self, r: Round<SMsg>) -> (Driver, bool)
+        ensures done {
+            (result.1 ≡ true)
+            → (specs.a_full specs.s_actors result.0.s ≡ specs.s_round r (specs.a_full specs.s_actors self.s))
+        }
+        ensures refused { (result.1 ≡ false) → (result.0.s ≡ self.s) }
+        ensures last { result.0.last ≡ self.last }
+    {
+        let Driver { cfg, sh, app, s, last } = self;
+        if r.inbound.len() > ROUND_MAX || s.dropped() > 18446744073709551615 - 1024 {
+            return (Driver { cfg: cfg, sh: sh, app: app, s: s, last: last }, false);
+        }
+        let s = s.round(&cfg, &sh, &app, &app, 256, 64, r);
+        (Driver { cfg: cfg, sh: sh, app: app, s: s, last: last }, true)
+    }
+
+    /// 外界へ渡す出力を取り出す。
+    pub fn take_sent(&mut self) -> Vec<SOut>
+        ensures { result ≡ self.old.s.sent }
+        ensures rest { self.new.s ≡ record self.old.s { sent = [] } }
+    {
+        self.s.take_sent()
+    }
+
+    /// 破棄した効果の結果を取り出す。
+    pub fn take_discarded(&mut self) -> Vec<Reply<SMsg>>
+        ensures { result ≡ self.old.s.discarded }
+        ensures rest { self.new.s ≡ record self.old.s { discarded = [] } }
+    {
+        self.s.take_discarded()
+    }
+
+    /// 観測イベントを取り出す。
+    pub fn take_events(&mut self) -> Vec<Obs>
+        ensures { result ≡ self.old.s.acc.log }
+        ensures rest { self.new.s ≡ record self.old.s { acc = record self.old.s.acc { log = [] } } }
+    {
+        self.s.take_events()
+    }
+
+    /// 論理時刻。
+    pub fn time(&self) -> u64
+        ensures { result ≡ self.now.s.acc.st.now }
+    {
+        self.s.time()
+    }
+
+    /// 最も早い期限(手がかり)。
+    pub fn next_due(&self) -> Option<u64> {
+        self.s.next_due()
+    }
+
+    /// 待っている入力か結果があるか(手がかり)。
+    pub fn pending(&self) -> bool {
+        self.s.pending()
+    }
+
+    /// 捨てた入力の数。
+    pub fn dropped(&self) -> u64 {
+        self.s.dropped()
+    }
+}
+
+// ── 筋書きのラウンド(refine/ の srounds) ────────────────────────────────────
+
+fn kept(w: usize, m: SMsg) -> Inbound<SMsg>
+    ensures { result ≡ specs.s_kept w m }
+{
+    Inbound { policy: Policy::Keep, key: 0, worker: w, msg: m }
+}
+
+/// キー `k` の読み(置換の方針。キーは読みのキー、宛先はその見張り役)。
+pub fn reading(k: u64, v: u64, t: u64) -> Inbound<SMsg>
+    requires { k < 2 }
+    ensures { result ≡ specs.s_reading k v t }
+{
+    Inbound { policy: Policy::Latest, key: k, worker: k as usize + 2, msg: SMsg::Reading(k, v, t) }
+}
+
+fn answer(w: usize, g: u64, m: SMsg) -> Reply<SMsg>
+    ensures { result ≡ specs.s_reply w g m }
+{
+    Reply { worker: w, generation: g, msg: m }
+}
+
+fn round_of(dt: u64, rs: Vec<Reply<SMsg>>, is: Vec<Inbound<SMsg>>) -> Round<SMsg>
+    ensures { result ≡ specs.s_round_of dt rs is }
+{
+    Round { dt: dt, replies: rs, inbound: is }
+}
+
+fn one_reply(dt: u64, r: Reply<SMsg>) -> Round<SMsg>
+    ensures { result ≡ specs.s_round_of dt [ r ] [] }
+{
+    let mut rs = Vec::new();
+    rs.push(r);
+    round_of(dt, rs, Vec::new())
+}
+
+fn one_input(dt: u64, i: Inbound<SMsg>) -> Round<SMsg>
+    ensures { result ≡ specs.s_round_of dt [] [ i ] }
+{
+    let mut is = Vec::new();
+    is.push(i);
+    round_of(dt, Vec::new(), is)
+}
+
+fn opening() -> Round<SMsg>
+    ensures { result ≡ specs.sr1 }
+{
+    let mut is = Vec::new();
+    is.push(kept(0, SMsg::Start(0, 0)));
+    is.push(kept(1, SMsg::Start(0, 0)));
+    round_of(0, Vec::new(), is)
+}
+
+fn burst() -> Round<SMsg>
+    ensures { result ≡ specs.sr2 }
+{
+    let mut rs = Vec::new();
+    rs.push(answer(0, 0, SMsg::Up));
+    rs.push(answer(1, 0, SMsg::Up));
+    let mut is = Vec::new();
+    is.push(reading(0, 40, 5));
+    is.push(reading(0, 120, 5));
+    is.push(reading(0, 130, 5));
+    is.push(reading(1, 20, 5));
+    round_of(5, rs, is)
+}
+
+fn first_result() -> Round<SMsg>
+    ensures { result ≡ specs.sr3 }
+{
+    let mut rs = Vec::new();
+    rs.push(answer(4, 0, SMsg::Result(0, 7)));
+    let mut is = Vec::new();
+    is.push(reading(1, 150, 15));
+    round_of(10, rs, is)
+}
+
+/// refine/ の srounds。
+fn rounds() -> Vec<Round<SMsg>>
+    ensures { result ≡ specs.srounds }
+{
+    let mut rs = Vec::new();
+    rs.push(round_of(0, Vec::new(), Vec::new()));
+    rs.push(opening());
+    rs.push(burst());
+    rs.push(first_result());
+    rs.push(one_reply(200, answer(4, 0, SMsg::Result(1, 8))));
+    rs.push(one_input(5, reading(0, 50, 220)));
+    rs.push(one_input(5, reading(0, 170, 225)));
+    rs.push(one_input(5, kept(4, SMsg::Crash)));
+    rs.push(one_reply(5, answer(4, 0, SMsg::Result(2, 9))));
+    rs.push(one_input(200, reading(1, 40, 435)));
+    rs.push(one_input(5, reading(1, 190, 440)));
+    rs.push(one_reply(5, answer(4, 1, SMsg::Result(0, 11))));
+    rs.push(one_reply(5, answer(0, 0, SMsg::Lost(1))));
+    rs.push(one_input(0, kept(0, SMsg::Start(1, 450))));
+    rs.push(round_of(20, Vec::new(), Vec::new()));
+    rs.push(one_reply(5, answer(0, 1, SMsg::Lost(2))));
+    rs.push(one_reply(5, answer(0, 2, SMsg::Lost(2))));
+    rs.push(one_reply(5, answer(0, 3, SMsg::Lost(2))));
+    rs.push(one_reply(5, answer(0, 4, SMsg::Lost(2))));
+    rs.push(one_reply(5, answer(1, 0, SMsg::Lost(3))));
+    rs
+}
+
+/// 筋書きを行う: 最初の状態から、refine/ の srounds を最後まで。結果は refine/ の `sensors_run`
+/// で、外界へ渡した出力と破棄した結果は、refine/ で計算した値(`sensors-sent`、
+/// `sensors-discarded`)である。
+pub fn run_sensors() -> Adapter<SMsg, SOut, SSt>
+    ensures { specs.a_full specs.s_actors result ≡ specs.sensors_run }
+    ensures sent {
+        result.sent
+        ≡ [ specs.o_open 0 0, specs.o_open 1 0, specs.o_linked 0 0, specs.o_linked 1 0,
+            specs.o_command 4 0 0 0 130, specs.o_done 4 0 0 7, specs.o_command 4 0 1 1 150,
+            specs.o_cancel 4 0 1, specs.o_command 4 0 2 0 170, specs.o_command 4 1 0 1 190,
+            specs.o_done 4 1 0 11, specs.o_open 0 1 ]
+    }
+    ensures discarded { result.discarded ≡ [ specs.s_reply 4 0 (specs.m_result 2 9) ] }
+{
+    let cfg = config();
+    let sh = shape();
+    let app = Sensors {};
+    let s = Adapter::start(Kernel::start(&cfg, &sh, 5, 3));
+    s.rounds(&cfg, &sh, &app, &app, 256, 64, rounds())
+}
+
+// ── 符号化 ──────────────────────────────────────────────────────────────────
+//
+// 枠の本体の形は docs/phase5a.md §12 にある。数は8バイトのビッグエンディアンである。読む関数は、
+// 決まった位置から読み、足りないか、知らない種類なら無しを返す。機能の契約は付けていない。
+
+/// メッセージ(25バイト): 種類(Start 1、Retry 2、Up 3、Lost 4、Reading 5、Alert 6、Result 7、
+/// Timeout 8、Crash 9)と3つの数。
+pub fn put_msg(out: &mut Vec<u8>, m: &SMsg) {
+    let (k, a, b, c) = match m {
+        SMsg::Start(g, t) => (1, *g, *t, 0),
+        SMsg::Retry(g) => (2, *g, 0, 0),
+        SMsg::Up => (3, 0, 0, 0),
+        SMsg::Lost(x) => (4, *x, 0, 0),
+        SMsg::Reading(k, v, t) => (5, *k, *v, *t),
+        SMsg::Alert(k, v, t) => (6, *k, *v, *t),
+        SMsg::Result(s, v) => (7, *s, *v, 0),
+        SMsg::Timeout(s) => (8, *s, 0, 0),
+        SMsg::Crash => (9, 0, 0, 0),
+    };
+    put_u8(out, k);
+    put_u64(out, a);
+    put_u64(out, b);
+    put_u64(out, c);
+}
+
+/// 位置 `at` からのメッセージ。
+pub fn msg_at(b: &[u8], at: usize) -> Option<SMsg> {
+    if at > 4096 {
+        return None;
+    }
+    let k = match u8_at(b, at) {
+        None => return None,
+        Some(k) => k,
+    };
+    let x = match u64_at(b, at + 1) {
+        None => return None,
+        Some(x) => x,
+    };
+    let y = match u64_at(b, at + 9) {
+        None => return None,
+        Some(y) => y,
+    };
+    let z = match u64_at(b, at + 17) {
+        None => return None,
+        Some(z) => z,
+    };
+    if k == 1 {
+        Some(SMsg::Start(x, y))
+    } else if k == 2 {
+        Some(SMsg::Retry(x))
+    } else if k == 3 {
+        Some(SMsg::Up)
+    } else if k == 4 {
+        Some(SMsg::Lost(x))
+    } else if k == 5 {
+        Some(SMsg::Reading(x, y, z))
+    } else if k == 6 {
+        Some(SMsg::Alert(x, y, z))
+    } else if k == 7 {
+        Some(SMsg::Result(x, y))
+    } else if k == 8 {
+        Some(SMsg::Timeout(x))
+    } else if k == 9 {
+        Some(SMsg::Crash)
+    } else {
+        None
+    }
+}
+
+/// 出力(41バイト): 種類(Wait 1、Open 2、Linked 3、Command 4、Timer 5、Done 6、Cancel 7)、位置、
+/// 世代、3つの数。
+pub fn put_out(out: &mut Vec<u8>, o: &SOut) {
+    let (k, w, g, a, b, c) = match o {
+        SOut::Wait(w, g, d) => (1, *w, *g, *d, 0, 0),
+        SOut::Open(w, g) => (2, *w, *g, 0, 0, 0),
+        SOut::Linked(w, g) => (3, *w, *g, 0, 0, 0),
+        SOut::Command(w, g, s, k, v) => (4, *w, *g, *s, *k, *v),
+        SOut::Timer(w, g, s, d) => (5, *w, *g, *s, *d, 0),
+        SOut::Done(w, g, s, v) => (6, *w, *g, *s, *v, 0),
+        SOut::Cancel(w, g, s) => (7, *w, *g, *s, 0, 0),
+    };
+    put_u8(out, k);
+    put_u64(out, w as u64);
+    put_u64(out, g);
+    put_u64(out, a);
+    put_u64(out, b);
+    put_u64(out, c);
+}
+
+/// 方針の番号: Keep 0、Latest 1、Discard 2。
+pub fn policy_code(p: Policy) -> u8 {
+    match p {
+        Policy::Keep => 0,
+        Policy::Latest => 1,
+        Policy::Discard => 2,
+    }
+}
+
+/// 外からの入力(43バイト): 1、方針、キー、位置、メッセージ。
+pub fn put_inbound(out: &mut Vec<u8>, i: &Inbound<SMsg>) {
+    put_u8(out, 1);
+    put_u8(out, policy_code(i.policy));
+    put_u64(out, i.key);
+    put_u64(out, i.worker as u64);
+    put_msg(out, &i.msg);
+}
+
+/// 外からの入力を読む。
+pub fn inbound_of(b: &[u8]) -> Option<Inbound<SMsg>> {
+    match u8_at(b, 0) {
+        Some(1) => {}
+        _ => return None,
+    }
+    let p = match u8_at(b, 1) {
+        Some(0) => Policy::Keep,
+        Some(1) => Policy::Latest,
+        Some(2) => Policy::Discard,
+        _ => return None,
+    };
+    let key = match u64_at(b, 2) {
+        None => return None,
+        Some(k) => k,
+    };
+    let w = match place_at(b, 10, 5) {
+        None => return None,
+        Some(w) => w,
+    };
+    match msg_at(b, 18) {
+        None => None,
+        Some(m) => Some(Inbound { policy: p, key: key, worker: w, msg: m }),
+    }
+}
+
+/// 効果の結果(42バイト): 2、位置、世代、メッセージ。
+pub fn put_reply(out: &mut Vec<u8>, r: &Reply<SMsg>) {
+    put_u8(out, 2);
+    put_u64(out, r.worker as u64);
+    put_u64(out, r.generation);
+    put_msg(out, &r.msg);
+}
+
+/// 効果の結果を読む。
+pub fn reply_of(b: &[u8]) -> Option<Reply<SMsg>> {
+    match u8_at(b, 0) {
+        Some(2) => {}
+        _ => return None,
+    }
+    let w = match place_at(b, 1, 5) {
+        None => return None,
+        Some(w) => w,
+    };
+    let g = match u64_at(b, 9) {
+        None => return None,
+        Some(g) => g,
+    };
+    match msg_at(b, 17) {
+        None => None,
+        Some(m) => Some(Reply { worker: w, generation: g, msg: m }),
+    }
+}
+
+/// 接続から届いた本体(16バイト: キー、値)を、時刻 `t` の読みにする。キーは 0 か 1。
+pub fn reading_of(b: &[u8], t: u64) -> Option<Inbound<SMsg>> {
+    if b.len() != 16 {
+        return None;
+    }
+    let k = match u64_at(b, 0) {
+        None => return None,
+        Some(k) => k,
+    };
+    let v = match u64_at(b, 8) {
+        None => return None,
+        Some(v) => v,
+    };
+    if k < 2 { Some(reading(k, v, t)) } else { None }
+}
+
+/// 接続か子プロセスの状態(24バイト: 位置、世代、コード)を、その世代への結果にする。コード 0 は
+/// 開いたこと(`Up`)、ほかは失われたこと(`Lost`)。位置は 0 か 1。
+pub fn status_of(b: &[u8]) -> Option<Reply<SMsg>> {
+    if b.len() != 24 {
+        return None;
+    }
+    let w = match place_at(b, 0, 2) {
+        None => return None,
+        Some(w) => w,
+    };
+    let g = match u64_at(b, 8) {
+        None => return None,
+        Some(g) => g,
+    };
+    let c = match u64_at(b, 16) {
+        None => return None,
+        Some(c) => c,
+    };
+    if c == 0 {
+        Some(Reply { worker: w, generation: g, msg: SMsg::Up })
+    } else {
+        Some(Reply { worker: w, generation: g, msg: SMsg::Lost(c) })
+    }
+}
+
+/// 子プロセスが返した本体(32バイト: 位置、世代、通し番号、値)を、指示を出した世代への結果に
+/// する。位置は判断役でなければならない。
+pub fn result_of(b: &[u8]) -> Option<Reply<SMsg>> {
+    if b.len() != 32 {
+        return None;
+    }
+    let w = match place_at(b, 0, 5) {
+        None => return None,
+        Some(w) => w,
+    };
+    if w != CONTROLLER {
+        return None;
+    }
+    let g = match u64_at(b, 8) {
+        None => return None,
+        Some(g) => g,
+    };
+    let s = match u64_at(b, 16) {
+        None => return None,
+        Some(s) => s,
+    };
+    let v = match u64_at(b, 24) {
+        None => return None,
+        Some(v) => v,
+    };
+    Some(Reply { worker: w, generation: g, msg: SMsg::Result(s, v) })
+}

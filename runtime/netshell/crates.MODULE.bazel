@@ -1,0 +1,16 @@
+# 殻(runtime/netshell)が使う外部のクレート(docs/phase5a.md §11)。
+#
+# `spike/rattle/vm.sh sync`(と infra/ci/rattle-layout.sh)が、上流の MODULE.bazel の末尾に
+#   include("//uar/runtime/netshell:crates.MODULE.bazel")
+# の行を足す。rules_rust の crate_universe が `Cargo.toml` と `Cargo.lock` を読み、依存の閉包を
+# crates.io から取得して、クレートごとのビルドの規則を生成する。版とチェックサムは `Cargo.lock`
+# が固定する。
+
+netshell_crates = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+netshell_crates.from_cargo(
+    name = "uar_netshell_crates",
+    cargo_lockfile = "//uar/runtime/netshell:Cargo.lock",
+    manifests = ["//uar/runtime/netshell:Cargo.toml"],
+    supported_platform_triples = ["x86_64-unknown-linux-gnu"],
+)
+use_repo(netshell_crates, "uar_netshell_crates")

@@ -11,7 +11,8 @@
 # - runtime/ as uar/runtime, with proofs/src as uar/runtime/logic/model/src and refine/src as
 #   uar/runtime/logic/refine/src.
 #
-# The lines of WORKSPACE/MODULE.bazel that include //uar/ are made again from uar/*/NAME.MODULE.bazel.
+# The lines of WORKSPACE/MODULE.bazel that include //uar/ are made again from uar/*/NAME.MODULE.bazel
+# and uar/runtime/*/NAME.MODULE.bazel.
 # Keep this in step with the `sync` of spike/rattle/vm.sh.
 set -euo pipefail
 
@@ -33,7 +34,7 @@ rmdir uar/proofs uar/refine
 find uar/runtime -type f | wc -l
 
 sed -i '/^include("\/\/uar\//d' MODULE.bazel
-for file in uar/*/*.MODULE.bazel; do
+for file in uar/*/*.MODULE.bazel uar/runtime/*/*.MODULE.bazel; do
   if [ -e "$file" ]; then echo "include(\"//${file%/*}:${file##*/}\")" >> MODULE.bazel; fi
 done
 grep -n '^include("//uar/' MODULE.bazel || true

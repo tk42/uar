@@ -3,8 +3,9 @@ name: rattle
 # Builds the Rattle crates uar_kernel (runtime/kernel), uar_adapter
 # (runtime/adapter), uar_facade (runtime/facade), uar_jobs
 # (runtime/samples/jobs), uar_wire (runtime/wire), uar_timer
-# (runtime/samples/timer), and the executables uar_shell (runtime/shell) and
-# uar_portform (runtime/port) in the upstream Bazel workspace at a pinned commit, as the
+# (runtime/samples/timer), uar_sensors (runtime/samples/sensors), and the
+# executables uar_shell (runtime/shell), uar_portform (runtime/port) and
+# uar_netshell (runtime/netshell) in the upstream Bazel workspace at a pinned commit, as the
 # VM does (spike/rattle/vm.sh). The build checks the contracts, the theorem and
 # the typing of each crate; a proof that does not go through fails it.
 #
@@ -150,7 +151,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/uar-bazel/repo
-          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}
+          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock', 'uar/runtime/*/*.MODULE.bazel', 'uar/runtime/*/Cargo.lock') }}
           restore-keys: |
             rattle-bazel-repo-${{ env.RATTLE_SHA }}-
 
@@ -158,9 +159,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/uar-bazel/disk
-          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock', 'uar/runtime/*/*.MODULE.bazel', 'uar/runtime/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-
+            rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock', 'uar/runtime/*/*.MODULE.bazel', 'uar/runtime/*/Cargo.lock') }}-
             rattle-bazel-disk-${{ env.RATTLE_SHA }}-
 
       # Upstream's .bazelrc reads user.bazelrc, which its .gitignore leaves
@@ -186,7 +187,9 @@ jobs:
             //uar/runtime/kernel:uar_kernel //uar/runtime/adapter:uar_adapter \
             //uar/runtime/facade:uar_facade //uar/runtime/samples/jobs:uar_jobs \
             //uar/runtime/wire:uar_wire //uar/runtime/samples/timer:uar_timer \
-            //uar/runtime/shell:uar_shell //uar/runtime/port:uar_portform 2>&1 | tee "$RUNNER_TEMP/build.log"
+            //uar/runtime/samples/sensors:uar_sensors \
+            //uar/runtime/shell:uar_shell //uar/runtime/port:uar_portform \
+            //uar/runtime/netshell:uar_netshell 2>&1 | tee "$RUNNER_TEMP/build.log"
           echo "seconds=$(( $(date +%s) - start ))" >> "$GITHUB_OUTPUT"
           # Whether any action ran here, rather than coming from the disk cache.
           grep -E '^INFO: [0-9]+ process' "$RUNNER_TEMP/build.log" |
@@ -199,7 +202,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/uar-bazel/repo
-          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}
+          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock', 'uar/runtime/*/*.MODULE.bazel', 'uar/runtime/*/Cargo.lock') }}
 
       # Each entry is about 1.5 GB, and the repository has 10 GB. A run in
       # which every action came from the cache adds nothing.
@@ -208,7 +211,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/uar-bazel/disk
-          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock', 'uar/runtime/*/*.MODULE.bazel', 'uar/runtime/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Summarize
         if: ${{ always() && steps.build.outcome != 'skipped' }}
@@ -279,7 +282,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/uar-bazel/repo
-          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}
+          key: rattle-bazel-repo-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock', 'uar/runtime/*/*.MODULE.bazel', 'uar/runtime/*/Cargo.lock') }}
           restore-keys: |
             rattle-bazel-repo-${{ env.RATTLE_SHA }}-
 
@@ -287,9 +290,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/uar-bazel/disk
-          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock', 'uar/runtime/*/*.MODULE.bazel', 'uar/runtime/*/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock') }}-
+            rattle-bazel-disk-${{ env.RATTLE_SHA }}-${{ hashFiles('uar/spike/rattle/*/*.MODULE.bazel', 'uar/spike/rattle/*/Cargo.lock', 'uar/runtime/*/*.MODULE.bazel', 'uar/runtime/*/Cargo.lock') }}-
             rattle-bazel-disk-${{ env.RATTLE_SHA }}-
 
       - name: Point Bazel at the caches

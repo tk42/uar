@@ -35,9 +35,10 @@ case ${1:-} in
     # 間の層 (refine/src) を、その AnTT のライブラリ uar/runtime/logic/{model,refine} の src にする。
     COPYFILE_DISABLE=1 tar czf - -C "$root" runtime proofs/src refine/src | base64 |
       remote 'base64 -d | tar xzf - -C uar && mv uar/proofs/src uar/runtime/logic/model/src && mv uar/refine/src uar/runtime/logic/refine/src && rmdir uar/proofs uar/refine && find uar/runtime -type f | wc -l'
-    # uar/*/NAME.MODULE.bazel があれば、上流の MODULE.bazel の末尾から include する。無ければ
-    # その行を外す。上流のワークスペースに無い依存を足すのに使う (Phase 0 の項目10)。
-    remote 'sed -i "/^include(\"\/\/uar\//d" MODULE.bazel; for file in uar/*/*.MODULE.bazel; do [ -e "$file" ] && echo "include(\"//${file%/*}:${file##*/}\")" >> MODULE.bazel; done; grep -n "^include(\"//uar/" MODULE.bazel || true'
+    # uar/*/NAME.MODULE.bazel と uar/runtime/*/NAME.MODULE.bazel があれば、上流の MODULE.bazel の
+    # 末尾から include する。無ければその行を外す。上流のワークスペースに無い依存を足すのに使う
+    # (Phase 0 の項目10、docs/phase5a.md §11)。
+    remote 'sed -i "/^include(\"\/\/uar\//d" MODULE.bazel; for file in uar/*/*.MODULE.bazel uar/runtime/*/*.MODULE.bazel; do [ -e "$file" ] && echo "include(\"//${file%/*}:${file##*/}\")" >> MODULE.bazel; done; grep -n "^include(\"//uar/" MODULE.bazel || true'
     ;;
   build)
     shift

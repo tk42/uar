@@ -4,7 +4,9 @@ The Rattle code of UAR. Its contracts are stated against the procedures of
 `refine/`, which are proved to agree with the model of `proofs/`. See
 `docs/phase2.md` for the kernel, `docs/phase4.md` (section 4) for the
 host adapter and section 5 for the typed facade and the sample, and
-`docs/phase5a.md` for the shell, the port form and what they measure.
+`docs/phase5a.md` for the shell, the port form and what they measure, and
+(sections 11 and 12) for the shell with connections and a child process and
+the sample of the design's section 12.2.1.
 
 ## Layout
 
@@ -103,6 +105,20 @@ host adapter and section 5 for the typed facade and the sample, and
                          never back); taking the outputs, the discarded
                          replies and the events after a round; the bodies
                          of its messages, outputs, inputs and replies
+    samples/sensors/     the crate `uar_sensors`: the sample of the design's
+                         section 12.2.1 (a system that reacts to events from
+                         outside); a connection actor (also the child
+                         process's actor) that opens on `Start`, fails when
+                         lost and waits its backoff as a deadline, two
+                         watchers (one a key, readings by the policy
+                         `latest`) and a controller that hands out commands
+                         with an effect id and a deadline; each function's
+                         contract is refine/src/Sensors.antt's; `Driver`
+                         (as in `uar_timer`), and `run_sensors`, which runs
+                         refine's scripted rounds and whose contract is
+                         refine's `sensors_run` and the values computed for
+                         it by `refl`; the bodies of its messages, outputs,
+                         inputs, replies, readings and statuses
     shell/               the executable `uar_shell` (form (b)): the main
       src/main.rt        and its rounds in Rattle: wait for inputs up to the
                          next deadline, read the clock, round, hand effects
@@ -119,6 +135,29 @@ host adapter and section 5 for the typed facade and the sample, and
                          axioms); `drive.py` plays T-11 through the frames
                          and checks it against the link form (T-24), and
                          measures the round trip
+    netshell/            the executable `uar_netshell` (form (b)): the
+      src/main.rt        sample `uar_sensors` on a real connection (TCP or
+                         TLS), a child process and the clock; the main hands
+                         in `Start` when a generation's init ends, runs the
+                         effects `Open`, `Command` and `Cancel`, and closes
+                         what belonged to a generation that ended; also the
+                         input log, its replay, the port form (`port`), one
+                         connection check (`probe`) and refine's script
+                         (`script`)
+      host.rs            the outside Rust: eleven functions and one type,
+                         each an axiom (docs/phase5a.md section 11.9);
+                         threads for stdin, the connection and the child
+                         process, one bounded channel (`UAR_CHANNEL`) to the
+                         main thread; rustls and webpki-roots through
+                         crate_universe (`Cargo.toml`, `Cargo.lock`,
+                         `crates.MODULE.bazel`); a panic anywhere aborts
+      actuator.py        the child process: answers commands
+      reference.py       a separate model of the sample's decisions, checked
+                         against an input log
+      certs.sh           certificates for the TLS server on 127.0.0.1
+      drive.py           reconnection and escalation, the sample, a burst
+                         against a small channel, the port form, the
+                         connection check, panics, the hand-off time
     logic/               the model and refine/ as AnTT libraries, added to
                          Rattle's logic; their src/ is copied at sync
     negative/mutants.sh  copies of a crate, each wrong in one place, that
@@ -140,6 +179,8 @@ upstream workspace, as `//uar/runtime/...`.
     spike/rattle/vm.sh build //uar/runtime/samples/timer:uar_timer
     spike/rattle/vm.sh build //uar/runtime/shell:uar_shell
     spike/rattle/vm.sh build //uar/runtime/port:uar_portform
+    spike/rattle/vm.sh build //uar/runtime/samples/sensors:uar_sensors
+    spike/rattle/vm.sh build //uar/runtime/netshell:uar_netshell
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh'
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh NAME...'   only these
 
@@ -153,3 +194,18 @@ The shell and the port form are run on the VM too, from the workspace
     spike/rattle/vm.sh sh 'bazel-bin/uar/runtime/shell/uar_shell bench 100000'
     spike/rattle/vm.sh sh 'python3 uar/runtime/shell/drive.py bazel-bin/uar/runtime/shell/uar_shell pipe 100000'
     spike/rattle/vm.sh sh 'python3 uar/runtime/port/drive.py bazel-bin/uar/runtime/port/uar_portform bench 100000'
+
+The shell with connections (`uar_netshell`) makes its own certificates and
+servers, all on 127.0.0.1; only `probe` with a host name goes outside, for
+one TLS handshake:
+
+    spike/rattle/vm.sh sh 'bash uar/runtime/netshell/certs.sh /tmp/uar-certs'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell links tcp /tmp/uar-certs'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell links tls /tmp/uar-certs'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell sample /tmp/uar-certs /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell burst /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell port'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell panic /tmp'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell handoff'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell probe /tmp/uar-certs'
+    spike/rattle/vm.sh sh 'python3 uar/runtime/netshell/drive.py bazel-bin/uar/runtime/netshell/uar_netshell probe /tmp/uar-certs example.com:443'

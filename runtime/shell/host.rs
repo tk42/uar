@@ -75,6 +75,13 @@ fn tagged(source: u8, body: &[u8]) -> Vec<u8> {
 /// 起動の引数と環境変数を読み、スレッドを起こす。モードは、下位4ビットが種類(0 実行、1 再生、
 /// 2 測定)、0x10 が観測イベントを出すこと、0x20 が入力ログを書くことである。
 pub fn open() -> Host {
+    // どのスレッドのパニックも、プロセスごと止める(docs/phase5a.md §11.7)。既定では、主スレッド
+    // 以外のパニックはそのスレッドだけを終わらせ、主スレッドは入力の来ないまま待ち続ける。
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        std::process::abort();
+    }));
     let words: Vec<String> = std::env::args().collect();
     let mut host = Host {
         origin: Instant::now(),
