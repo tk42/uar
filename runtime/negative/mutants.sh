@@ -291,6 +291,42 @@ mutant actor-step-partial kernel src/lib.rt 's/^    fn on_step\(&self, _w: usize
 mutant actor-partial-step-loops kernel src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, _e: Event<u64>\) -> \(Vec<Call<u64, u64>>, StepAnswer<u64>\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, _e: Event<u64>) -> (Vec<Call<u64, u64>>, StepAnswer<u64>) {/' 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        while st == st {}\n        (Vec::new(), StepAnswer::Next(st))/'
 mutant actor-init-partial kernel src/lib.rt 's/^    fn on_init\(&self, _w: usize, _g: u64\) -> InitAnswer<u64> \{$/    #[partial]\n    fn on_init(\&self, _w: usize, _g: u64) -> InitAnswer<u64> {/'
 
+# アダプタのための問い合わせ(Kernel の側)。契約は refine/ の a_current と is_none。
+mutant query-gen-of-ended kernel src/lib.rt '/pub fn current_gen\(&self, w: usize\) -> Option<u64>$/,/^    \}$/ s/^                Life::NoGen => None,$/                Life::NoGen => Some(worker.generation),/'
+mutant query-between-inverted kernel src/lib.rt '/pub fn between_steps\(&self\) -> bool$/,/^    \}$/ s/^            None => true,$/            None => false,/'
+
+# ホストアダプタ (runtime/adapter、docs/phase4.md §4)。契約は refine/ の Adapter.antt。
+# refine/ のアダプタのミュータント (tests/negative/antt/refine.mutants) と同じ誤りを、Rattle の側に入れる。
+mutant adapter-deadline-early adapter src/lib.rt 's/^        if self\.acc\.time\(\) < d\.due \{$/        if self.acc.time() < 0 {/'
+mutant adapter-deadline-of-ended-fires adapter src/lib.rt 's/^        if !self\.live\(d\.worker, d\.generation\) \{$/        if false {/'
+mutant adapter-reply-to-new-generation adapter src/lib.rt 's/^        if !self\.live\(r\.worker, r\.generation\) \{$/        if false {/'
+mutant adapter-operation-not-logged adapter src/lib.rt '/^    fn run</,/^    \}$/ { /^        log\.push\(seen\);$/d }'
+mutant adapter-latest-keeps-old adapter src/lib.rt 's/^            Policy::Latest => false,$/            Policy::Latest => true,/'
+mutant adapter-hold-loses-input adapter src/lib.rt '/^    fn hold</,/^    \}$/ { /^            s\.dropped = s\.dropped \+ 1;$/d }'
+# メッセージはコピーできないので、受理されなかったメッセージは答えから取り出して戻す。
+# ステップの途中の inject は、Kernel を呼ばずにログに書く。
+mutant adapter-idle-not-logged adapter src/lib.rt '/^    fn offer</,/^    \}$/ { /^        log\.push\(seen\);$/d }'
+mutant adapter-idle-calls-kernel adapter src/lib.rt 's/^        if self\.acc\.between_steps\(\) \{$/        if true {/'
+mutant adapter-deadline-lost adapter src/lib.rt 's/^                s\.deadlines\.push\(Deadline \{ worker: worker, generation: generation, due: due, msg: msg \}\);$/                let _ = (generation, due, msg);/'
+mutant adapter-reply-lost adapter src/lib.rt 's/^                s\.waiting\.push\(Reply \{ worker: worker, generation: generation, msg: msg \}\);$/                let _ = (generation, msg);/'
+mutant adapter-flush-loses-input adapter src/lib.rt 's/^                s\.held\.push\(Inbound \{ policy: policy, key: key, worker: worker, msg: msg \}\);$/                let _ = (policy, key, msg);/'
+# 順序と回数。
+mutant adapter-replies-new-first adapter src/lib.rt 's/^        all\.append\(&mut rs\);$/        rs.append(\&mut all);/' 's/^        s\.reply_each\(cfg, sh, act, rd, k, hold_max, all\)$/        s.reply_each(cfg, sh, act, rd, k, hold_max, rs)/'
+mutant adapter-ticks-past-idle adapter src/lib.rt 's/^        if busy\(&out\) \{$/        if busy(\&out) || true {/'
+mutant adapter-drains-before-ticks adapter src/lib.rt 's/^        let s = s\.ticks\(cfg, sh, act, rd, k, hold_max, k\);$/        let s = s.drain(cfg, sh, act, rd, k, hold_max);/' 's/^        s\.drain\(cfg, sh, act, rd, k, hold_max\)$/        s.ticks(cfg, sh, act, rd, k, hold_max, k)/'
+mutant adapter-sent-reversed adapter src/lib.rt 's/^            Ask::Out\(o\) => s\.sent\.push\(o\),$/            Ask::Out(o) => s.sent.insert(0, o),/'
+# 契約から見た値(model)、上限、規則。
+mutant adapter-model-discard-is-keep adapter src/lib.rt 's/ghost Discard = \{ specs\.discard \};/ghost Discard = { specs.keep };/'
+mutant adapter-model-log-forgets adapter src/lib.rt 's/acc = acc; log = specs\.seen_ops log;/acc = acc; log = [];/'
+mutant adapter-hold-no-room adapter src/lib.rt '/^    fn hold</,/^    \{$/ { /^        requires room/d }'
+mutant adapter-rules-without-inject-back adapter proofs/Lib.antt '/^pub ruleset/,$ s/ inject-back,//'
+# 例のアクター `Clock` と `read`。実装が refine/ の clock と read に一致しないもの、停止しないもの (T-12)。
+mutant adapter-clock-fail-code adapter src/lib.rt 's/^                    return \(calls, StepAnswer::Fail\(3\)\);$/                    return (calls, StepAnswer::Fail(4));/'
+mutant adapter-read-due-late adapter src/lib.rt 's/Ask::At\(Deadline \{ worker: 0, generation: 0, due: o - 100, msg: 7 \}\)/Ask::At(Deadline { worker: 0, generation: 0, due: o - 99, msg: 7 })/'
+mutant adapter-read-loops adapter src/lib.rt 's/^        if o < 100 \{$/        while o == o {}\n        if o < 100 {/'
+mutant adapter-read-partial adapter src/lib.rt 's/^    fn read\(&self, o: u64\) -> Ask<u64, u64> \{$/    #[partial]\n    fn read(\&self, o: u64) -> Ask<u64, u64> {/'
+mutant adapter-clock-partial-loops adapter src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, e: Event<u64>\) -> \(Vec<Call<u64, u64>>, StepAnswer<u64>\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, e: Event<u64>) -> (Vec<Call<u64, u64>>, StepAnswer<u64>) {/' 's/^        \(calls, StepAnswer::Next\(st\)\)$/        while st == st {}\n        (calls, StepAnswer::Next(st))/'
+
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"
 [ "$accepted" = 0 ]

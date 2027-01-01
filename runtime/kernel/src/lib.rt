@@ -2385,3 +2385,67 @@ pub fn play_relay(cfg: &Config, sh: &Shape, n: usize, m: usize, ops: Vec<Op<Note
     let act = Relay {};
     play_from_start(cfg, sh, &act, n, m, ops)
 }
+
+// ── アダプタのための問い合わせ ────────────────────────────────────────────────
+//
+// ホストアダプタ(クレート `uar_adapter`、docs/phase4.md §4)が使う。どれも読むだけで、状態を
+// 変えない。アダプタは、操作のほかには Kernel に何もしない(refine/ の Adapter.antt)。
+
+impl Config {
+    /// runtime の識別子。アダプタは、このアドレスへ inject する。
+    pub fn rid(&self) -> u64
+        ensures { result ≡ self.now.rid }
+    {
+        self.rid
+    }
+}
+
+impl<M: Drop, O: Drop, S: Drop> Kernel<M, O, S> {
+    /// ワーカー `w` の現在の世代: 生存していればその世代、そうでなければ無し(refine/ の
+    /// a_current)。範囲の外なら無し。
+    pub fn current_gen(&self, w: usize) -> Option<u64>
+        ensures { result ≡ specs.a_current self.now w }
+    {
+        match self.workers.get(w) {
+            None => None,
+            Some(worker) => match &worker.life {
+                Life::Live(_, _, _) => Some(worker.generation),
+                Life::NoGen => None,
+            },
+        }
+    }
+}
+
+impl<M: Drop, O: Drop, S: Drop> Acc<M, O, S> {
+    /// 状態 `c` から、観測イベントが空の状態を作る(refine/ の c_fresh)。
+    pub fn of(c: Kernel<M, O, S>) -> Acc<M, O, S>
+        ensures { result ≡ specs.c_fresh c }
+    {
+        fresh(c)
+    }
+
+    /// ワーカー `w` の現在の世代(`Kernel::current_gen`)。
+    pub fn current_gen(&self, w: usize) -> Option<u64>
+        ensures { result ≡ specs.a_current self.now.st w }
+    {
+        self.st.current_gen(w)
+    }
+
+    /// 論理時刻。
+    pub fn time(&self) -> u64
+        ensures { result ≡ self.now.st.now }
+    {
+        self.st.now
+    }
+
+    /// ステップの間か: 実行中のワーカーが無い。そうでなければ、inject は Invalid と答え、
+    /// メッセージを返さない。
+    pub fn between_steps(&self) -> bool
+        ensures { result ≡ specs.is_none self.now.st.running }
+    {
+        match self.st.running {
+            None => true,
+            Some(_) => false,
+        }
+    }
+}

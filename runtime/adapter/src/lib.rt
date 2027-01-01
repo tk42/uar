@@ -1,0 +1,917 @@
+//! ホストアダプタ(設計書 §6.6、docs/phase4.md)。
+//!
+//! Kernel(クレート `uar_kernel`)の上で、1つのラウンドを行う: 論理時間を進め、期限を調べ、効果の
+//! 結果を振り分け、外界からの入力を方針に従って受け取り、tick を行い、出力を取り出す。手続きの
+//! 契約は、refine/ のアダプタ(`Adapter.antt`)の同じ名前の関数(名前の前に `a_` が付く)に対して
+//! 述べる。その関数が規約(T-20〜T-23)を満たすことは、refine/ の `Adapted.antt` で証明してある。
+//!
+//! 入出力はしない。実時計を読むこと、外界から受け取ること、外界へ渡すことは、ラウンドへの入力
+//! (`Round`)と、外界へ渡す出力の列(`sent`)として外に出す。
+//!
+//! **ログ。** refine/ のアダプタは、行ったホスト操作をすべてログに書く。再生の定理(`replay`)は、
+//! このログについて述べる。Rattle の側では、メッセージはコピーできないので、操作を行いながら
+//! 同じ操作を取っておくことはできない。そこで、ログは `Seen` の列にする。`Seen` は大きさの無い
+//! 写しで、契約からは、作ったときの値が見える(上流の `std::cell::Seen`)。実行時には何も持たず、
+//! 列は長さだけを数える。契約から見たログは、行ったホスト操作の列であり、それにアクターを渡した
+//! ものが refine/ のログに等しい。ログをバイト列に書くことは、ここではしない(Phase 5a)。
+//!
+//! **アプリケーションの `read`。** 出力を期限の要求と外界へ渡すものに分ける関数は、trait
+//! `Reads<M, O>` の実装である。ghost のメンバー `reads` が refine/ の `read` を与え、メソッド
+//! `read` はそれと等しい答えを返すことを契約に持つ(`Actors` と同じ形)。
+//!
+//! **上限。** 捨てた入力の数(`dropped`)は `u64` である。ラウンドは、外からの入力の数より多くは
+//! それを増やさないので、呼ぶ側が、その和が `u64` に収まることを示す(`requires room`)。
+
+#![total]
+
+use std::cell::Seen;
+use std::marker::Model;
+use std::mem::replace;
+use uar_kernel::{Acc, Actors, Call, Config, Event, HostOut, InitAnswer, Kernel, Op, SendResult, Shape, StepAnswer};
+
+// ── 型 ──────────────────────────────────────────────────────────────────────
+
+/// 外界からの入力を、Mailbox が満杯のときにどう扱うか。待たせる(`Keep`)、キーごとに最新の
+/// 1件だけを待たせる(`Latest`)、数えて捨てる(`Discard`。refine/ の `drop`)。
+#[derive(Clone, Copy)]
+pub enum Policy {
+    Keep,
+    Latest,
+    Discard,
+}
+
+impl Model for Policy {
+    ghost Value = { specs.Policy };
+    ghost Keep = { specs.keep };
+    ghost Latest = { specs.latest };
+    ghost Discard = { specs.discard };
+}
+
+/// 外界からの入力。
+#[derive(Drop)]
+pub struct Inbound<M> {
+    pub policy: Policy,
+    pub key: u64,
+    pub worker: usize,
+    pub msg: M,
+}
+
+impl<M> Model for Inbound<M> {
+    ghost Value = { specs.Inbound M };
+    ghost Inbound = { λ policy key worker msg. record { policy = policy; key = key; worker = worker; msg = msg } };
+}
+
+/// 期限: 論理時刻が `due` 以上になったら、メッセージ `msg` を、ワーカー `worker` の世代 `generation`
+/// に inject する。契約からは refine/ の `Deadline` に見え、世代はその `gen` である(`gen` は Rust の
+/// 予約語なので、フィールドの名前には使えない)。
+#[derive(Drop)]
+pub struct Deadline<M> {
+    pub worker: usize,
+    pub generation: u64,
+    pub due: u64,
+    pub msg: M,
+}
+
+impl<M> Model for Deadline<M> {
+    ghost Value = { specs.Deadline M };
+    ghost Deadline = { λ worker generation due msg. record { worker = worker; gen = generation; due = due; msg = msg } };
+}
+
+/// 効果の結果。それを要求した、ワーカー `worker` の世代 `generation` へのもの。
+#[derive(Drop)]
+pub struct Reply<M> {
+    pub worker: usize,
+    pub generation: u64,
+    pub msg: M,
+}
+
+impl<M> Model for Reply<M> {
+    ghost Value = { specs.Reply M };
+    ghost Reply = { λ worker generation msg. record { worker = worker; gen = generation; msg = msg } };
+}
+
+/// 出力がアダプタに求めること: 期限(`At`)か、外界へ渡すこと(`Out`)。
+#[derive(Drop)]
+pub enum Ask<M, O> {
+    At(Deadline<M>),
+    Out(O),
+}
+
+impl<M, O> Model for Ask<M, O> {
+    ghost Value = { specs.Ask M O };
+    ghost At = { λ d. specs.ask_deadline d };
+    ghost Out = { λ o. specs.ask_out o };
+}
+
+/// ラウンドに与えるもの: 経過した論理時間、効果の結果、外界からの入力。
+#[derive(Drop)]
+pub struct Round<M> {
+    pub dt: u64,
+    pub replies: Vec<Reply<M>>,
+    pub inbound: Vec<Inbound<M>>,
+}
+
+impl<M> Model for Round<M> {
+    ghost Value = { specs.Round M };
+    ghost Round = { λ dt replies inbound. record { dt = dt; replies = replies; inbound = inbound } };
+}
+
+/// 出力を読む関数。アプリケーションが与える。契約からは refine/ の `read`(`O → Ask M O`)に見える。
+/// trait のメンバー `reads` がそれを与え、メソッドは、それと等しい答えを返すことを契約に持つ。
+pub trait Reads<M, O> {
+    ghost reads: { Self → O → specs.Ask M O };
+
+    fn read(&self, o: O) -> Ask<M, O>
+        ensures { result ≡ reads self.now o };
+}
+
+/// アダプタの状態。契約からは `specs.AView M O S ℕ` に見え、それにアクターを渡したもの
+/// (`specs.a_full`)が refine/ の `AState` である。ログは `Seen` の列で、契約からは、行った
+/// ホスト操作の列に見える。
+#[derive(Drop)]
+pub struct Adapter<M, O, S> {
+    acc: Acc<M, O, S>,
+    log: Vec<Seen<Op<M>>>,
+    deadlines: Vec<Deadline<M>>,
+    held: Vec<Inbound<M>>,
+    waiting: Vec<Reply<M>>,
+    dropped: u64,
+    discarded: Vec<Reply<M>>,
+    sent: Vec<O>,
+}
+
+impl<M, O, S> Model for Adapter<M, O, S> {
+    ghost Value = { specs.AView M O S ℕ };
+    ghost Adapter = {
+        λ acc log deadlines held waiting dropped discarded sent.
+            record {
+                acc = acc; log = specs.seen_ops log; deadlines = deadlines; held = held; waiting = waiting;
+                dropped = dropped; discarded = discarded; sent = sent
+            }
+    };
+}
+
+// ── 答えを読む ──────────────────────────────────────────────────────────────
+
+/// 答えが返したメッセージ(inject が受理しなかったもの)。
+fn back<M: Drop, O: Drop>(out: HostOut<M, O>) -> Option<M>
+    ensures { result ≡ specs.out_back out }
+{
+    match out {
+        HostOut::Injected(sent) => match sent {
+            SendResult::Accepted => None,
+            SendResult::Full(m) => Some(m),
+            SendResult::NotRunning(m) => Some(m),
+            SendResult::Gone(m) => Some(m),
+            SendResult::WrongRuntime(m) => Some(m),
+            SendResult::Stopped(m) => Some(m),
+        },
+        _ => None,
+    }
+}
+
+/// tick がまだすることを見つけたか(refine/ の a_busy)。
+fn busy<M, O>(out: &HostOut<M, O>) -> bool
+    ensures { result ≡ specs.a_busy out.now }
+{
+    match out {
+        HostOut::TickProgress => true,
+        _ => false,
+    }
+}
+
+/// drain が渡した出力(refine/ の a_outs)。
+fn outs<M: Drop, O: Drop>(out: HostOut<M, O>) -> Vec<O>
+    ensures { result ≡ specs.a_outs out }
+{
+    match out {
+        HostOut::Drained(os) => os,
+        _ => Vec::new(),
+    }
+}
+
+/// 待っている入力のうち、キー `k` で置換の方針のものを除いた列(refine/ の a_others)。先頭を
+/// 取り出し、残りに自分を呼んでから、残すなら先頭に戻す。
+fn others<M: Drop>(k: u64, held: Vec<Inbound<M>>) -> Vec<Inbound<M>>
+    ensures { result ≡ specs.a_others k held }
+{
+    let mut held = held;
+    match held.get(0) {
+        None => return held,
+        Some(_) => {}
+    }
+    let i = held.remove(0);
+    let mut rest = others(k, held);
+    let keeps = if k == i.key {
+        match i.policy {
+            Policy::Keep => true,
+            Policy::Latest => false,
+            Policy::Discard => true,
+        }
+    } else {
+        true
+    };
+    if keeps {
+        rest.insert(0, i);
+    }
+    rest
+}
+
+// ── アダプタ ────────────────────────────────────────────────────────────────
+//
+// どの手続きも、refine/ のアダプタの引数(`cfg`、`sh`、アクター、`read`、tick の上限 `k`、
+// 待ち行列の上限 `hold_max`)を受け取る。契約が refine/ の関数を名指すためである。Kernel の操作の
+// `requires`(通し番号と世代の上限)を呼ぶ側が示し、手続きはそれを保つ(`ensures seq`、
+// `ensures bounded`)。
+
+impl<M: Drop, O: Drop, S: Drop> Adapter<M, O, S> {
+    /// 最初のラウンドの前の状態(refine/ の a_start)。
+    pub fn start(c: Kernel<M, O, S>) -> Adapter<M, O, S>
+        ensures { result ≡ specs.a_begin c }
+    {
+        Adapter {
+            acc: Acc::of(c),
+            log: Vec::new(),
+            deadlines: Vec::new(),
+            held: Vec::new(),
+            waiting: Vec::new(),
+            dropped: 0,
+            discarded: Vec::new(),
+            sent: Vec::new(),
+        }
+    }
+
+    /// 捨てた入力の数。
+    pub fn dropped(&self) -> u64
+        ensures { result ≡ self.now.dropped }
+    {
+        self.dropped
+    }
+
+    /// ワーカー `w` が世代 `g` で生存している(refine/ の a_live)。
+    fn live(&self, w: usize, g: u64) -> bool
+        ensures { result ≡ specs.a_is (specs.a_current self.now.acc.st w) g }
+    {
+        match self.acc.current_gen(w) {
+            None => false,
+            Some(x) => x == g,
+        }
+    }
+
+    /// ホスト操作を1つ行い、ログに書く(refine/ の a_op)。ホストへの答えも返す。
+    fn run<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, op: Op<M>,
+    ) -> (Adapter<M, O, S>, HostOut<M, O>)
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result.0
+            ≡ specs.a_op cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                (specs.c_op_of (A-Actors.actors act.now) op) (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures told {
+            result.1
+            ≡ specs.a_told cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                (specs.c_op_of (A-Actors.actors act.now) op) (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures rest {
+            (result.0.deadlines ≡ self.deadlines) × (result.0.held ≡ self.held) × (result.0.waiting ≡ self.waiting)
+            × (result.0.dropped ≡ self.dropped) × (result.0.discarded ≡ self.discarded) × (result.0.sent ≡ self.sent)
+        }
+        ensures seq { result.0.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.0.acc.st.workers) ≡ true }
+    {
+        let Adapter { acc, log, deadlines, held, waiting, dropped, discarded, sent } = self;
+        let seen = Seen::of(&op);
+        let (acc, out) = acc.perform(cfg, sh, act, op);
+        let mut log = log;
+        log.push(seen);
+        let s = Adapter {
+            acc: acc,
+            log: log,
+            deadlines: deadlines,
+            held: held,
+            waiting: waiting,
+            dropped: dropped,
+            discarded: discarded,
+            sent: sent,
+        };
+        (s, out)
+    }
+
+    /// ワーカー `w` へ `m` を inject し、ログに書く(refine/ の a_inject)。受理されなければ `m` を
+    /// 返す(refine/ の a_took が偽)。
+    ///
+    /// ステップの途中なら、Kernel は Invalid と答え、状態を変えず、メッセージを返さない。その
+    /// ときは Kernel を呼ばず、同じ操作をログに書いて、`m` を返す。
+    fn offer<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, w: usize, m: M,
+    ) -> (Adapter<M, O, S>, Option<M>)
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result.0
+            ≡ specs.a_inject cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                w m (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures taken {
+            specs.a_took cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                w m (specs.a_full (A-Actors.actors act.now) self)
+            ≡ specs.is_none result.1
+        }
+        ensures back { specs.or_else result.1 m ≡ m }
+        ensures rest {
+            (result.0.deadlines ≡ self.deadlines) × (result.0.held ≡ self.held) × (result.0.waiting ≡ self.waiting)
+            × (result.0.dropped ≡ self.dropped) × (result.0.discarded ≡ self.discarded) × (result.0.sent ≡ self.sent)
+        }
+        ensures seq { result.0.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.0.acc.st.workers) ≡ true }
+    {
+        let op = Op::Inject(cfg.rid(), w, m);
+        if self.acc.between_steps() {
+            let (s, out) = self.run(cfg, sh, act, rd, k, hold_max, op);
+            return (s, back(out));
+        }
+        let Adapter { acc, log, deadlines, held, waiting, dropped, discarded, sent } = self;
+        let seen = Seen::of(&op);
+        let m = match op {
+            Op::Inject(_, _, m) => m,
+            _ => unreachable!(),
+        };
+        let mut log = log;
+        log.push(seen);
+        let s = Adapter {
+            acc: acc,
+            log: log,
+            deadlines: deadlines,
+            held: held,
+            waiting: waiting,
+            dropped: dropped,
+            discarded: discarded,
+            sent: sent,
+        };
+        (s, Some(m))
+    }
+
+    // ── 期限 ────────────────────────────────────────────────────────────────
+
+    /// 期限の来た期限を inject する。入らなければ、表に戻す(refine/ の a_fire_due)。
+    fn fire_due<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, d: Deadline<M>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_fire_due cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                d (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let Deadline { worker, generation, due, msg } = d;
+        let (s, back) = self.offer(cfg, sh, act, rd, k, hold_max, worker, msg);
+        match back {
+            None => s,
+            Some(msg) => {
+                let mut s = s;
+                s.deadlines.push(Deadline { worker: worker, generation: generation, due: due, msg: msg });
+                s
+            }
+        }
+    }
+
+    /// 期限を1つ調べる(refine/ の a_fire_one)。世代が生きていなければ忘れ、まだ期限でなければ
+    /// 表に戻し、期限なら inject する。
+    fn fire_one<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, d: Deadline<M>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_fire_one cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                d (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        if !self.live(d.worker, d.generation) {
+            return self;
+        }
+        if self.acc.time() < d.due {
+            let mut s = self;
+            s.deadlines.push(d);
+            return s;
+        }
+        self.fire_due(cfg, sh, act, rd, k, hold_max, d)
+    }
+
+    /// 期限の列を前から順に調べる(refine/ の a_fire_each)。
+    fn fire_each<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, ds: Vec<Deadline<M>>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_fire_each cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                ds (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut ds = ds;
+        match ds.get(0) {
+            None => return self,
+            Some(_) => {}
+        }
+        let d = ds.remove(0);
+        let s = self.fire_one(cfg, sh, act, rd, k, hold_max, d);
+        s.fire_each(cfg, sh, act, rd, k, hold_max, ds)
+    }
+
+    /// 表の期限をすべて調べる(refine/ の a_fire)。
+    fn fire<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_fire cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut s = self;
+        let ds = replace(&mut s.deadlines, Vec::new());
+        s.fire_each(cfg, sh, act, rd, k, hold_max, ds)
+    }
+
+    // ── 効果の結果 ──────────────────────────────────────────────────────────
+
+    /// 効果の結果を1つ振り分ける(refine/ の a_reply_one)。世代が生きていなければ破棄して記録し、
+    /// 生きていれば inject し、入らなければ待たせる。
+    fn reply_one<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, r: Reply<M>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_reply_one cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                r (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        if !self.live(r.worker, r.generation) {
+            let mut s = self;
+            s.discarded.push(r);
+            return s;
+        }
+        let Reply { worker, generation, msg } = r;
+        let (s, back) = self.offer(cfg, sh, act, rd, k, hold_max, worker, msg);
+        match back {
+            None => s,
+            Some(msg) => {
+                let mut s = s;
+                s.waiting.push(Reply { worker: worker, generation: generation, msg: msg });
+                s
+            }
+        }
+    }
+
+    /// 効果の結果の列を前から順に振り分ける(refine/ の a_reply_each)。
+    fn reply_each<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, rs: Vec<Reply<M>>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_reply_each cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                rs (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut rs = rs;
+        match rs.get(0) {
+            None => return self,
+            Some(_) => {}
+        }
+        let r = rs.remove(0);
+        let s = self.reply_one(cfg, sh, act, rd, k, hold_max, r);
+        s.reply_each(cfg, sh, act, rd, k, hold_max, rs)
+    }
+
+    /// 待っていた結果と、新しい結果を、この順に振り分ける(refine/ の a_replies)。
+    fn replies<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, rs: Vec<Reply<M>>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_replies cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                rs (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut s = self;
+        let mut all = replace(&mut s.waiting, Vec::new());
+        let mut rs = rs;
+        all.append(&mut rs);
+        s.reply_each(cfg, sh, act, rd, k, hold_max, all)
+    }
+
+    // ── 外界からの入力 ──────────────────────────────────────────────────────
+
+    /// 入力を待たせる。待ち行列が満杯なら、数えて捨てる(refine/ の a_hold)。
+    fn hold<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, i: Inbound<M>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        requires room { self.dropped + 1 ≤ 18446744073709551615 }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_hold cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                i (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≤ self.dropped + 1 }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut s = self;
+        if s.held.len() < hold_max {
+            s.held.push(i);
+        } else {
+            s.dropped = s.dropped + 1;
+        }
+        s
+    }
+
+    /// 入力を方針に従って受け取る(refine/ の a_take_by)。
+    fn take_by<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, i: Inbound<M>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        requires room { self.dropped + 1 ≤ 18446744073709551615 }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_take_by cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                i.policy i (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≤ self.dropped + 1 }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        match i.policy {
+            Policy::Keep => self.hold(cfg, sh, act, rd, k, hold_max, i),
+            Policy::Latest => {
+                let mut s = self;
+                let held = replace(&mut s.held, Vec::new());
+                s.held = others(i.key, held);
+                s.hold(cfg, sh, act, rd, k, hold_max, i)
+            }
+            Policy::Discard => {
+                let Inbound { policy: _, key: _, worker, msg } = i;
+                let (s, back) = self.offer(cfg, sh, act, rd, k, hold_max, worker, msg);
+                match back {
+                    None => s,
+                    Some(_) => {
+                        let mut s = s;
+                        s.dropped = s.dropped + 1;
+                        s
+                    }
+                }
+            }
+        }
+    }
+
+    /// 入力の列を前から順に受け取る(refine/ の a_take_each)。
+    fn take_each<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, is: Vec<Inbound<M>>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        requires room { self.dropped + length is ≤ 18446744073709551615 }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_take_each cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                is (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≤ self.dropped + length is }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut is = is;
+        match is.get(0) {
+            None => return self,
+            Some(_) => {}
+        }
+        let i = is.remove(0);
+        let s = self.take_by(cfg, sh, act, rd, k, hold_max, i);
+        s.take_each(cfg, sh, act, rd, k, hold_max, is)
+    }
+
+    /// 待っている入力を1つ inject する。入らなければ、待ち続ける(refine/ の a_flush_one)。
+    fn flush_one<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, i: Inbound<M>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_flush_one cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                i (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let Inbound { policy, key, worker, msg } = i;
+        let (s, back) = self.offer(cfg, sh, act, rd, k, hold_max, worker, msg);
+        match back {
+            None => s,
+            Some(msg) => {
+                let mut s = s;
+                s.held.push(Inbound { policy: policy, key: key, worker: worker, msg: msg });
+                s
+            }
+        }
+    }
+
+    /// 待っている入力の列を前から順に inject する(refine/ の a_flush_each)。
+    fn flush_each<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, is: Vec<Inbound<M>>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_flush_each cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                is (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut is = is;
+        match is.get(0) {
+            None => return self,
+            Some(_) => {}
+        }
+        let i = is.remove(0);
+        let s = self.flush_one(cfg, sh, act, rd, k, hold_max, i);
+        s.flush_each(cfg, sh, act, rd, k, hold_max, is)
+    }
+
+    /// 待っている入力を、置いた順に inject する(refine/ の a_flush)。
+    fn flush<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_flush cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut s = self;
+        let is = replace(&mut s.held, Vec::new());
+        s.flush_each(cfg, sh, act, rd, k, hold_max, is)
+    }
+
+    // ── tick と出力 ─────────────────────────────────────────────────────────
+
+    /// tick を、Idle か Stopped が返るか、`n` 回行うまで行う(refine/ の a_ticks)。
+    fn ticks<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, n: u64,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_ticks cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                n (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        if n == 0 {
+            return self;
+        }
+        let (s, out) = self.run(cfg, sh, act, rd, k, hold_max, Op::Tick);
+        if busy(&out) {
+            return s.ticks(cfg, sh, act, rd, k, hold_max, n - 1);
+        }
+        s
+    }
+
+    /// 出力を1つ読んだ答えを、期限の表か `sent` に足す(refine/ の a_read_one)。
+    fn read_one<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, a: Ask<M, O>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_read_one cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                a (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut s = self;
+        match a {
+            Ask::At(d) => s.deadlines.push(d),
+            Ask::Out(o) => s.sent.push(o),
+        }
+        s
+    }
+
+    /// 出力の列を前から順に読む(refine/ の a_read_each)。
+    fn read_each<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, os: Vec<O>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_read_each cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                os (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut os = os;
+        match os.get(0) {
+            None => return self,
+            Some(_) => {}
+        }
+        let o = os.remove(0);
+        let s = self.read_one(cfg, sh, act, rd, k, hold_max, rd.read(o));
+        s.read_each(cfg, sh, act, rd, k, hold_max, os)
+    }
+
+    /// drain し、出力を読む(refine/ の a_drain)。
+    fn drain<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_drain cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≡ self.dropped }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let (s, out) = self.run(cfg, sh, act, rd, k, hold_max, Op::Drain);
+        s.read_each(cfg, sh, act, rd, k, hold_max, outs(out))
+    }
+
+    // ── ラウンドと、その列 ──────────────────────────────────────────────────
+
+    /// 1つのラウンド(refine/ の a_round、docs/phase4.md §1.3)。
+    pub fn round<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, r: Round<M>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        requires room { self.dropped + length r.inbound ≤ 18446744073709551615 }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_round cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                r (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≤ self.dropped + length r.inbound }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let Round { dt, replies, inbound } = r;
+        let (s, _) = self.run(cfg, sh, act, rd, k, hold_max, Op::Advance(dt));
+        let s = s.fire(cfg, sh, act, rd, k, hold_max);
+        let s = s.replies(cfg, sh, act, rd, k, hold_max, replies);
+        let s = s.take_each(cfg, sh, act, rd, k, hold_max, inbound);
+        let s = s.flush(cfg, sh, act, rd, k, hold_max);
+        let s = s.ticks(cfg, sh, act, rd, k, hold_max, k);
+        s.drain(cfg, sh, act, rd, k, hold_max)
+    }
+
+    /// ラウンドの列を前から順に行う(refine/ の a_rounds)。
+    pub fn rounds<A: Actors<M, O, S>, R: Reads<M, O>>(
+        self, cfg: &Config, sh: &Shape, act: &A, rd: &R, k: u64, hold_max: usize, rs: Vec<Round<M>>,
+    ) -> Adapter<M, O, S>
+        requires seq { self.acc.st.seq ≤ cfg.now.seq_max }
+        requires bounded { specs.gens_le sh.now.gen_max (specs.gens self.acc.st.workers) ≡ true }
+        requires room { self.dropped + specs.inbound_total rs ≤ 18446744073709551615 }
+        ensures {
+            specs.a_full (A-Actors.actors act.now) result
+            ≡ specs.a_rounds cfg.now sh.now specs.c_first (A-Actors.actors act.now) (R-Reads.reads rd.now) k hold_max
+                rs (specs.a_full (A-Actors.actors act.now) self)
+        }
+        ensures room { result.dropped ≤ self.dropped + specs.inbound_total rs }
+        ensures seq { result.acc.st.seq ≤ cfg.now.seq_max }
+        ensures bounded { specs.gens_le sh.now.gen_max (specs.gens result.acc.st.workers) ≡ true }
+    {
+        let mut rs = rs;
+        match rs.get(0) {
+            None => return self,
+            Some(_) => {}
+        }
+        let r = rs.remove(0);
+        let s = self.round(cfg, sh, act, rd, k, hold_max, r);
+        s.rounds(cfg, sh, act, rd, k, hold_max, rs)
+    }
+}
+
+// ── 例 ──────────────────────────────────────────────────────────────────────
+
+/// 例のアクター(refine/ の `Adapting.antt` の `clock`)。メッセージ、出力、状態は `u64` である。
+/// init は状態 0 で成功する。メッセージ 1 は出力 105(時刻 5 の期限の要求)を、メッセージ 7
+/// (期限)は出力 70 を、メッセージ 9(効果の結果)は出力 90 を出す。メッセージ 2 は失敗する。
+/// 出力を読む関数(`Reads`)も、この型が与える(refine/ の `read`)。100 以上の出力は、時刻
+/// `o - 100` にワーカー 0 の世代 0 へメッセージ 7 を届ける期限の要求で、ほかは外界へ渡す。
+#[derive(Clone, Copy)]
+pub struct Clock {}
+
+impl Actors<u64, u64, u64> for Clock {
+    ghost actors = { λ me. specs.clock };
+
+    fn on_init(&self, _w: usize, _g: u64) -> InitAnswer<u64> {
+        InitAnswer::Ok(0)
+    }
+
+    fn on_step(&self, _w: usize, st: u64, e: Event<u64>) -> (Vec<Call<u64, u64>>, StepAnswer<u64>) {
+        let mut calls = Vec::new();
+        match e {
+            Event::Message(m) => {
+                if m == 1 {
+                    calls.push(Call::Emit(105));
+                } else if m == 2 {
+                    return (calls, StepAnswer::Fail(3));
+                } else if m == 7 {
+                    calls.push(Call::Emit(70));
+                } else if m == 9 {
+                    calls.push(Call::Emit(90));
+                }
+            }
+            Event::Down(_, _, _) => {}
+        }
+        (calls, StepAnswer::Next(st))
+    }
+}
+
+impl Reads<u64, u64> for Clock {
+    ghost reads = { λ me. specs.clock_read };
+
+    fn read(&self, o: u64) -> Ask<u64, u64> {
+        if o < 100 {
+            Ask::Out(o)
+        } else {
+            Ask::At(Deadline { worker: 0, generation: 0, due: o - 100, msg: 7 })
+        }
+    }
+}
+
+/// 例のアクター `Clock` で、ワーカー `n` 個と Supervisor `m` 個の最初の状態からラウンドの列を
+/// 行う。具体的なアクターと `read` を渡す total な関数である。停止しないメソッドを持つアクターや
+/// `read` を渡すと、ここで拒否される(設計書 §12.1 の T-12、docs/phase2.md §2.6)。
+pub fn rounds_clock(
+    cfg: &Config, sh: &Shape, n: usize, m: usize, k: u64, hold_max: usize, rs: Vec<Round<u64>>,
+) -> Adapter<u64, u64, u64>
+    requires room { specs.inbound_total rs ≤ 18446744073709551615 }
+    ensures {
+        specs.a_full specs.clock result
+        ≡ specs.a_rounds cfg.now sh.now specs.c_first specs.clock specs.clock_read k hold_max rs
+            (specs.a_start (specs.c_start n m))
+    }
+{
+    let app = Clock {};
+    let s = Adapter::start(Kernel::start(cfg, sh, n, m));
+    s.rounds(cfg, sh, &app, &app, k, hold_max, rs)
+}

@@ -1,0 +1,110 @@
+-- ホストアダプタの仕様。
+--
+-- 契約は、refine/ のアダプタ(`uar_refine.Adapter`)の関数に対して述べる。その関数が設計書 §6.6 の
+-- 規約を満たすことは refine/ の Adapted.antt で証明してある(docs/phase4.md §2)。ここでは、契約が
+-- 引く名前を取り込む。新しく定義するのは次のものだけである。
+--
+-- - Rattle のアダプタの状態が契約から見える値(`AView`)と、それにアクターを渡して refine/ の
+--   状態(`AState`)にする `a_full`、最初の状態 `a_begin`。ログは、ホスト操作(`HostOp`)の列で
+--   ある。tick の操作はアクターを持たないので、アクターを渡して refine/ の操作にする。
+-- - ログの `Seen` の列から、見た操作の列を取り出す `seen_ops`。
+-- - ホスト操作の答えが返したメッセージ(`out_back`、`sent_back`)と、`or_else`。
+-- - ラウンドの列の外からの入力の数(`inbound_total`)。
+pub from uar_refine.Adapter use
+    AState, Ask, Deadline, Inbound, Policy, Reply, Round, a_busy, a_current, a_drain, a_fire,
+    a_fire_due, a_fire_each, a_fire_one, a_flush, a_flush_each, a_flush_one, a_gen_of, a_hold,
+    a_inject, a_is, a_keeps, a_live, a_op, a_others, a_others_one, a_outs, a_read_each, a_read_one,
+    a_replies, a_reply_each, a_reply_one, a_round, a_rounds, a_sent_ok, a_start, a_take_by,
+    a_take_each, a_taken, a_ticks, a_told, a_took, ask_deadline, ask_out, keep, latest
+pub from uar_refine.Adapter use drop as discard
+pub from uar_refine.Adapting use clock, read as clock_read
+pub from uar_refine.Kernel use CAcc, CState, Config
+pub from uar_refine.Actors use CActors
+pub from uar_refine.Operate use COp, c_op_advance, c_op_drain, c_op_inject, c_op_tick, c_operate, c_perform
+pub from uar_refine.Declared use c_start
+pub from uar_refine.Tick use c_first
+pub from uar.Uar.Types use is_none
+pub from Rattle.uar_kernel.specs use
+    HostOp, c_op_of, do_advance, do_drain, do_inject, do_shutdown, do_tick, gens, gens_le, with_actors
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from uar.Uar.Io use
+    HostOut, SendResult, accepted, adv_ok, adv_stopped, drained_out, full, gone, host_invalid, injected,
+    not_running, send_stopped, shut_down, tick_idle, tick_progress, tick_stopped, wrong_runtime
+
+-- Rattle のアダプタの状態が契約から見える値。refine/ の `AState` と同じで、ログだけがホスト操作の
+-- 列である。
+pub record AView (Msg Out St Code : Type 0) : Type 0 where
+  pub acc : CAcc Msg Out St Code
+  pub log : List (HostOp Msg)
+  pub deadlines : List (Deadline Msg)
+  pub held : List (Inbound Msg)
+  pub waiting : List (Reply Msg)
+  pub dropped : ℕ
+  pub discarded : List (Reply Msg)
+  pub sent : List Out
+
+-- アクター `act` を渡して、refine/ のアダプタの状態にする。ログの各 tick に `act` を渡す。
+abbrev pub a_full : {Msg Out St Code : Type 0} → CActors Msg Out St Code → AView Msg Out St Code → AState Msg Out St Code
+a_full act v = record {
+  acc = v.acc;
+  log = with_actors act v.log;
+  deadlines = v.deadlines;
+  held = v.held;
+  waiting = v.waiting;
+  dropped = v.dropped;
+  discarded = v.discarded;
+  sent = v.sent
+}
+
+-- 最初のラウンドの前。`a_full act (a_begin c)` は、どの `act` についても refine/ の `a_start c` である。
+abbrev pub a_begin : {Msg Out St Code : Type 0} → CState Msg Out St Code → AView Msg Out St Code
+a_begin c = record {
+  acc = record { st = c; log = [] };
+  log = [];
+  deadlines = [];
+  held = [];
+  waiting = [];
+  dropped = 0;
+  discarded = [];
+  sent = []
+}
+
+-- ログは `Seen` の列である。`Seen` の値は組で、その2つ目が見た値である。
+unfoldable pub seen_ops : {K X : Type 0} → List (K × X) → List X
+seen_ops [] = []
+seen_ops (x ∷ l) = x.1 ∷ seen_ops l
+
+-- 受理されなかった送信が返すメッセージ。
+unfoldable pub sent_back : {Msg : Type 0} → SendResult Msg → Option Msg
+sent_back accepted = none
+sent_back (full m) = some m
+sent_back (not_running m) = some m
+sent_back (gone m) = some m
+sent_back (wrong_runtime m) = some m
+sent_back (send_stopped m) = some m
+
+-- ホスト操作の答えが返したメッセージ。inject の答えだけが返す。
+unfoldable pub out_back : {Msg Out : Type 0} → HostOut Msg Out → Option Msg
+out_back tick_progress = none
+out_back tick_idle = none
+out_back (tick_stopped r) = none
+out_back adv_ok = none
+out_back (adv_stopped r) = none
+out_back (injected r) = sent_back r
+out_back (drained_out os) = none
+out_back (shut_down r) = none
+out_back host_invalid = none
+
+unfoldable pub or_else : {A : Type 0} → Option A → A → A
+or_else none d = d
+or_else (some x) d = x
+
+-- ラウンドの列の、外からの入力の数。捨てた入力の数(`dropped`)は、ラウンドごとに、その数より
+-- 多くは増えない。
+unfoldable pub inbound_total : {Msg : Type 0} → List (Round Msg) → ℕ
+inbound_total [] = 0
+inbound_total (r ∷ rs) = length r.inbound + inbound_total rs

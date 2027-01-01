@@ -1,0 +1,68 @@
+-- 再帰の大きさ。
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ
+from native.List use length
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use Rattle.uar_adapter.crate.given as given
+from Rattle.uar_kernel.contracts use Acc-read-Hidden, Config-read-Hidden, Shape-read-Hidden
+
+-- 列の長さは、その要素をどう読むかによらない(Kernel の Invariants.antt と同じ)。
+map-length : {A B : Type 0} (f : A → B) (l : List A) → length (map f l) ≡ length l
+map-length f [] = refl
+map-length f (x ∷ xs) = ap suc (map-length f xs)
+
+-- 先頭を取り出して自分を呼ぶ再帰(others と、アダプタの *_each、rounds)の大きさは、列の長さである。
+abbrev pub others-size {𝓁} : given.others-size-type {𝓁}
+others-size M M-Drop k held = length held
+
+pub others-size-settled {𝓁} : given.others-size-settled-goal {𝓁} others-size
+others-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)
+
+abbrev pub impl-Adapter-M-O-S-fire_each-size {𝓁} : given.impl-Adapter-M-O-S-fire_each-size-type {𝓁}
+impl-Adapter-M-O-S-fire_each-size M O S M-Drop O-Drop S-Drop A A-Actors R R-Reads self cfg sh act rd k hold_max ds = length ds
+
+pub impl-Adapter-M-O-S-fire_each-size-settled {𝓁} : ⦃the-Config-read : Config-read-Hidden {𝓁}⦄ ⦃the-Shape-read : Shape-read-Hidden {𝓁}⦄ ⦃the-Acc-read : Acc-read-Hidden {𝓁}⦄
+    → given.impl-Adapter-M-O-S-fire_each-size-settled-goal {𝓁} impl-Adapter-M-O-S-fire_each-size
+impl-Adapter-M-O-S-fire_each-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)
+
+abbrev pub impl-Adapter-M-O-S-reply_each-size {𝓁} : given.impl-Adapter-M-O-S-reply_each-size-type {𝓁}
+impl-Adapter-M-O-S-reply_each-size M O S M-Drop O-Drop S-Drop A A-Actors R R-Reads self cfg sh act rd k hold_max rs = length rs
+
+pub impl-Adapter-M-O-S-reply_each-size-settled {𝓁} : ⦃the-Config-read : Config-read-Hidden {𝓁}⦄ ⦃the-Shape-read : Shape-read-Hidden {𝓁}⦄ ⦃the-Acc-read : Acc-read-Hidden {𝓁}⦄
+    → given.impl-Adapter-M-O-S-reply_each-size-settled-goal {𝓁} impl-Adapter-M-O-S-reply_each-size
+impl-Adapter-M-O-S-reply_each-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)
+
+abbrev pub impl-Adapter-M-O-S-take_each-size {𝓁} : given.impl-Adapter-M-O-S-take_each-size-type {𝓁}
+impl-Adapter-M-O-S-take_each-size M O S M-Drop O-Drop S-Drop A A-Actors R R-Reads self cfg sh act rd k hold_max is = length is
+
+pub impl-Adapter-M-O-S-take_each-size-settled {𝓁} : ⦃the-Config-read : Config-read-Hidden {𝓁}⦄ ⦃the-Shape-read : Shape-read-Hidden {𝓁}⦄ ⦃the-Acc-read : Acc-read-Hidden {𝓁}⦄
+    → given.impl-Adapter-M-O-S-take_each-size-settled-goal {𝓁} impl-Adapter-M-O-S-take_each-size
+impl-Adapter-M-O-S-take_each-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)
+
+abbrev pub impl-Adapter-M-O-S-flush_each-size {𝓁} : given.impl-Adapter-M-O-S-flush_each-size-type {𝓁}
+impl-Adapter-M-O-S-flush_each-size M O S M-Drop O-Drop S-Drop A A-Actors R R-Reads self cfg sh act rd k hold_max is = length is
+
+pub impl-Adapter-M-O-S-flush_each-size-settled {𝓁} : ⦃the-Config-read : Config-read-Hidden {𝓁}⦄ ⦃the-Shape-read : Shape-read-Hidden {𝓁}⦄ ⦃the-Acc-read : Acc-read-Hidden {𝓁}⦄
+    → given.impl-Adapter-M-O-S-flush_each-size-settled-goal {𝓁} impl-Adapter-M-O-S-flush_each-size
+impl-Adapter-M-O-S-flush_each-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)
+
+abbrev pub impl-Adapter-M-O-S-read_each-size {𝓁} : given.impl-Adapter-M-O-S-read_each-size-type {𝓁}
+impl-Adapter-M-O-S-read_each-size M O S M-Drop O-Drop S-Drop A A-Actors R R-Reads self cfg sh act rd k hold_max os = length os
+
+pub impl-Adapter-M-O-S-read_each-size-settled {𝓁} : ⦃the-Config-read : Config-read-Hidden {𝓁}⦄ ⦃the-Shape-read : Shape-read-Hidden {𝓁}⦄ ⦃the-Acc-read : Acc-read-Hidden {𝓁}⦄
+    → given.impl-Adapter-M-O-S-read_each-size-settled-goal {𝓁} impl-Adapter-M-O-S-read_each-size
+impl-Adapter-M-O-S-read_each-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)
+
+abbrev pub impl-Adapter-M-O-S-rounds-size {𝓁} : given.impl-Adapter-M-O-S-rounds-size-type {𝓁}
+impl-Adapter-M-O-S-rounds-size M O S M-Drop O-Drop S-Drop A A-Actors R R-Reads self cfg sh act rd k hold_max rs = length rs
+
+pub impl-Adapter-M-O-S-rounds-size-settled {𝓁} : ⦃the-Config-read : Config-read-Hidden {𝓁}⦄ ⦃the-Shape-read : Shape-read-Hidden {𝓁}⦄ ⦃the-Acc-read : Acc-read-Hidden {𝓁}⦄
+    → given.impl-Adapter-M-O-S-rounds-size-settled-goal {𝓁} impl-Adapter-M-O-S-rounds-size
+impl-Adapter-M-O-S-rounds-size-settled g π m = map-length _ _ ∙ sym (map-length _ _)
+
+-- tick の回数を数え下ろす。
+abbrev pub impl-Adapter-M-O-S-ticks-size {𝓁} : given.impl-Adapter-M-O-S-ticks-size-type {𝓁}
+impl-Adapter-M-O-S-ticks-size M O S M-Drop O-Drop S-Drop A A-Actors R R-Reads self cfg sh act rd k hold_max n = n
