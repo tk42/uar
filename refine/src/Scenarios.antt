@@ -16,8 +16,8 @@ from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 from uar.Uar.Host use InitAnswer, StepAnswer, answer_fail, answer_next, answer_ok
 from uar.Uar.Io use HostOut, accepted, drained_out, emit_accepted, emit_full, ended_init_ok,
-    ended_next, fits, fits_step, full, injected, is_init_result, next, outcome, send_stopped,
-    shut_down, tick_idle, tick_progress, tick_stopped
+    ended_next, fits, fits_step, full, injected, is_init_result, is_step_result, next, outcome,
+    send_stopped, shut_down, tick_idle, tick_progress, tick_stopped
 from uar.Uar.Running use is_stopping
 from uar.Uar.Types use choose, classify, counter_exhausted, created, host_shutdown, is_live, is_none,
     is_running_stage, is_stopped, permanent, pos, shutdown, stopped, wants
@@ -79,7 +79,7 @@ told cfg sh n m ops = c_answers cfg sh c_first ops (c_fresh (c_start n m))
 
 -- a worker of a state
 abbrev pub wk : Acc → ℕ → CWorker ℕ ℕ ℕ
-at a w = get_or a.st.workers w c_dead
+wk a w = get_or a.st.workers w c_dead
 
 abbrev pub ticks : ℕ → Act → List Op
 ticks zero act = []
@@ -148,7 +148,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t01-order = refl
 
 pub t01-told : told (cfg2 4 100) (sh2 2) 2 1 t01 ≡ injected accepted ∷ (progress 6 ++ [ tick_idle ])
@@ -167,7 +168,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t01-told = refl
 
 -- ── T-02: several sends from A to B ─────────────────────────────────────────
@@ -205,7 +207,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t02-told = refl
 
 -- ── T-03: N + 1 messages to a mailbox of N ──────────────────────────────────
@@ -231,7 +234,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t03-told = refl
 
 -- and the two before it stay, in order
@@ -252,7 +256,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t03-kept = refl
 
 -- ── T-10: the counter runs out in a host operation ──────────────────────────
@@ -281,7 +286,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t10-told = refl
 
 -- every generation has ended, the last first, and none comes back
@@ -303,10 +309,11 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t10-log = refl
 
-pub t10-none : ((wk (run (cfg2 4 2) (sh2 2) 2 1 t10) 0).life, (wk (run (cfg2 4 2) (sh2 2) 2 1 t10) 1).life) ≡ (c_none, c_none)
+pub t10-none : [ (wk (run (cfg2 4 2) (sh2 2) 2 1 t10) 0).life, (wk (run (cfg2 4 2) (sh2 2) 2 1 t10) 1).life ] ≡ [ c_none, c_none ]
 unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
     c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
@@ -322,7 +329,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t10-none = refl
 
 -- ── T-11: a row played again ────────────────────────────────────────────────
@@ -353,7 +361,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t01-log = refl
 
 -- ── T-16: operations after shutdown ─────────────────────────────────────────
@@ -389,11 +398,12 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t16-told = refl
 
 -- no generation is left
-pub t16-none : ((wk (run (cfg2 4 100) (sh2 2) 2 1 t16) 0).life, (wk (run (cfg2 4 100) (sh2 2) 2 1 t16) 1).life) ≡ (c_none, c_none)
+pub t16-none : [ (wk (run (cfg2 4 100) (sh2 2) 2 1 t16) 0).life, (wk (run (cfg2 4 100) (sh2 2) 2 1 t16) 1).life ] ≡ [ c_none, c_none ]
 unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_deliver_phase c_deliver c_remove c_is_live countdown c_downs c_end_generation
     c_end_if_live c_end_list c_end_down c_stop c_halt c_adv_out c_shut_out c_fresh c_idle
@@ -409,7 +419,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t16-none = refl
 
 -- ── T-17: the counter runs out in a step ────────────────────────────────────
@@ -453,7 +464,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t17-sends = refl
 
 -- after the step returns, every generation ends and the runtime stops with
@@ -476,7 +488,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t17-end = refl
 
 -- the host sees the same from the whole tick
@@ -498,7 +511,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t17-told = refl
 
 -- ── T-19: more outputs than the outbox holds ────────────────────────────────
@@ -541,7 +555,8 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t19-emits = refl
 
 -- the step fails and the worker is restarted, and drain hands out the two
@@ -564,5 +579,6 @@ unfolding c_has c_enqueue c_wake c_miss c_gen_ok c_deliver_live c_deliver_life
     c_allowed_life c_tick_end_at c_tick_end_of c_tick_end c_step c_init_result c_step_result
     c_call_input c_body c_reply c_begins c_tick_out c_apply c_run c_tick_inputs c_tick
     c_after c_operate c_perform c_play c_answers c_copies classify is_none is_running_stage
-    is_stopped wants is_live pos choose fits fits_step outcome is_init_result is_stopping
+    is_stopped wants is_live pos choose fits fits_step outcome is_init_result
+    is_step_result is_stopping
 t19-told = refl
