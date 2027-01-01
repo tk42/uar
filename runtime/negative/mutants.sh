@@ -18,26 +18,20 @@ wanted=("$@")
 accepted=0
 refused=0
 
-# mutant NAME DIR FILE SED-EXPRESSION...
-mutant() {
-  local name=$1 dir=$2 file=$3
-  shift 3
-  if [ ${#wanted[@]} -gt 0 ]; then
-    local found=0 it
-    for it in "${wanted[@]}"; do [ "$it" = "$name" ] && found=1; done
-    [ $found = 1 ] || return 0
-  fi
-  rm -rf uar_mut
-  mkdir -p uar_mut
-  cp -r "uar/runtime/$dir" "uar_mut/$dir"
+# edit DIR FILE SED-EXPRESSION...
+# 写しの FILE を書き換える。何も変わらなければ失敗する。
+edit() {
+  local dir=$1 file=$2
+  shift 2
   local args=() expression
   for expression; do args+=(-e "$expression"); done
   sed -i -E "${args[@]}" "uar_mut/$dir/$file"
-  if cmp -s "uar/runtime/$dir/$file" "uar_mut/$dir/$file"; then
-    echo "ERROR    $name: the edit changed nothing"
-    accepted=$((accepted + 1))
-    return 0
-  fi
+  ! cmp -s "uar/runtime/$dir/$file" "uar_mut/$dir/$file"
+}
+
+# build NAME DIR
+build() {
+  local name=$1 dir=$2
   if bazel build "//uar_mut/$dir:all" > "$logs/$name.log" 2>&1; then
     echo "ACCEPTED $name"
     accepted=$((accepted + 1))
@@ -48,6 +42,49 @@ mutant() {
     goals=$(grep -oE '^ +goal [^ ,]+' "$logs/$name.log" | awk '{print $2}' | sort -u | tr '\n' ' ')
     echo "refused  $name: ${why:-no line that starts with error}${goals:+ [goals: ${goals% }]}"
   fi
+}
+
+# selected NAME: 名前が指定されていないか、指定された名前の1つである。
+selected() {
+  [ ${#wanted[@]} -eq 0 ] && return 0
+  local it
+  for it in "${wanted[@]}"; do [ "$it" = "$1" ] && return 0; done
+  return 1
+}
+
+# copy DIR
+copy() {
+  rm -rf uar_mut
+  mkdir -p uar_mut
+  cp -r "uar/runtime/$1" "uar_mut/$1"
+}
+
+# mutant NAME DIR FILE SED-EXPRESSION...
+mutant() {
+  local name=$1 dir=$2 file=$3
+  shift 3
+  selected "$name" || return 0
+  copy "$dir"
+  if ! edit "$dir" "$file" "$@"; then
+    echo "ERROR    $name: the edit changed nothing"
+    accepted=$((accepted + 1))
+    return 0
+  fi
+  build "$name" "$dir"
+}
+
+# mutant_two NAME DIR FILE SED-EXPRESSION FILE2 SED-EXPRESSION2
+# 2つのファイルを1つずつ書き換える(実装を誤らせ、証明の側にもそれに合わせたものを足す)。
+mutant_two() {
+  local name=$1 dir=$2
+  selected "$name" || return 0
+  copy "$dir"
+  if ! edit "$dir" "$3" "$4" || ! edit "$dir" "$5" "$6"; then
+    echo "ERROR    $name: an edit changed nothing"
+    accepted=$((accepted + 1))
+    return 0
+  fi
+  build "$name" "$dir"
 }
 
 # deliver (Core Semantics §4.2)。契約は refine/ の c_deliver。
@@ -207,6 +244,31 @@ mutant terminate-forgets-seq kernel src/lib.rt '/pub fn terminate/,/^    \{$/{/e
 mutant start-forgets-seq kernel src/lib.rt '/pub fn start_worker/,/^    \{$/{/ensures seq/d}'
 mutant begin-forgets-gens kernel src/lib.rt '/pub fn tick_begin/,/^    \{$/{/ensures gens/d}'
 mutant step-forgets-bounded kernel src/lib.rt '/pub fn step\(/,/^    \{$/{/ensures bounded/d}'
+
+# 最初の状態。契約は refine/ の c_start と、操作の `requires` が成り立つこと。
+mutant first-seq-one kernel src/lib.rt 's/^            seq: 0,$/            seq: 1,/'
+mutant first-queue-empty kernel src/lib.rt 's/^            queue: new_queue\(n\),$/            queue: Vec::new(),/'
+mutant first-queue-reversed kernel src/lib.rt 's/^        queue\.push\(count\);$/        queue.push(n - 1 - count);/'
+mutant first-sups-down kernel src/lib.rt 's/made\.push\(Sup \{ up: true,/made.push(Sup { up: false,/'
+mutant first-sups-per-worker kernel src/lib.rt 's/^            sups: new_sups\(m\),$/            sups: new_sups(n),/'
+mutant first-generation-one kernel src/lib.rt 's/made\.push\(Worker \{ generation: 0,/made.push(Worker { generation: 1,/'
+mutant first-no-slots kernel src/lib.rt 's/empties\(n\)\) \}\);/empties(0)) });/'
+mutant first-forgets-value kernel src/lib.rt '/pub fn start\(/,/^    \{$/{/ensures \{ result ≡ specs\.c_start n m \}/d}'
+# 値の契約が無いとき、操作の列の `requires` は上限の契約から出る。
+mutant first-only-seq kernel src/lib.rt '/pub fn start\(/,/^    \{$/{/ensures \{ result ≡ specs\.c_start n m \}/d;/ensures bounded/d}'
+mutant first-only-bounded kernel src/lib.rt '/pub fn start\(/,/^    \{$/{/ensures \{ result ≡ specs\.c_start n m \}/d;/ensures seq/d}'
+mutant rules-without-zeros-le kernel proofs/Lib.antt '/^pub ruleset/,$ s/ gens-replicate, zeros-le/ gens-replicate/'
+
+# 停止しない step を持つアクター (設計書 §12.1 の T-12)。クレートは `#![total]` なので、アクターの
+# メソッドの本体に終わらないループや再帰があれば、その本体で拒否される。`#[partial]` で外すと、
+# 本体は受理されるが、そのアクターを Kernel に渡す total な関数 (play_quiet) で拒否される。
+mutant actor-step-loops kernel src/lib.rt 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        while st == st {}\n        (Vec::new(), StepAnswer::Next(st))/'
+# ループの不変条件と測度を与えても、測度が減ることを示せない。
+mutant_two actor-step-loops-measured kernel src/lib.rt 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        while st == st {}\n        (Vec::new(), StepAnswer::Next(st))/' proofs/Invariants.antt '$ a abbrev pub impl-Actors-for-Quiet-on_step {𝓁} : given.impl-Actors-for-Quiet-on_step-given {𝓁, _}\nimpl-Actors-for-Quiet-on_step = record { loop-st = λ now. now.st ≡ now.st; loop-st-measure = λ now. now.st; }'
+mutant actor-step-recurses kernel src/lib.rt 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        if st != 0 {\n            return self.on_step(_w, st, _e);\n        }\n        (Vec::new(), StepAnswer::Next(st))/'
+mutant actor-step-partial kernel src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, _e: Event\) -> \(Vec<Call>, StepAnswer\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, _e: Event) -> (Vec<Call>, StepAnswer) {/'
+mutant actor-partial-step-loops kernel src/lib.rt 's/^    fn on_step\(&self, _w: usize, st: u64, _e: Event\) -> \(Vec<Call>, StepAnswer\) \{$/    #[partial]\n    fn on_step(\&self, _w: usize, st: u64, _e: Event) -> (Vec<Call>, StepAnswer) {/' 's/^        \(Vec::new\(\), StepAnswer::Next\(st\)\)$/        while st == st {}\n        (Vec::new(), StepAnswer::Next(st))/'
+mutant actor-init-partial kernel src/lib.rt 's/^    fn on_init\(&self, _w: usize, _g: u64\) -> InitAnswer \{$/    #[partial]\n    fn on_init(\&self, _w: usize, _g: u64) -> InitAnswer {/'
 
 rm -rf uar_mut
 echo "refused $refused, accepted $accepted"

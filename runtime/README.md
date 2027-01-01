@@ -12,7 +12,8 @@ The Rattle code of UAR. Its contracts are stated against the procedures of
                          inputs of a tick (section 5), the host operations
                          (section 3.3) and a row of them; the actors are a
                          trait, `Actors`, whose ghost member is refine's
-                         `CActors`
+                         `CActors`; the first state (refine's `c_start`)
+                         and a row of operations from it
       specs/Lib.antt     the names that the contracts cite, from the model
                          and from refine/
       proofs/            the equations of refine's procedures, and the lemmas
@@ -21,12 +22,14 @@ The Rattle code of UAR. Its contracts are stated against the procedures of
                          and the host operations, Supervision.antt for
                          notify to terminate, Ticks.antt for the inputs
                          of a tick, Operate.antt for the host's tick and
-                         a row of host operations; Invariants.antt has the
-                         loops' invariants and the recursions' sizes
+                         a row of host operations, Start.antt for the
+                         first state; Invariants.antt has the loops'
+                         invariants and the recursions' sizes
     logic/               the model and refine/ as AnTT libraries, added to
                          Rattle's logic; their src/ is copied at sync
     negative/mutants.sh  copies of the crate, each wrong in one place, that
-                         the build has to refuse
+                         the build has to refuse; among them, actors whose
+                         methods do not end (T-12 of the design)
 
 ## Building
 
@@ -36,3 +39,4 @@ upstream workspace, as `//uar/runtime/...`.
     spike/rattle/vm.sh sync
     spike/rattle/vm.sh build //uar/runtime/kernel:uar_kernel
     spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh'
+    spike/rattle/vm.sh sh 'bash uar/runtime/negative/mutants.sh NAME...'   only these

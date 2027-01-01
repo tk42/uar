@@ -49,6 +49,7 @@ pub from uar_refine.Actors use
 pub from uar_refine.Operate use
     COp, c_after, c_answers, c_op_advance, c_op_drain, c_op_inject, c_op_shutdown, c_op_tick,
     c_operate, c_perform, c_play
+pub from uar_refine.Declared use c_copies, c_new_sup, c_new_worker, c_start
 
 from Prim.Native.Nat use ℕ
 from native.Bool use ltb
