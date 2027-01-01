@@ -61,7 +61,7 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 | `Play.antt` | 両側の操作の組(`Twin`)、操作の列が `Sim` を保ち、ホストへの答えの列が同じであること | 13 |
 | `Reached.antt` | Kernel の側の上限(`KBounds`)、モデルの到達可能な状態についての定理を Kernel の到達する状態に移したもの(`reached-bounds`) | 14 |
 | `Declared.antt` | 数で宣言した木(`Decl`)とその検査(`d_valid`)、そこから作る仕様(`spec_of`)、番号付け(`frame_of`)、整形式性(`wf_of`)、Kernel の初期状態(`c_init`)とモデルの初期状態との対応(`init-sim`)、宣言した木での一致と上限(`declared-play`、`declared-bounds`) | 73 |
-| `Scenarios.antt` | 設計書の試験のうち Supervisor が関わらないもの(T-01〜T-03、T-10、T-11、T-16、T-17、T-19)を、Kernel の計算として確かめたもの | 52 |
+| `Scenarios.antt` | 設計書の試験のうち Supervisor が関わらないもの(T-01〜T-03、T-10、T-11、T-16、T-17、T-19)を、Kernel の計算として確かめたもの | 51 |
 | `Supervised.antt` | 設計書の試験のうち監視と watch のもの(T-04〜T-09、T-13〜T-15、T-18)を、同じ形で確かめたもの | 42 |
 | `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver、halt、ホスト操作、notify、startSubtree、terminate、TickBegin、TickEnd、ホストから見た tick、操作の列の評価、例の木で到達する状態の上限、例の木を数で宣言したもの | 64 |
 
@@ -238,7 +238,7 @@ tick の入力の証明は、deliver、endGeneration、halt、terminate の定�
 - どれも `refl` で通る。
 - Kernel はモデルと同じことをする(`play-sim`)ので、これはモデルの振る舞いでもある。
 - 一致の定理は、Kernel がモデルに従うことを言う。この試験は、モデル自体が設計書の意図どおりに振る舞うことを、具体的な入力で確かめる。
-- 期待する値は、設計書の記述から手で導いて書いた。T-08、T-09、T-18 の3つは、最初に書いた値が計算と合わなかった。調べると、どれも私の導き方の誤りだった。
+- 期待する値は、設計書の記述から手で導いて書いた。T-08、T-09、T-18 の3つは、最初に書いた値が計算と合わなかった。調べると、どれも値を導くときの誤りで、Kernel とモデルの誤りではなかった。
   - T-08：上限を越えた時点で、失敗したワーカーはもう終わっているので、部分木の停止で kill されるのはもう一方のワーカーだけである。
   - T-09 と T-18：世代の数え方を1つ誤っていた。
 
