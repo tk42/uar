@@ -27,7 +27,7 @@
 use std::cell::Seen;
 use std::marker::Model;
 use std::mem::replace;
-use uar_kernel::{Acc, Actors, Call, Config, Event, HostOut, InitAnswer, Kernel, Op, SendResult, Shape, StepAnswer};
+use uar_kernel::{Acc, Actors, Call, Config, Event, HostOut, InitAnswer, Kernel, Obs, Op, SendResult, Shape, StepAnswer};
 
 // ── 型 ──────────────────────────────────────────────────────────────────────
 
@@ -246,6 +246,63 @@ impl<M: Drop, O: Drop, S: Drop> Adapter<M, O, S> {
         ensures { result ≡ self.now.dropped }
     {
         self.dropped
+    }
+
+    // ── 殻のための取り出しと問い合わせ(docs/phase5a.md §2) ──────────────────
+    //
+    // `sent`、`discarded`、観測イベントの列は、ラウンドのたびに伸びる。入出力をする殻は、外へ
+    // 渡した分を取り出して、メモリを有界に保つ。取り出しはホスト操作ではなく、Kernel の状態
+    // (`acc.st`)にもログにも触れない。refine/ の再生の定理(`replay`)は `acc` と `log` についての
+    // 主張なので、取り出しの後も同じ形で成り立つ(docs/phase5a.md §2.2)。
+
+    /// 外界へ渡す出力を取り出し、空にする。ほかは変えない。
+    pub fn take_sent(&mut self) -> Vec<O>
+        ensures { result ≡ self.old.sent }
+        ensures rest { self.new ≡ record self.old { sent = [] } }
+    {
+        replace(&mut self.sent, Vec::new())
+    }
+
+    /// 破棄した効果の結果(終わった世代へのもの)を取り出し、空にする。ほかは変えない。
+    pub fn take_discarded(&mut self) -> Vec<Reply<M>>
+        ensures { result ≡ self.old.discarded }
+        ensures rest { self.new ≡ record self.old { discarded = [] } }
+    {
+        replace(&mut self.discarded, Vec::new())
+    }
+
+    /// ここまでの観測イベントを取り出し、空にする。Kernel の状態とログは変えない。
+    pub fn take_events(&mut self) -> Vec<Obs>
+        ensures { result ≡ self.old.acc.log }
+        ensures rest { self.new ≡ record self.old { acc = record self.old.acc { log = [] } } }
+    {
+        self.acc.take_log()
+    }
+
+    /// 論理時刻。
+    pub fn time(&self) -> u64
+        ensures { result ≡ self.now.acc.st.now }
+    {
+        self.acc.time()
+    }
+
+    /// 表の期限のうち、最も早いもの。表が空なら無し。殻が、次にいつまで入力を待つかを決める
+    /// ための手がかりで、機能の契約は持たない(止まることと、パニックしないことだけを検査する)。
+    pub fn next_due(&self) -> Option<u64> {
+        let mut best = None;
+        for d in self.deadlines.iter() {
+            best = match best {
+                None => Some(d.due),
+                Some(b) => Some(if d.due < b { d.due } else { b }),
+            };
+        }
+        best
+    }
+
+    /// 待ち行列に入力があるか、効果の結果が待っているか。殻が、入力を待たずに次のラウンドを
+    /// 行うかを決めるための手がかりで、機能の契約は持たない。
+    pub fn pending(&self) -> bool {
+        !self.held.is_empty() || !self.waiting.is_empty()
     }
 
     /// ワーカー `w` が世代 `g` で生存している(refine/ の a_live)。

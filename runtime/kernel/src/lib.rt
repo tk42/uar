@@ -2487,3 +2487,18 @@ impl<M: Drop, O: Drop, S: Drop> Acc<M, O, S> {
         }
     }
 }
+
+// ── 殻のための取り出し ────────────────────────────────────────────────────────
+//
+// 入出力をする殻(`runtime/shell`、`runtime/port`、docs/phase5a.md)が使う。観測イベントの列は
+// 操作のたびに伸びるので、殻は外へ渡した分を取り出して、メモリを有界に保つ。状態は変えない。
+
+impl<M: Drop, O: Drop, S: Drop> Acc<M, O, S> {
+    /// ここまでの観測イベントを取り出し、列を空にする。状態(`st`)は変えない。
+    pub fn take_log(&mut self) -> Vec<Obs>
+        ensures { result ≡ self.old.log }
+        ensures rest { self.new ≡ record self.old { log = [] } }
+    {
+        replace(&mut self.log, Vec::new())
+    }
+}

@@ -1,0 +1,330 @@
+//! ポート形態(設計書 §3.2、§6.6 の「ポート形態の枠」、docs/phase5a.md §4)。
+//!
+//! 別のプロセスが、標準入出力の枠で Kernel を駆動する。枠は「4バイトの長さ(ビッグエンディアン)と
+//! 本体」である。要求はホスト操作1つで、応答は、その答えと、その操作の観測イベントの列である。
+//! drain の応答は、出力の列を含む。アクターが行う ctx の操作は実行ファイルの中で完結し、枠には
+//! 現れない。形(b)で、外部の Rust(`../frames.rs`)は、枠を読むことと書くことの2つである。
+//!
+//! 木は T-01 と T-11 のもの(refine/ の Scenarios.antt の `cfg2`、`sh2`)で、Supervisor 1つの下に
+//! ワーカー2つ、runtime の識別子は 0 である。アクターは2つを持ち、tick の要求が選ぶ。refine/ で
+//! tick の操作がアクターを持つ(`c_op_tick act`)のと同じである。
+//!
+//! - `passer`: メッセージ k を受けると、もう一方のワーカーへ k - 1 を送る(0 なら何もしない)。
+//! - `echo`: メッセージ k を受けると、k を出力する。
+//!
+//! 要求の本体。
+//!
+//! | 最初のバイト | 操作 | 続き |
+//! | --- | --- | --- |
+//! | 0x10 | 開く(最初の要求) | 設定(0: T-11 の `cfg2 4 100`、1: 測定用。上限が 2^62) |
+//! | 1 | tick | アクター(0: passer、1: echo) |
+//! | 2 | advance | 幅 |
+//! | 3 | inject | runtime、アドレス、メッセージ |
+//! | 4 | drain | |
+//! | 5 | shutdown | |
+//! | 0x11 | T-11 をリンク形態で行う | |
+//!
+//! 応答の本体は、要求の最初のバイト、答え(`uar_wire::put_answer`)、観測イベントの列
+//! (`uar_wire::put_events`)である。開く要求への答えは、答えの場所に種類 0 を置く。0x11 の応答は、
+//! 同じ実行ファイルの中で T-11 の呼び出し列を最初の状態から行ったときの観測イベントの列である。
+//!
+//! 終了コード。入力が終われば 0、長さが 1 から 64 でない枠には 2、本体の途中で入力が終われば 3、
+//! 応答を書けなければ 4、知らない要求には 5。
+
+#![total]
+
+use uar_kernel::{Acc, Actors, Call, Config, Dest, Event, HostOut, InitAnswer, Kernel, Mode, Obs, Op, Shape, StepAnswer, play_from_start};
+use uar_wire::{put_answer, put_events, put_head_zero, put_u8, u64_at, u8_at};
+
+#[rust_path = "frames"]
+unsafe extern "Rust" {
+    #[rust_name = "fill"]
+    safe fn fill(buffer: &mut [u8]) -> bool;
+
+    #[rust_name = "emit"]
+    safe fn emit(body: &[u8]) -> bool;
+}
+
+// ── アクター ────────────────────────────────────────────────────────────────
+
+/// refine/ の Scenarios.antt の `passer`。
+#[derive(Clone, Copy)]
+pub struct Passer {}
+
+impl Actors<u64, u64, u64> for Passer {
+    ghost actors = { λ me. specs.passer };
+
+    fn on_init(&self, _w: usize, _g: u64) -> InitAnswer<u64> {
+        InitAnswer::Ok(0)
+    }
+
+    fn on_step(&self, w: usize, st: u64, e: Event<u64>) -> (Vec<Call<u64, u64>>, StepAnswer<u64>) {
+        let mut calls = Vec::new();
+        if let Event::Message(k) = e {
+            if k > 0 {
+                let to = if w == 0 { 1 } else { 0 };
+                calls.push(Call::Send(Dest::Addr(0, to), k - 1));
+            }
+        }
+        (calls, StepAnswer::Next(st))
+    }
+}
+
+/// refine/ の Scenarios.antt の `echo`。
+#[derive(Clone, Copy)]
+pub struct Echo {}
+
+impl Actors<u64, u64, u64> for Echo {
+    ghost actors = { λ me. specs.echo };
+
+    fn on_init(&self, _w: usize, _g: u64) -> InitAnswer<u64> {
+        InitAnswer::Ok(0)
+    }
+
+    fn on_step(&self, _w: usize, st: u64, e: Event<u64>) -> (Vec<Call<u64, u64>>, StepAnswer<u64>) {
+        let mut calls = Vec::new();
+        if let Event::Message(k) = e {
+            calls.push(Call::Emit(k));
+        }
+        (calls, StepAnswer::Next(st))
+    }
+}
+
+// ── 木と設定 ────────────────────────────────────────────────────────────────
+
+/// T-11 の設定(refine/ の `cfg2 4 100`)。
+fn config_t11() -> Config
+    ensures { result ≡ specs.cfg2 4 100 }
+{
+    let mut caps = Vec::new();
+    caps.push(4);
+    caps.push(4);
+    Config::new(0, caps, 100, 100)
+}
+
+/// 測定用の設定: 通し番号と論理時刻の上限を 2^62 にしたもの。
+fn config_bench() -> Config {
+    let mut caps = Vec::new();
+    caps.push(4);
+    caps.push(4);
+    Config::new(0, caps, 4611686018427387904, 4611686018427387904)
+}
+
+/// 木(refine/ の `sh2 2`)。
+fn shape() -> Shape
+    ensures { result ≡ specs.sh2 2 }
+{
+    let mut watches = Vec::new();
+    watches.push(Vec::new());
+    watches.push(Vec::new());
+    let mut parents = Vec::new();
+    parents.push(0);
+    parents.push(0);
+    let mut ancestors = Vec::new();
+    ancestors.push(Vec::new());
+    let mut worker_modes = Vec::new();
+    worker_modes.push(Mode::Permanent);
+    worker_modes.push(Mode::Permanent);
+    let mut sup_modes = Vec::new();
+    sup_modes.push(Mode::Permanent);
+    let mut max_restarts = Vec::new();
+    max_restarts.push(3);
+    let mut windows = Vec::new();
+    windows.push(10);
+    Shape::new(watches, 5, parents, ancestors, worker_modes, sup_modes, max_restarts, windows, 2)
+}
+
+// ── 駆動されるもの ──────────────────────────────────────────────────────────
+
+/// Kernel の状態と設定。型の不変条件として、Kernel の操作の `requires` と、観測イベントの列が
+/// 空であること(操作ごとに取り出す)を持つ。
+#[derive(Drop)]
+pub struct Served {
+    cfg: Config,
+    sh: Shape,
+    a: Acc<u64, u64, u64>,
+    ghost seq: { a.st.seq ≤ cfg.seq_max },
+    ghost bounded: { specs.gens_le sh.gen_max (specs.gens a.st.workers) ≡ true },
+    ghost empty: { a.log ≡ [] },
+}
+
+impl Served {
+    /// 設定 `profile`(0 なら T-11 の設定)で、最初の状態を作る。
+    pub fn open(profile: u8) -> Served {
+        let cfg = if profile == 0 { config_t11() } else { config_bench() };
+        let sh = shape();
+        let k = Kernel::start(&cfg, &sh, 2, 1);
+        Served { cfg: cfg, sh: sh, a: Acc::of(k) }
+    }
+
+    /// ホスト操作を1つ行う。答えと、その操作の観測イベントの列を返す。契約は refine/ の
+    /// `c_operate` と `c_perform` で、観測イベントの列は、空の列から `c_perform` したもののログである。
+    pub fn perform<A: Actors<u64, u64, u64>>(self, act: &A, op: Op<u64>) -> (Served, HostOut<u64, u64>, Vec<Obs>)
+        ensures answer {
+            result.1 ≡ (specs.c_operate self.cfg self.sh specs.c_first (specs.c_op_of (A-Actors.actors act.now) op) self.a.st).out
+        }
+        ensures events {
+            result.2 ≡ (specs.c_perform self.cfg self.sh specs.c_first (specs.c_op_of (A-Actors.actors act.now) op) self.a).log
+        }
+        ensures state {
+            result.0.a.st ≡ (specs.c_perform self.cfg self.sh specs.c_first (specs.c_op_of (A-Actors.actors act.now) op) self.a).st
+        }
+    {
+        let Served { cfg, sh, a } = self;
+        let (a, out) = a.perform(&cfg, &sh, act, op);
+        let mut a = a;
+        let events = a.take_log();
+        (Served { cfg: cfg, sh: sh, a: a }, out, events)
+    }
+}
+
+/// T-11 の呼び出し列(refine/ の `t01`: runtime 0 のワーカー 0 へ 3 を inject し、tick を7回)。
+fn t11_ops() -> Vec<Op<u64>>
+    ensures {
+        result
+        ≡ [ specs.do_inject 0 0 3, specs.do_tick, specs.do_tick, specs.do_tick, specs.do_tick, specs.do_tick,
+            specs.do_tick, specs.do_tick ]
+    }
+{
+    let mut ops = Vec::new();
+    ops.push(Op::Inject(0, 0, 3));
+    ops.push(Op::Tick);
+    ops.push(Op::Tick);
+    ops.push(Op::Tick);
+    ops.push(Op::Tick);
+    ops.push(Op::Tick);
+    ops.push(Op::Tick);
+    ops.push(Op::Tick);
+    ops
+}
+
+/// T-11 の呼び出し列を、同じ実行ファイルの中で、最初の状態から行う(リンク形態)。観測イベントの
+/// 列を返す。契約は、refine/ の Scenarios.antt が `refl` で計算した値(`t01-log`)である。
+pub fn t11_link() -> Vec<Obs>
+    ensures {
+        result
+        ≡ [ specs.c_step_began 0 0 specs.c_of_init, specs.c_step_ended 0 0 specs.ended_init_ok,
+            specs.c_step_began 1 0 specs.c_of_init, specs.c_step_ended 1 0 specs.ended_init_ok,
+            specs.c_step_began 0 0 (specs.c_of_msg 0), specs.c_step_ended 0 0 specs.ended_next,
+            specs.c_step_began 1 0 (specs.c_of_msg 1), specs.c_step_ended 1 0 specs.ended_next,
+            specs.c_step_began 0 0 (specs.c_of_msg 2), specs.c_step_ended 0 0 specs.ended_next,
+            specs.c_step_began 1 0 (specs.c_of_msg 3), specs.c_step_ended 1 0 specs.ended_next ]
+    }
+{
+    let cfg = config_t11();
+    let sh = shape();
+    let (a, _) = play_from_start(&cfg, &sh, &Passer {}, 2, 1, t11_ops());
+    let mut a = a;
+    a.take_log()
+}
+
+// ── 枠 ──────────────────────────────────────────────────────────────────────
+
+/// 本体の上限。
+const BODY: usize = 64;
+
+/// 枠を1つ読み、本体の長さを返す。入力が終われば 0 を返す。長さが範囲の外なら `BODY + 1`、本体の
+/// 途中で終われば `BODY + 2` を返す。
+#[partial]
+fn read_frame(body: &mut [u8; BODY]) -> usize {
+    let mut header = [0u8; 4];
+    if !fill(&mut header) {
+        return 0;
+    }
+    let n = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    if n == 0 || n > BODY as u32 {
+        return BODY + 1;
+    }
+    let n = n as usize;
+    if !fill(&mut body[0..n]) {
+        return BODY + 2;
+    }
+    n
+}
+
+/// 要求の本体を、ホスト操作にする。知らない要求なら無し。tick の要求なら、アクターの番号も返す。
+fn op_of(b: &[u8]) -> Option<(Op<u64>, u8)> {
+    match u8_at(b, 0) {
+        Some(1) => match u8_at(b, 1) {
+            Some(0) => Some((Op::Tick, 0)),
+            Some(1) => Some((Op::Tick, 1)),
+            _ => None,
+        },
+        Some(2) => match u64_at(b, 1) {
+            Some(dt) => Some((Op::Advance(dt), 0)),
+            None => None,
+        },
+        Some(3) => match (u64_at(b, 1), u64_at(b, 9), u64_at(b, 17)) {
+            (Some(r), Some(w), Some(m)) => {
+                if w < 1048576 {
+                    Some((Op::Inject(r, w as usize, m), 0))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        Some(4) => Some((Op::Drain, 0)),
+        Some(5) => Some((Op::Shutdown, 0)),
+        _ => None,
+    }
+}
+
+#[partial]
+fn main() -> u8 {
+    let mut body = [0u8; BODY];
+    let n = read_frame(&mut body);
+    if n == 0 {
+        return 0;
+    }
+    if n > BODY {
+        return if n == BODY + 1 { 2 } else { 3 };
+    }
+    let profile = match (u8_at(&body, 0), u8_at(&body, 1)) {
+        (Some(16), Some(p)) => p,
+        _ => return 5,
+    };
+    let mut served = Served::open(profile);
+    let mut reply = Vec::new();
+    put_u8(&mut reply, 16);
+    put_head_zero(&mut reply);
+    put_events(&mut reply, &Vec::new());
+    if !emit(reply.as_slice()) {
+        return 4;
+    }
+    loop {
+        let n = read_frame(&mut body);
+        if n == 0 {
+            return 0;
+        }
+        if n > BODY {
+            return if n == BODY + 1 { 2 } else { 3 };
+        }
+        let first = match u8_at(&body, 0) {
+            None => 0,
+            Some(x) => x,
+        };
+        let mut reply = Vec::new();
+        put_u8(&mut reply, first);
+        if first == 17 {
+            put_head_zero(&mut reply);
+            put_events(&mut reply, &t11_link());
+        } else {
+            let (op, actor) = match op_of(&body[0..n]) {
+                None => return 5,
+                Some(x) => x,
+            };
+            let (next, out, events) = if actor == 0 {
+                served.perform(&Passer {}, op)
+            } else {
+                served.perform(&Echo {}, op)
+            };
+            served = next;
+            put_answer(&mut reply, out);
+            put_events(&mut reply, &events);
+        }
+        if !emit(reply.as_slice()) {
+            return 4;
+        }
+    }
+}

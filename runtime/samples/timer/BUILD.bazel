@@ -1,0 +1,14 @@
+load("//bazel:rules.bzl", "rattle_library")
+
+# 殻で駆動する例(docs/phase5a.md §3): 期限と効果の往復。アクターと、出力を読む関数と、
+# ラウンドを行う `Driver`。契約は refine/ のアダプタに対して述べる。入出力はしない。
+rattle_library(
+    name = "uar_timer",
+    logic = "//uar/runtime/logic",
+    deps = [
+        "//library/std",
+        "//uar/runtime/adapter:uar_adapter",
+        "//uar/runtime/kernel:uar_kernel",
+        "//uar/runtime/wire:uar_wire",
+    ],
+)

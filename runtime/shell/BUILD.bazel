@@ -1,0 +1,25 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel:rules.bzl", "rattle_binary")
+
+# 外部の Rust: 時計、入力を待つこと、枠を書くこと、偽の効果の実行、入力ログ。標準ライブラリだけを使う。
+rust_library(
+    name = "host",
+    srcs = ["host.rs"],
+    edition = "2024",
+)
+
+# 殻(docs/phase5a.md)。形(b): main は Rattle で、外部の Rust を狭い境界の後ろで呼ぶ。外部の関数の
+# 契約は公理になる(`axioms`)。ビルドはその一覧を出し、`uar_shell.verdict.axioms` に書く。
+rattle_binary(
+    name = "uar_shell",
+    axioms = ["uar_shell"],
+    logic = "//uar/runtime/logic",
+    rust_deps = [":host"],
+    deps = [
+        "//library/std",
+        "//uar/runtime/adapter:uar_adapter",
+        "//uar/runtime/kernel:uar_kernel",
+        "//uar/runtime/samples/timer:uar_timer",
+        "//uar/runtime/wire:uar_wire",
+    ],
+)

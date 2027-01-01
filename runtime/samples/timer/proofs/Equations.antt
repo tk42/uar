@@ -1,0 +1,13 @@
+-- 殻で駆動する例の補題。
+from RattleGenerated.Prelude use ThisTarget
+mod Equations ⦃this_target : ThisTarget⦄ where
+
+from std.List use List, []
+from std.Path use refl, ◌≡◌
+from uar_refine.Actors use CActors
+from Rattle.uar_kernel.specs use with_actors
+
+-- 最初のログは空なので、アクターを渡しても空である(`Driver::new`)。
+pub with_actors-nil : {Msg Out St Code : Type 0} (act : CActors Msg Out St Code) → with_actors {Msg = Msg} act [] ≡ []
+unfolding with_actors
+with_actors-nil act = refl

@@ -1,0 +1,11 @@
+-- ポート形態の仕様。
+--
+-- アクターは refine/ の Scenarios.antt の `passer`(T-01 と T-11)と `echo`(T-16)である。T-11 の
+-- 呼び出し列 `t01` と、その観測イベントの値(`t01-log`)も、そこにある。
+pub from uar_refine.Scenarios use cfg2, echo, other, pass_on, passer, run, sh2, t01, ticks
+pub from uar_refine.Operate use c_operate, c_perform
+pub from uar_refine.Tick use c_first
+pub from uar_refine.Kernel use
+    c_of_init, c_of_msg, c_step_began, c_step_ended
+pub from uar.Uar.Io use ended_init_ok, ended_next
+pub from Rattle.uar_kernel.specs use c_op_of, do_inject, do_tick, gens, gens_le, with_actors

@@ -1,0 +1,23 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel:rules.bzl", "rattle_binary")
+
+# 外部の Rust: 標準入出力の枠を読み書きする。標準ライブラリだけを使う。
+rust_library(
+    name = "frames",
+    srcs = ["frames.rs"],
+    edition = "2024",
+)
+
+# ポート形態(docs/phase5a.md §4): 別のプロセスが、枠付きの標準入出力で Kernel を駆動する。
+# 形(b)で、外部の関数は、枠を読むことと書くことの2つである。
+rattle_binary(
+    name = "uar_portform",
+    axioms = ["uar_portform"],
+    logic = "//uar/runtime/logic",
+    rust_deps = [":frames"],
+    deps = [
+        "//library/std",
+        "//uar/runtime/kernel:uar_kernel",
+        "//uar/runtime/wire:uar_wire",
+    ],
+)

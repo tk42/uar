@@ -1,0 +1,230 @@
+//! 殻の枠の本体を作る部品(docs/phase5a.md §4)。
+//!
+//! 枠は「4バイトの長さ(ビッグエンディアン)と本体」である(設計書 §6.6)。長さを付けるのと、
+//! 標準入出力やファイルに書くのは外部の Rust の側で、ここは本体だけを作り、読む。
+//!
+//! - 数はどれも8バイトのビッグエンディアン(`u64`)で書く。種類は1バイトで書く。
+//! - 読む側は、決まった位置から決まった長さを読む。足りなければ無しを返す。可変の長さの列は、
+//!   本体を分けて、1つの枠に1つの項目を入れる(docs/phase5a.md §4)。
+//! - 観測イベントは、種類の1バイトと8つの数の、65バイトの決まった形にする(`put_obs`)。
+//!
+//! 符号化の関数には機能の契約を付けていない。検査するのは、止まること、パニックしないこと、
+//! 添字が範囲に入ることだけである。読み戻して同じ値になることは、試験(再生と T-24)で確かめる。
+
+#![total]
+
+use uar_kernel::{Decision, Ended, HostOut, Kind, Node, Obs, Reason, SendResult, StopReason};
+
+// ── 数 ──────────────────────────────────────────────────────────────────────
+
+/// 1バイトを足す。
+pub fn put_u8(out: &mut Vec<u8>, v: u8) {
+    out.push(v);
+}
+
+/// 8バイトのビッグエンディアンで足す。
+pub fn put_u64(out: &mut Vec<u8>, v: u64) {
+    let b = v.to_be_bytes();
+    out.push(b[0]);
+    out.push(b[1]);
+    out.push(b[2]);
+    out.push(b[3]);
+    out.push(b[4]);
+    out.push(b[5]);
+    out.push(b[6]);
+    out.push(b[7]);
+}
+
+/// 位置 `at` の1バイト。範囲の外なら無し。
+pub fn u8_at(b: &[u8], at: usize) -> Option<u8> {
+    match b.get(at) {
+        None => None,
+        Some(x) => Some(*x),
+    }
+}
+
+/// 位置 `at` からの8バイトを、ビッグエンディアンの数として読む。足りなければ無し。
+pub fn u64_at(b: &[u8], at: usize) -> Option<u64> {
+    if at >= b.len() {
+        return None;
+    }
+    if b.len() - at < 8 {
+        return None;
+    }
+    Some(u64::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3], b[at + 4], b[at + 5], b[at + 6], b[at + 7]]))
+}
+
+/// 位置 `at` からの8バイトを、`limit` より小さい位置として読む。足りないか、大きすぎれば無し。
+pub fn place_at(b: &[u8], at: usize, limit: usize) -> Option<usize> {
+    match u64_at(b, at) {
+        None => None,
+        Some(v) => {
+            if v < limit as u64 {
+                Some(v as usize)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+// ── Kernel の値 ─────────────────────────────────────────────────────────────
+
+/// 停止の理由の番号: shutdown 0、根の再起動の上限 1、カウンタの枯渇 2。
+pub fn stop_code(r: StopReason) -> u64 {
+    match r {
+        StopReason::HostShutdown => 0,
+        StopReason::RootRestartLimit => 1,
+        StopReason::CounterExhausted => 2,
+    }
+}
+
+/// 終了の理由の番号と、失敗のコード: normal 0、failed 1、shutdown 2、restart_limit 3、
+/// resource_exceeded 4。
+pub fn reason_code(r: Reason) -> (u64, u64) {
+    match r {
+        Reason::Normal => (0, 0),
+        Reason::Failed(c) => (1, c),
+        Reason::Shutdown => (2, 0),
+        Reason::RestartLimit => (3, 0),
+        Reason::ResourceExceeded => (4, 0),
+    }
+}
+
+/// 観測イベントを、種類の1バイトと8つの数で足す(65バイト)。
+///
+/// | 種類 | イベント | 数 |
+/// | --- | --- | --- |
+/// | 1 | Exited(w, g, r) | w, g, 理由, コード |
+/// | 2 | Decided(s, 子, 判断) | s, 子の種類(ワーカー 0、Supervisor 1), 子の位置, 判断(stop 0、restart 1、escalate 2) |
+/// | 3 | SupExited(s) | s |
+/// | 4 | Restarted(w, g) | w, g |
+/// | 5 | SupRestarted(s) | s |
+/// | 6 | RuntimeStopped(r) | 停止の理由 |
+/// | 7 | StepBegan(w, g, 事象) | w, g, 事象(init 0、メッセージ 1、Down 2), 通し番号, Down の相手, その世代, 理由, コード |
+/// | 8 | StepEnded(w, g, 終わり方) | w, g, 終わり方(init_ok 0、init_err 1、next 2、stop 3、fail 4), コード |
+///
+/// 使わない数は 0 である。
+pub fn put_obs(out: &mut Vec<u8>, e: Obs) {
+    let (tag, f) = match e {
+        Obs::Exited(w, g, r) => {
+            let (rc, c) = reason_code(r);
+            (1, [w as u64, g, rc, c, 0, 0, 0, 0])
+        }
+        Obs::Decided(s, n, d) => {
+            let (nk, np) = match n {
+                Node::AWorker(x) => (0, x as u64),
+                Node::ASup(x) => (1, x as u64),
+            };
+            let dc = match d {
+                Decision::Stop => 0,
+                Decision::Restart => 1,
+                Decision::Escalate => 2,
+            };
+            (2, [s as u64, nk, np, dc, 0, 0, 0, 0])
+        }
+        Obs::SupExited(s) => (3, [s as u64, 0, 0, 0, 0, 0, 0, 0]),
+        Obs::Restarted(w, g) => (4, [w as u64, g, 0, 0, 0, 0, 0, 0]),
+        Obs::SupRestarted(s) => (5, [s as u64, 0, 0, 0, 0, 0, 0, 0]),
+        Obs::RuntimeStopped(r) => (6, [stop_code(r), 0, 0, 0, 0, 0, 0, 0]),
+        Obs::StepBegan(w, g, k) => match k {
+            Kind::OfInit => (7, [w as u64, g, 0, 0, 0, 0, 0, 0]),
+            Kind::OfMsg(s) => (7, [w as u64, g, 1, s, 0, 0, 0, 0]),
+            Kind::OfDown(s, x, h, r) => {
+                let (rc, c) = reason_code(r);
+                (7, [w as u64, g, 2, s, x as u64, h, rc, c])
+            }
+        },
+        Obs::StepEnded(w, g, o) => {
+            let (oc, c) = match o {
+                Ended::InitOk => (0, 0),
+                Ended::InitErr(c) => (1, c),
+                Ended::Next => (2, 0),
+                Ended::Stop => (3, 0),
+                Ended::Fail(c) => (4, c),
+            };
+            (8, [w as u64, g, oc, c, 0, 0, 0, 0])
+        }
+    };
+    put_u8(out, tag);
+    put_u64(out, f[0]);
+    put_u64(out, f[1]);
+    put_u64(out, f[2]);
+    put_u64(out, f[3]);
+    put_u64(out, f[4]);
+    put_u64(out, f[5]);
+    put_u64(out, f[6]);
+    put_u64(out, f[7]);
+}
+
+/// 観測イベントの列を、数と、1つ65バイトの列で足す。
+pub fn put_events(out: &mut Vec<u8>, es: &Vec<Obs>) {
+    put_u64(out, es.len() as u64);
+    for e in es.iter() {
+        put_obs(out, *e);
+    }
+}
+
+/// 送信の結果の番号(accepted 0、full 1、not_running 2、gone 3、wrong_runtime 4、stopped 5)と、
+/// 返したメッセージ(無ければ無し)。
+pub fn send_code<M>(r: SendResult<M>) -> (u64, Option<M>) {
+    match r {
+        SendResult::Accepted => (0, None),
+        SendResult::Full(m) => (1, Some(m)),
+        SendResult::NotRunning(m) => (2, Some(m)),
+        SendResult::Gone(m) => (3, Some(m)),
+        SendResult::WrongRuntime(m) => (4, Some(m)),
+        SendResult::Stopped(m) => (5, Some(m)),
+    }
+}
+
+/// ホスト操作の答えを、種類の1バイトと2つの数で足す(17バイト)。drain の出力は、その後に、数と、
+/// 1つ8バイトの列で足す。メッセージと出力が `u64` の Kernel のためのもの。
+///
+/// | 種類 | 答え | 数 |
+/// | --- | --- | --- |
+/// | 1 | TickProgress | |
+/// | 2 | TickIdle | |
+/// | 3 | TickStopped(r) | 停止の理由 |
+/// | 4 | AdvOk | |
+/// | 5 | AdvStopped(r) | 停止の理由 |
+/// | 6 | Injected(結果) | 送信の結果の番号, 返したメッセージ |
+/// | 7 | Drained(出力) | 出力の数。その後に出力の列 |
+/// | 8 | ShutDown(r) | 停止の理由 |
+/// | 9 | Invalid | |
+pub fn put_answer(out: &mut Vec<u8>, a: HostOut<u64, u64>) {
+    match a {
+        HostOut::TickProgress => put_head(out, 1, 0, 0),
+        HostOut::TickIdle => put_head(out, 2, 0, 0),
+        HostOut::TickStopped(r) => put_head(out, 3, stop_code(r), 0),
+        HostOut::AdvOk => put_head(out, 4, 0, 0),
+        HostOut::AdvStopped(r) => put_head(out, 5, stop_code(r), 0),
+        HostOut::Injected(r) => {
+            let (c, m) = send_code(r);
+            let v = match m {
+                None => 0,
+                Some(m) => m,
+            };
+            put_head(out, 6, c, v)
+        }
+        HostOut::Drained(os) => {
+            put_head(out, 7, os.len() as u64, 0);
+            for o in os.iter() {
+                put_u64(out, *o);
+            }
+        }
+        HostOut::ShutDown(r) => put_head(out, 8, stop_code(r), 0),
+        HostOut::Invalid => put_head(out, 9, 0, 0),
+    }
+}
+
+fn put_head(out: &mut Vec<u8>, tag: u8, a: u64, b: u64) {
+    put_u8(out, tag);
+    put_u64(out, a);
+    put_u64(out, b);
+}
+
+/// 答えの場所に、種類 0 と2つの 0 を足す(17バイト。答えの無い応答のため)。
+pub fn put_head_zero(out: &mut Vec<u8>) {
+    put_head(out, 0, 0, 0);
+}
