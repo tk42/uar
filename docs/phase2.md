@@ -61,6 +61,8 @@ Phase 2 は、Actor Kernel を Rattle で書き、その操作が Phase 1 のモ
 | `Play.antt` | 両側の操作の組(`Twin`)、操作の列が `Sim` を保ち、ホストへの答えの列が同じであること | 13 |
 | `Reached.antt` | Kernel の側の上限(`KBounds`)、モデルの到達可能な状態についての定理を Kernel の到達する状態に移したもの(`reached-bounds`) | 14 |
 | `Declared.antt` | 数で宣言した木(`Decl`)とその検査(`d_valid`)、そこから作る仕様(`spec_of`)、番号付け(`frame_of`)、整形式性(`wf_of`)、Kernel の初期状態(`c_init`)とモデルの初期状態との対応(`init-sim`)、宣言した木での一致と上限(`declared-play`、`declared-bounds`) | 73 |
+| `Scenarios.antt` | 設計書の試験のうち Supervisor が関わらないもの(T-01〜T-03、T-10、T-11、T-16、T-17、T-19)を、Kernel の計算として確かめたもの | 52 |
+| `Supervised.antt` | 設計書の試験のうち監視と watch のもの(T-04〜T-09、T-13〜T-15、T-18)を、同じ形で確かめたもの | 42 |
 | `Sample.antt` | モデルの例の木に番号を付けたものと、その上の deliver、halt、ホスト操作、notify、startSubtree、terminate、TickBegin、TickEnd、ホストから見た tick、操作の列の評価、例の木で到達する状態の上限、例の木を数で宣言したもの | 64 |
 
 **状態の対応。** `Sim c σ` は、Kernel の状態 `c` がモデルの状態 `σ` を表すことを言う。
@@ -230,7 +232,42 @@ tick の入力の証明は、deliver、endGeneration、halt、terminate の定�
 
 - 同じモジュールで、ホスト操作を例の初期状態で評価した。inject は `injected accepted` を返す。advance で 3 進めると時刻は 3 になり、上限 20 を越えて 21 進めると `adv_stopped counter_exhausted` を返す。drain は空の列を返す。shutdown は「位置 1 のワーカーの終了、位置 0 のワーカーの終了、runtime の停止(host_shutdown)」を観測し、`shut_down host_shutdown` を返す。inject の一致の定理を例に当てはめたもの(`sample-inject-agrees`)も通る。
 
-**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`notify-sim`、`start-sim`、`subtree-sim`、`restart-sim`、`decide-sim`、`terminate-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees`、`sample-notify-agrees`、`sample-subtree-agrees`、`sample-terminate-agrees`、`tick-begin-sim`、`ctx-send-sim`、`ctx-emit-sim`、`tick-end-sim`、`step-sim`、`run-sim`、`tick-sim`、`play-sim`、`answers-sim`、`sample-begin-agrees`、`sample-end-agrees`、`sample-tick-agrees`、`sample-play-agrees`、`sample-answers-agree`、`reached-bounds`、`sample-reached`、`wf_of`、`init-sim`、`declared-play`、`declared-bounds`、`decl-valid`、`decl-first`、`sample-declared` を遅いカーネルで再検査した。41個とも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。tick の入力では `step-sim` が 2356 項目に依存し、そのうち 419 項目である。ホストから見た tick の `tick-sim` は 2529 項目に依存し、そのうち 438 項目である。操作の列の `answers-sim` は 2661 項目に依存し、そのうち 471 項目である。宣言した木の `declared-bounds` は 3803 項目に依存し、そのうち 619 項目である。
+**設計書の試験。** 設計書 §13 の試験のうち、T-12 を除く T-01〜T-19 を、Kernel の計算として書いた(`Scenarios.antt`、`Supervised.antt`)。
+
+- 形はどれも同じである。試験ごとにアクターを書き、初期状態(`c_start`)からホスト操作の列を行う。そして、ホストへの答えの列、観測イベントの列(またはその一部)、ワーカーの状態を、期待する値と比べる。
+- どれも `refl` で通る。
+- Kernel はモデルと同じことをする(`play-sim`)ので、これはモデルの振る舞いでもある。
+- 一致の定理は、Kernel がモデルに従うことを言う。この試験は、モデル自体が設計書の意図どおりに振る舞うことを、具体的な入力で確かめる。
+- 期待する値は、設計書の記述から手で導いて書いた。T-08、T-09、T-18 の3つは、最初に書いた値が計算と合わなかった。調べると、どれも私の導き方の誤りだった。
+  - T-08：上限を越えた時点で、失敗したワーカーはもう終わっているので、部分木の停止で kill されるのはもう一方のワーカーだけである。
+  - T-09 と T-18：世代の数え方を1つ誤っていた。
+
+  直した値で通った。ほかの試験は、最初に書いた値で通った。
+
+| 試験 | 定理 | 確かめたこと |
+| --- | --- | --- |
+| T-01 | `t01-order`、`t01-told` | 2つのワーカーが互いに送り合うと、init の後、ステップが交互に並ぶ。送るものが無くなると tick は Idle を返す |
+| T-02 | `t02-told` | 1つのワーカーから別のワーカーへの3回の送信が、送った順に1回ずつ届く(drain で確かめる) |
+| T-03 | `t03-told`、`t03-kept` | 容量 2 の Mailbox への3件目が Full で戻る。先の2件は順に残る |
+| T-10 | `t10-told`、`t10-log`、`t10-none` | 通し番号の上限で inject が runtime を CounterExhausted で止め、以後の tick と inject は Stopped を返す。全世代が後ろから終わり、戻らない |
+| T-11 | `t01-log` | Kernel は操作の列の関数なので、同じ列からは同じ状態、答え、観測イベントが出る。T-01 の観測イベントの列を値として書いた |
+| T-16 | `t16-told`、`t16-none` | shutdown の後、tick は Stopped、inject はメッセージを返し、drain は使える。世代は残らない |
+| T-17 | `t17-sends`、`t17-end`、`t17-told` | ステップの中で通し番号が尽きると、その送信と以後の送信は Stopped で戻る。ステップが返った後に runtime は CounterExhausted で止まる |
+| T-19 | `t19-emits`、`t19-told` | Outbox の上限を越えた出力は Full で戻る。ステップが失敗して再起動されても、受理済みの出力は drain で emit の順に出る |
+| T-04 | `t04-told`、`t04-kinds`、`t04-same` | 失敗したワーカーを watch するワーカーは、その Down を1回受け取る。その世代と状態は変わらない |
+| T-05 | `t05-told`、`t05-gen`、`t05-sends` | 再起動で世代が変わる。古い Pid への送信は Gone、Addr への送信は新しい世代に届く |
+| T-06 | `t06-kinds` | Mailbox が満杯の watcher への Down は slot に残り、通し番号の順にメッセージの後で届く |
+| T-07 | `t07-kinds` | watcher が受け取る前に2回終わると、Down は1回だけ届く。世代は最後に終わったもの、通し番号は最初の終わりのものである |
+| T-08 | `t08-ends` | 上限 2 の Supervisor は2回再起動し、3回目の要求で終わる。配下は kill され、親が部分木ごと再起動する |
+| T-09 | `t09-gens` | その後、どちらのワーカーも新しい世代である |
+| T-13 | `t13-kinds` | 送信の直後に失敗したワーカーからは、メッセージ、Down の順に届く |
+| T-14 | `t14-ends`、`t14-dropped` | init が毎回失敗するワーカーは、受理済みのメッセージを捨てて2回再起動され、3回目でエスカレーションする |
+| T-15 | `t15-told`、`t15-ends` | transient の正常終了と temporary の失敗は再起動されない。Addr への inject は NotRunning を返す |
+| T-18 | `t18-history`、`t18-ends` | 親が部分木を再起動すると、その Supervisor の履歴は空に戻り、同じ時間窓の中でまた2回再起動できる |
+
+T-12(停止しないステップを持つアクターは、検証済みのビルドで拒否される)は Rattle の側の試験で、ここには無い。
+
+**遅いカーネルでの再検査。** 同じ実行で、`deliver-sim`、`halt-sim`、`advance-sim`、`inject-sim`、`drain-sim`、`shutdown-sim`、`notify-sim`、`start-sim`、`subtree-sim`、`restart-sim`、`decide-sim`、`terminate-sim`、`first-sim`、`sample-agrees`、`sample-inject-agrees`、`sample-notify-agrees`、`sample-subtree-agrees`、`sample-terminate-agrees`、`tick-begin-sim`、`ctx-send-sim`、`ctx-emit-sim`、`tick-end-sim`、`step-sim`、`run-sim`、`tick-sim`、`play-sim`、`answers-sim`、`sample-begin-agrees`、`sample-end-agrees`、`sample-tick-agrees`、`sample-play-agrees`、`sample-answers-agree`、`reached-bounds`、`sample-reached`、`wf_of`、`init-sim`、`declared-play`、`declared-bounds`、`decl-valid`、`decl-first`、`sample-declared`、`t01-log`、`t17-sends`、`t19-told`、`t07-kinds`、`t18-ends` を遅いカーネルで再検査した。46個とも通った。公理は使っていない。`proofs/` の定理と違い、ネイティブコードの答えに依存する。`deliver-sim` は 1506 項目に依存し、そのうち 160 項目がネイティブコードの答えを使っている。`halt-sim` は 1468 項目に依存し、そのうち 135 項目である。ホスト操作では、`inject-sim` が最も多く、1708 項目に依存し、そのうち 194 項目である。tick の入力では `step-sim` が 2356 項目に依存し、そのうち 419 項目である。ホストから見た tick の `tick-sim` は 2529 項目に依存し、そのうち 438 項目である。操作の列の `answers-sim` は 2661 項目に依存し、そのうち 471 項目である。宣言した木の `declared-bounds` は 3803 項目に依存し、そのうち 619 項目である。
 
 ### 2.1 Rattle の側: deliver
 

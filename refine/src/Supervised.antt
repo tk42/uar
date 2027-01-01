@@ -41,7 +41,7 @@ from uar_refine.Tick use CEvent, CStep, CStepInput, c_allowed, c_allowed_life, c
     c_tick_end_of
 from uar_refine.Watch use Shape, c_notify, c_notify_each, c_notify_life, c_notify_one, c_notify_slot,
     c_put_slot, c_with_slot, upto
-from uar_refine.Scenarios use Acc, Act, Op, ok0, progress, run, ticks, told, wk
+from uar_refine.Scenarios use Act, Op, ok0, progress, run, ticks, told, wk
 
 -- ── What the tests read ─────────────────────────────────────────────────────
 
