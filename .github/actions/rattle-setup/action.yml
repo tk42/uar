@@ -15,12 +15,15 @@ inputs:
 runs:
   using: composite
   steps:
-    # The runner's image comes with toolchains that these jobs do not use.
-    # Removing them leaves room for upstream, its build/ folder and Bazel.
+    # The bootstrap used up to 23 GB beside the image (2027-01-01). The
+    # image of that day left 89 GB free, so this removes nothing. On an image
+    # with less room, it removes toolchains that these jobs do not use.
     - name: Free disk space
       shell: bash
       run: |
-        df -h / /mnt 2>/dev/null || df -h /
+        df -h /
+        free=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+        if [ "$free" -ge 40 ]; then exit 0; fi
         sudo rm -rf \
           /usr/share/dotnet \
           /usr/local/lib/android \
@@ -32,7 +35,7 @@ runs:
           /usr/local/share/chromium \
           /usr/local/lib/heroku
         sudo docker image prune --all --force > /dev/null || true
-        df -h / /mnt 2>/dev/null || df -h /
+        df -h /
 
     # Upstream asks for 16 GiB of memory to build and 32 GiB to bootstrap;
     # the runner has 16 GiB.

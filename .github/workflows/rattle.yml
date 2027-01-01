@@ -227,7 +227,7 @@ jobs:
             echo '```'
             grep -E "^(INFO: [0-9]+ process|INFO: Elapsed|INFO: Build|ERROR)" "$log" 2>/dev/null | tail -n 20 || true
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l rattle/rattle/bazel-bin/uar/runtime/kernel/ || true
 
   mutants:
