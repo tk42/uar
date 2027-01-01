@@ -3,14 +3,13 @@
 --
 -- As in Scenarios.antt, each test is a row of host operations from the
 -- first state, with actors written for it, and each result holds by `refl`.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
-from native.List use get_or, length
+from Prim.Native.Nat use suc, zero, ℕ
+from native.List use get_or
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 from uar.Uar.Host use InitAnswer, StepAnswer, answer_err, answer_fail, answer_next, answer_ok,
     answer_stop
-from uar.Uar.Io use accepted, drained_out, fits, fits_step, full, gone, injected, is_init_result,
+from uar.Uar.Io use accepted, drained_out, fits, fits_step, gone, injected, is_init_result,
     is_step_result, not_running, outcome, tick_idle
 from uar.Uar.Running use is_stopping
 from uar.Uar.Types use Mode, choose, classify, created, escalate, failed, is_live, is_none,

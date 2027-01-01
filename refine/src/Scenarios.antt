@@ -9,10 +9,9 @@
 --
 -- Messages, outputs, states and failure codes are numbers. The runtime is
 -- the runtime 0.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
-from native.List use get_or, length
+from Prim.Native.Nat use suc, zero, ℕ
+from native.List use get_or
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 from uar.Uar.Host use InitAnswer, StepAnswer, answer_fail, answer_next, answer_ok
 from uar.Uar.Io use HostOut, accepted, drained_out, emit_accepted, emit_full, ended_init_ok,
