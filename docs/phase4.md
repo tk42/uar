@@ -412,7 +412,7 @@ GitHub Actions のワークフロー `rattle` は、2つのクレートをビル
 | ミュータント 11通り(Kernel の3通りとファサードの8通り。大半は Kernel の3通り) | 4分46秒 |
 | ミュータント 12通り(サンプル) | 3分27秒 |
 
-GitHub Actions のワークフロー `rattle` は、4つのクレートをビルドするようにした(`.github/workflows/rattle.yml`)。ワークフロー `antt` では、`Facade.antt` と `Jobs.antt` の検査が通り(25宣言と79宣言)、遅いカーネルでの再検査に `accepted-handled`、`aggregator-handles`、`jobs-valid`、`jobs-sent`、`jobs-ends` を足した。
+GitHub Actions のワークフロー `rattle` は、4つのクレートをビルドするようにした(`.github/workflows/rattle.yml`)。ワークフロー `antt` では、`Facade.antt` と `Jobs.antt` の検査が通り(25宣言と79宣言)、遅いカーネルでの再検査に `accepted-handled`、`aggregator-handles`、`jobs-valid`、`jobs-sent`、`jobs-ends` を足した。5つとも通った。公理は使っていない。`jobs-sent` は 591 項目に依存し、そのうち 288 項目がネイティブコードの答えを使っている。`accepted-handled` は 49 項目に依存する。GitHub Actions のワークフロー `rattle` でも、4つのクレートのビルドが通った(66 秒。キャッシュから)。
 
 ### 5.6 まだのこと
 
